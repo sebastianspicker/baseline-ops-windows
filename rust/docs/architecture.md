@@ -91,6 +91,16 @@ digest. If the final journal append fails, a result file left on disk cannot be 
 Authenticated broker rejections remain bound to the worker's proposal, including cases where live
 approval revalidation fails.
 
+The committed-result reader accepts only an independently authenticated worker result as its
+expected binding. It resolves the canonical storage UUID and the fixed `result.json` and `journal.v2`
+filenames under the protected run root. The Windows boundary keeps directory and read-only file
+handles open during bounded reads. The engine requires canonical bytes and verifies the complete
+journal, matching action receipts, and durable `RunFinished` record before returning the result.
+
+A result file without that terminal commit remains pending. This reader does not authenticate
+arbitrary JSON supplied by a caller, grant recovery authority, or loosen private run ACLs so a
+standard-user process can present the file.
+
 The CLI and worker exchange a finite set of authenticated progress messages and an empty cancellation
 request bound to the approved digest. The named-pipe owner polls bounded overlapped reads while a
 scoped executor thread retains native authority. It drains progress before returning the terminal
@@ -119,13 +129,3 @@ Rust releases use `rust-v*` tags separately from PowerShell's `v*` namespace.
 Both workflows require manual default-branch dispatch and a validated tag input
 at that exact commit. A release produces signed x64 binaries, schemas, examples, documentation, an SBOM, a
 per-file manifest, and SHA-256 records. The release job refuses to replace existing assets.
-
-The committed-result reader accepts only an independently authenticated worker result as its
-expected binding. It resolves the canonical storage UUID and the fixed `result.json` and `journal.v2`
-filenames under the protected run root. The Windows boundary keeps directory and read-only file
-handles open during bounded reads. The engine requires canonical bytes and verifies the complete
-journal, matching action receipts, and durable `RunFinished` record before returning the result.
-
-A result file without that terminal commit remains pending. This reader does not authenticate
-arbitrary JSON supplied by a caller, grant recovery authority, or loosen private run ACLs so a
-standard-user process can present the file.
