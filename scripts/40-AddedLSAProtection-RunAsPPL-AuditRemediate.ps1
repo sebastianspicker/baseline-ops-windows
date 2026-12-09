@@ -654,16 +654,14 @@ function Invoke-Capability40MainPhase04 {
   if ($OutputFormat -eq 'Console' -and -not $Quiet) { Write-PrettySummary -Result $RunState.result -RunState $RunState }
 }
 function Invoke-Capability40Main {
-  param($EntryBoundParameters, $EntryCmdlet, $EntryInvocation, [hashtable]$RunState)
-  $script:__EntryBoundParameters = $EntryBoundParameters
+  param($EntryCmdlet, [hashtable]$RunState)
   $script:__EntryCmdlet = $EntryCmdlet
-  $script:__EntryInvocation = $EntryInvocation
   . Invoke-Capability40MainPhase01
   . Invoke-Capability40MainPhase02 -RunState $RunState
   . Invoke-Capability40MainPhase03 -RunState $RunState
   . Invoke-Capability40MainPhase04 -RunState $RunState
 }
-. Invoke-Capability40Main -EntryBoundParameters $PSBoundParameters -EntryCmdlet $PSCmdlet -EntryInvocation $MyInvocation -RunState $RunState
+. Invoke-Capability40Main -EntryCmdlet $PSCmdlet -RunState $RunState
 
 # V2 output contract
 function Get-Capability40ResultToken {

@@ -27,9 +27,6 @@ pub enum ActionStatus {
     Failed,
 }
 
-/// Terminal status for one execution unit.
-pub type ExecutionStatus = ActionStatus;
-
 /// Durable receipt binding one worker action to its immediate pre/post state.
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]

@@ -110,8 +110,6 @@ $script:Findings = Get-FindingsList
 # -------------------- Helpers --------------------
 
 
-# Get-FindingStats imported from lib/Console.psm1
-
 function Get-AuditPolText {
   # Use /r flag for CSV output (locale-independent)
   $r = Invoke-Auditpol -Arguments @('/get', '/category:*', '/r') -CaptureOutput
@@ -494,13 +492,11 @@ function Invoke-Capability33MainPhase05 {
   Write-FindingsConsole -Findings $script:Findings
 }
 function Invoke-Capability33Main {
-  param($EntryBoundParameters, $EntryCmdlet, $EntryInvocation)
+  param($EntryCmdlet)
   $RunState = @{
 
   }
-  $script:__EntryBoundParameters = $EntryBoundParameters
   $script:__EntryCmdlet = $EntryCmdlet
-  $script:__EntryInvocation = $EntryInvocation
   . Invoke-Capability33MainPhase01 -RunState $RunState
   . Invoke-Capability33MainPhase02 -RunState $RunState
   . Invoke-Capability33MainPhase03 -RunState $RunState
@@ -509,7 +505,7 @@ function Invoke-Capability33Main {
   $script:RunState = $RunState
 }
 
-. Invoke-Capability33Main -EntryBoundParameters $PSBoundParameters -EntryCmdlet $PSCmdlet -EntryInvocation $MyInvocation
+. Invoke-Capability33Main -EntryCmdlet $PSCmdlet
 
 # V2 output contract
 function Get-Capability33ResultToken {

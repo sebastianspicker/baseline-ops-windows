@@ -67,14 +67,6 @@ pub fn lookup(id: &str) -> Option<&'static CapabilityDescriptor> {
     CAPABILITIES.iter().find(|descriptor| descriptor.id == id)
 }
 
-/// Looks up a descriptor by its legacy script number.
-#[must_use]
-pub fn lookup_legacy(number: u8) -> Option<&'static CapabilityDescriptor> {
-    CAPABILITIES
-        .iter()
-        .find(|descriptor| descriptor.legacy_number == number)
-}
-
 /// Returns all descriptors in a curated legacy runner batch.
 #[must_use]
 pub fn select_batch(batch: Batch) -> Vec<&'static CapabilityDescriptor> {

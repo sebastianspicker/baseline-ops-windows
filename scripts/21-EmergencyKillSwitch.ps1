@@ -675,10 +675,9 @@ function Invoke-Capability21MainPhase08 {
   }
 }
 function Invoke-Capability21Main {
-  param($EntryBoundParameters, $EntryCmdlet, $EntryInvocation, [hashtable]$RunState)
+  param($EntryBoundParameters, $EntryCmdlet, [hashtable]$RunState)
   $script:__EntryBoundParameters = $EntryBoundParameters
   $script:__EntryCmdlet = $EntryCmdlet
-  $script:__EntryInvocation = $EntryInvocation
   . Invoke-Capability21MainPhase01 -RunState $RunState
   . Invoke-Capability21MainPhase02 -RunState $RunState
   . Invoke-Capability21MainPhase03 -RunState $RunState
@@ -688,7 +687,7 @@ function Invoke-Capability21Main {
   . Invoke-Capability21MainPhase07 -RunState $RunState
   . Invoke-Capability21MainPhase08 -RunState $RunState
 }
-. Invoke-Capability21Main -EntryBoundParameters $PSBoundParameters -EntryCmdlet $PSCmdlet -EntryInvocation $MyInvocation -RunState $RunState
+. Invoke-Capability21Main -EntryBoundParameters $PSBoundParameters -EntryCmdlet $PSCmdlet -RunState $RunState
 function Get-Capability21ResultToken {
   param([hashtable]$RunState)
   $resultToken = if ($RunState.Run.Errors.Count -gt 0) { 'FAIL' } elseif ($successfulActions.Count -gt 0 -or $RunState.Findings.Count -gt 0) { 'WARN' } else { 'OK' }

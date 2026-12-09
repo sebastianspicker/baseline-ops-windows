@@ -452,10 +452,7 @@ function Invoke-Capability26MainPhase09 {
 }
 
 function Invoke-Capability26Main {
-  param($EntryBoundParameters, $EntryCmdlet, $EntryInvocation, [hashtable]$RunState)
-  $script:__EntryBoundParameters = $EntryBoundParameters
-  $script:__EntryCmdlet = $EntryCmdlet
-  $script:__EntryInvocation = $EntryInvocation
+  param([hashtable]$RunState)
   . Invoke-Capability26MainPhase01 -RunState $RunState
   . Invoke-Capability26MainPhase02 -RunState $RunState
   . Invoke-Capability26MainPhase03 -RunState $RunState

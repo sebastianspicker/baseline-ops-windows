@@ -636,17 +636,14 @@ function Invoke-Capability18MainPhase05 {
   }
 }
 function Invoke-Capability18Main {
-  param($EntryBoundParameters, $EntryCmdlet, $EntryInvocation, [hashtable]$RunState)
-  $script:__EntryBoundParameters = $EntryBoundParameters
-  $script:__EntryCmdlet = $EntryCmdlet
-  $script:__EntryInvocation = $EntryInvocation
+  param([hashtable]$RunState)
   . Invoke-Capability18MainPhase01 -RunState $RunState
   . Invoke-Capability18MainPhase02 -RunState $RunState
   . Invoke-Capability18MainPhase03 -RunState $RunState
   . Invoke-Capability18MainPhase04 -RunState $RunState
   . Invoke-Capability18MainPhase05 -RunState $RunState
 }
-. Invoke-Capability18Main -EntryBoundParameters $PSBoundParameters -EntryCmdlet $PSCmdlet -EntryInvocation $MyInvocation -RunState $RunState
+. Invoke-Capability18Main -RunState $RunState
 # V2 output contract
 function Get-Capability18ResultToken {
   return (Get-OpenFindingResultToken -Findings $script:Findings -Strict:$Strict -Failed:([bool]$RunState.hasError))

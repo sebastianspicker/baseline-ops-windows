@@ -4,17 +4,10 @@
 *.psm1 text eol=lf
 *.psd1 text eol=lf
 *.yml text eol=lf
-*.yaml text eol=lf
 *.json text eol=lf
-*.jsonl text eol=lf
 *.md text eol=lf
 *.txt text eol=lf
-*.xml text eol=lf
-*.svg text eol=lf
 *.toml text eol=lf
-*.ini text eol=lf
-*.cfg text eol=lf
-Dockerfile text eol=lf
 .editorconfig text eol=lf
 .gitattributes text eol=lf
 .gitignore text eol=lf
@@ -22,11 +15,3 @@ CODEOWNERS text eol=lf
 
 # Prevent line-ending conversion and textual diffs for binary images.
 *.png binary
-*.jpg binary
-*.jpeg binary
-*.gif binary
-*.webp binary
-*.ico binary
-*.bmp binary
-*.tif binary
-*.tiff binary

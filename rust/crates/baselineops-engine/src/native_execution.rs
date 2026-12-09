@@ -26,7 +26,9 @@ pub struct NativeActionProgress {
     pub phase: NativeActionPhase,
 }
 
-/// Consume the worker's opaque approval through the fixed native dispatcher.
+/// Consume the worker's opaque approval through the fixed native dispatcher, reporting durable
+/// action stages through a bounded channel. A slow or disconnected progress consumer cannot
+/// interrupt an action or grant authority.
 ///
 /// The first supported execution slice contains one Windows Update action. Registry and
 /// evidence eligibility remain separate gates; this function cannot manufacture approval.
@@ -34,18 +36,26 @@ pub struct NativeActionProgress {
 ///
 /// ```compile_fail
 /// use baselineops_domain::PlanV4;
-/// use baselineops_engine::{CancellationToken, execute_approved_worker_apply};
-/// fn raw_plan_cannot_dispatch(plan: PlanV4) {
-///     execute_approved_worker_apply(plan, &CancellationToken::default());
+/// use baselineops_engine::{CancellationToken, NativeActionProgress, execute_approved_worker_apply_with_progress};
+/// use std::sync::mpsc::SyncSender;
+/// fn raw_plan_cannot_dispatch(plan: PlanV4, progress: SyncSender<NativeActionProgress>) {
+///     execute_approved_worker_apply_with_progress(plan, &CancellationToken::default(), progress);
 /// }
 /// ```
 ///
 /// ```compile_fail
-/// use baselineops_engine::{ApprovedWorkerApply, CancellationToken, execute_approved_worker_apply};
-/// fn approval_cannot_be_replayed(token: ApprovedWorkerApply<'_>) {
+/// use baselineops_engine::{
+///     ApprovedWorkerApply, CancellationToken, NativeActionProgress,
+///     execute_approved_worker_apply_with_progress,
+/// };
+/// use std::sync::mpsc::SyncSender;
+/// fn approval_cannot_be_replayed(
+///     token: ApprovedWorkerApply<'_>,
+///     progress: SyncSender<NativeActionProgress>,
+/// ) {
 ///     let cancellation = CancellationToken::default();
-///     execute_approved_worker_apply(token, &cancellation);
-///     execute_approved_worker_apply(token, &cancellation);
+///     execute_approved_worker_apply_with_progress(token, &cancellation, progress.clone());
+///     execute_approved_worker_apply_with_progress(token, &cancellation, progress);
 /// }
 /// ```
 ///
@@ -54,18 +64,6 @@ pub struct NativeActionProgress {
 /// Returns an error when authority, host, freshness, typed admission, or final result validation
 /// fails. Action failures return a structured failed result with the last durable journal anchor
 /// whenever a trustworthy result can be assembled.
-pub fn execute_approved_worker_apply(
-    approved: ApprovedWorkerApply<'_>,
-    cancellation: &CancellationToken,
-) -> Result<WorkerResultV3, NativeExecutionError> {
-    dispatch(approved, cancellation, None)
-}
-
-/// Consume approval while reporting durable action stages through a bounded channel.
-/// A slow or disconnected progress consumer cannot interrupt an action or grant authority.
-///
-/// # Errors
-/// Returns the same authority and result-validation failures as `execute_approved_worker_apply`.
 pub fn execute_approved_worker_apply_with_progress(
     approved: ApprovedWorkerApply<'_>,
     cancellation: &CancellationToken,

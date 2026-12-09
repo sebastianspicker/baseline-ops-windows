@@ -30,14 +30,6 @@ pub(super) fn verify(
     )
 }
 
-pub(super) fn verify_subject(
-    manifest_bytes: &[u8],
-    signature_bytes: &[u8],
-    expected_subject: &str,
-) -> Result<(), PlatformError> {
-    verify_identity(manifest_bytes, signature_bytes, expected_subject, None)
-}
-
 fn verify_identity(
     manifest_bytes: &[u8],
     signature_bytes: &[u8],

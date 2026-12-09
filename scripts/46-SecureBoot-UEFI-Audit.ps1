@@ -235,13 +235,10 @@ function Invoke-Capability46MainPhase05 {
   }
 }
 function Invoke-Capability46Main {
-  param($EntryBoundParameters, $EntryCmdlet, $EntryInvocation)
+  param()
   $RunState = @{
 
   }
-  $script:__EntryBoundParameters = $EntryBoundParameters
-  $script:__EntryCmdlet = $EntryCmdlet
-  $script:__EntryInvocation = $EntryInvocation
   . Invoke-Capability46MainPhase01 -RunState $RunState
   . Invoke-Capability46MainPhase02 -RunState $RunState
   . Invoke-Capability46MainPhase03 -RunState $RunState
@@ -250,7 +247,7 @@ function Invoke-Capability46Main {
   $script:RunState = $RunState
 }
 
-. Invoke-Capability46Main -EntryBoundParameters $PSBoundParameters -EntryCmdlet $PSCmdlet -EntryInvocation $MyInvocation
+. Invoke-Capability46Main
 
 function Get-Capability46ResultToken {
   $resultToken = if ($Strict -and $findingsCount -gt 0) { 'FAIL' }

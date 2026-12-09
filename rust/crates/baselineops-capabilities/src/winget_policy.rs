@@ -115,30 +115,6 @@ pub struct WingetReadOnlyPlan {
     pub mutation_count: u8,
 }
 
-/// Parse a fixed three-component version without depending on localized labels.
-///
-/// A leading `v` is accepted because App Installer commonly emits it. Suffixes,
-/// four-component versions, whitespace, signed values, and non-ASCII digits are
-/// rejected rather than silently normalized.
-pub fn parse_winget_version(value: &str) -> Option<WingetVersion> {
-    let value = value.strip_prefix('v').unwrap_or(value);
-    let mut parts = value.split('.');
-    let major = parse_component(parts.next()?)?;
-    let minor = parse_component(parts.next()?)?;
-    let patch = parse_component(parts.next()?)?;
-    parts.next().is_none().then_some(WingetVersion {
-        major,
-        minor,
-        patch,
-    })
-}
-
-fn parse_component(value: &str) -> Option<u16> {
-    (!value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()))
-        .then(|| value.parse().ok())
-        .flatten()
-}
-
 /// Evaluate capability 08 using shared acquisition without Windows I/O.
 #[must_use]
 pub fn evaluate_winget_self_heal(observation: WingetObservation) -> WingetAudit {
@@ -297,27 +273,6 @@ mod tests {
             }),
             sources: Observation::Present(WingetSourceEvidence { source_count: 1 }),
             configuration: Observation::Present(WingetConfigurationEvidence { available: true }),
-        }
-    }
-
-    #[test]
-    fn localized_version_fixture_is_strict_and_locale_independent() {
-        assert_eq!(
-            parse_winget_version("v1.6.3482"),
-            Some(WingetVersion {
-                major: 1,
-                minor: 6,
-                patch: 3482,
-            })
-        );
-        for value in [
-            "version 1.6.3482",
-            "1,6,3482",
-            "1.6",
-            "1.6.3482.0",
-            " 1.6.3482",
-        ] {
-            assert_eq!(parse_winget_version(value), None);
         }
     }
 

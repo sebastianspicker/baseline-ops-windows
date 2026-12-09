@@ -69,7 +69,7 @@ pub use journal::{
     JournalSnapshot,
 };
 pub use native_execution::{
-    NativeActionPhase, NativeActionProgress, NativeExecutionError, execute_approved_worker_apply,
+    NativeActionPhase, NativeActionProgress, NativeExecutionError,
     execute_approved_worker_apply_with_progress,
 };
 pub use native_registry::{dispatch_native, has_native_handler};
@@ -79,10 +79,7 @@ pub use package::{
 };
 pub use planner::{PlanBuildContext, PlanningError, TrustedActionDeriver, WorkerPlan, build_plan};
 pub use registry_deriver::RegistryActionDeriver;
-pub use reporting::{
-    AggregateReport, ReportError, aggregate, validate_result_consistency, write_csv, write_json,
-    write_json_lines,
-};
+pub use reporting::{AggregateReport, ReportError, aggregate, validate_result_consistency};
 pub use scheduler::{
     ActionExecution, ActionRunner, CancellationToken, ExecutionPolicy, ExecutionSummary,
     SchedulerError, execute_verified_plan,

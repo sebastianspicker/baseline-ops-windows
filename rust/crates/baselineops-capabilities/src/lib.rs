@@ -58,8 +58,8 @@ pub use advanced_audit_policy::{
 pub use amsi_policy::{AmsiAudit, AmsiObservation, AmsiPolicy, evaluate_amsi};
 pub use app_control_policy::{
     APP_CONTROL_EVENT_TIMEOUT_MS, AppControlAudit, AppControlObservation, AppControlPolicy,
-    AppControlPolicyFile, CODE_INTEGRITY_EVENT_IDS, MAX_APP_CONTROL_EVENT_XML_BYTES,
-    MAX_APP_CONTROL_EVENTS, evaluate_app_control,
+    AppControlPolicyFile, MAX_APP_CONTROL_EVENT_XML_BYTES, MAX_APP_CONTROL_EVENTS,
+    evaluate_app_control,
 };
 pub use applocker_policy::{
     AppLockerAudit, AppLockerCollection, AppLockerCollectionObservation, AppLockerObservation,
@@ -127,7 +127,6 @@ pub use firewall_baseline_policy::{
     FirewallBaselineProfileDesiredState, FirewallBaselineProfileObservation,
     FirewallBaselineProfileObservations, FirewallBaselineProfiles, FirewallDefaultAction,
     build_firewall_baseline_plan, evaluate_firewall_baseline,
-    fixed_profiles as fixed_firewall_baseline_profiles,
 };
 pub use firewall_logging_policy::{
     FirewallEvidence, FirewallLoggingConfig, FirewallLoggingDesiredState, FirewallLoggingDrift,
@@ -145,7 +144,7 @@ pub use hardware_trust_policy::{
 pub use incident_artifact_grabber_policy::{
     IncidentArtifactGrabberAudit, IncidentArtifactGrabberObservation, IncidentArtifactGrabberPlan,
     IncidentArtifactGrabberPolicy, IncidentArtifactObservation, IncidentArtifactResource,
-    IncidentBundleDigest, build_incident_artifact_grabber_plan, evaluate_incident_artifact_grabber,
+    build_incident_artifact_grabber_plan, evaluate_incident_artifact_grabber,
     selected_incident_artifact_resources,
 };
 pub use laps_hygiene_policy::{
@@ -181,7 +180,7 @@ pub use powershell_logging_policy::{
     PowerShellLoggingPlan, ValueSnapshot, build_plan as build_powershell_logging_plan,
     resolve_desired_state as resolve_powershell_logging_desired_state,
 };
-pub use registry::{RegistryCapability, adapter_for, list, lookup, lookup_legacy, select_batch};
+pub use registry::{RegistryCapability, adapter_for, list, lookup, select_batch};
 pub use remote_guardrails_policy::{
     GuardrailSwitch, RdpAccess, RdpMinimumEncryption, RdpSecurityLayer,
     RemoteAssistanceTicketLifetime, RemoteGuardrailDrift, RemoteGuardrailField,
@@ -216,10 +215,10 @@ pub use storage_reliability_policy::{
     StorageReliabilityObservation, StorageReliabilityPolicy, evaluate_storage_reliability,
 };
 pub use support_bundle_collection_policy::{
-    BundleDigest, SupportBundleCollectionAudit, SupportBundleCollectionObservation,
-    SupportBundleCollectionPlan, SupportBundleCollectionPolicy, SupportBundleResource,
-    SupportBundleResourceObservation, build_support_bundle_collection_plan,
-    evaluate_support_bundle_collection, selected_support_bundle_resources,
+    SupportBundleCollectionAudit, SupportBundleCollectionObservation, SupportBundleCollectionPlan,
+    SupportBundleCollectionPolicy, SupportBundleResource, SupportBundleResourceObservation,
+    build_support_bundle_collection_plan, evaluate_support_bundle_collection,
+    selected_support_bundle_resources,
 };
 pub use support_bundle_parser_policy::{
     BundleArtifact, EXPECTED_PROOFS, KbStatus, MAX_JSON_BYTES, MAX_SUMMARY_ITEMS, ProofObservation,
@@ -266,7 +265,7 @@ pub use winget_policy::{
     WINGET_CONFIGURATION_ID, WINGET_SELF_HEAL_ID, WingetAudit, WingetConfigurationEvidence,
     WingetExecutableEvidence, WingetObservation, WingetParameters, WingetReadOnlyPlan,
     WingetSourceEvidence, WingetVersion, build_winget_read_only_plan,
-    evaluate_winget_configuration, evaluate_winget_self_heal, parse_winget_version,
+    evaluate_winget_configuration, evaluate_winget_self_heal,
 };
 
 #[cfg(test)]

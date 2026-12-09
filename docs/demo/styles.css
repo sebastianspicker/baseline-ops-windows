@@ -35,7 +35,6 @@
 
   --column: 46rem;
   --gutter: 1rem;
-  --duration: 120ms;
 
   /* Light: cool neutral paper, navy for links and selection. */
   --paper: #f3f4f6;
@@ -272,9 +271,6 @@ body > footer {
     inset -2px -2px var(--bevel-shadow),
     inset 2px 2px var(--bevel-light);
 }
-.sample {
-  white-space: pre;
-}
 .prompt {
   color: var(--code-muted);
   user-select: none;
@@ -297,7 +293,6 @@ body > footer {
   font-weight: 700;
   /* The default button carries an extra dark frame, as in a dialog. */
   outline: 1px solid var(--bevel-dark);
-  outline-offset: 0;
 }
 .primary:hover,
 .utility:hover {
@@ -362,9 +357,6 @@ h1 {
 .window {
   padding: 3px;
   background: var(--face);
-}
-.window > h2.titlebar {
-  font-size: var(--text-sm);
 }
 .window-body {
   padding: var(--space-3) var(--space-3) var(--space-4);
@@ -626,10 +618,6 @@ details pre {
 .command-head strong {
   font: 500 var(--text-sm) / 1.3 var(--font-mono);
 }
-#command-text {
-  /* Keep the command's own line breaks; scroll rather than rewrap it. */
-  white-space: pre;
-}
 .command-key {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
@@ -709,9 +697,6 @@ details pre {
 }
 .findings [data-severity="Medium"] .severity {
   color: var(--warn);
-}
-.findings [data-severity="High"] .severity {
-  color: var(--fail);
 }
 .findings h4 {
   font: 600 var(--text-sm) / 1.5 var(--font-mono);
@@ -838,15 +823,5 @@ body > footer {
   .reading-list li {
     grid-template-columns: minmax(0, 1fr);
     gap: 0;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation: none !important;
-    transition: none !important;
-    scroll-behavior: auto !important;
   }
 }

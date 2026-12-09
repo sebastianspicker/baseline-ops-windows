@@ -49,7 +49,7 @@
       },
       "Language": "Rust",
       "NormalizedContentHash": "ab406516e05f25b375a2505b98dc51bdd2cf927968b191ce065d657129fa6c15",
-      "Fingerprint": "702bd7af3b1aa3ee8d531f73de183ba6456160984676890e9fd91f93dc325331",
+      "Fingerprint": "83cedce2bd2529115e4950326db43833ea11717513a18446597773c299b32820",
       "Rationale": "Defender ransomware and generic observations inspect distinct WMI VARIANT type contracts. The cleanup code must remain adjacent to each unsafe type decision.",
       "Occurrences": [
         {
@@ -59,8 +59,8 @@
         },
         {
           "Path": "rust/crates/baselineops-windows/src/observations.rs",
-          "StartLine": 452,
-          "EndLine": 470
+          "StartLine": 451,
+          "EndLine": 469
         }
       ],
       "Multiplicity": 2
@@ -305,13 +305,13 @@
       },
       "Language": "Rust",
       "NormalizedContentHash": "b53b1cb8fa88167aeaae51641694f597c588700ae22d7d363296aca4e6e9ad9a",
-      "Fingerprint": "164484bb22696a576775f0201da1e76c4502154dc43686c930b02923ec2eb794",
+      "Fingerprint": "109ff918d24352c77c4895ec88811a693f4cd3cc710f548458e972adb215241a",
       "Rationale": "Accepted: rust/crates/baselineops-capabilities/src/app_control_policy.rs, rust/crates/baselineops-capabilities/src/applocker_policy.rs own distinct untrusted parameter schemas and policy findings. Local repetition makes each capability’s validation and result semantics independently reviewable; cross-policy extraction would blur those contracts.",
       "Occurrences": [
         {
           "Path": "rust/crates/baselineops-capabilities/src/app_control_policy.rs",
-          "StartLine": 132,
-          "EndLine": 155
+          "StartLine": 130,
+          "EndLine": 153
         },
         {
           "Path": "rust/crates/baselineops-capabilities/src/applocker_policy.rs",
@@ -746,13 +746,13 @@
       },
       "Language": "Rust",
       "NormalizedContentHash": "97a779b59f5837ca6d5f14d2da31e1cc62770b86a643f155df5cd5fdc25aadd5",
-      "Fingerprint": "5ccc1417e511ab2db08146a0ca3fccf08e3d0a7f505ae7edcef887341f9b16bb",
+      "Fingerprint": "80526a9a4b33d2f05a982b559857ef14f113ea5b5013df8f4b9b824bc1ce8bd3",
       "Rationale": "observations.rs and services.rs begin independent Win32 service probes; their buffer setup is followed by different service enumeration and projection logic.",
       "Occurrences": [
         {
           "Path": "rust/crates/baselineops-windows/src/observations.rs",
-          "StartLine": 244,
-          "EndLine": 249
+          "StartLine": 243,
+          "EndLine": 248
         },
         {
           "Path": "rust/crates/baselineops-windows/src/services.rs",
@@ -911,13 +911,13 @@
       },
       "Language": "Rust",
       "NormalizedContentHash": "9d6d7c7bd72fda18bbe486abccb69ae9c2ee7bfcb195f20d1983943b19942da1",
-      "Fingerprint": "eae45b411a579b5c86dd4e402dd742798a01d597a73680af760635b81d95e625",
+      "Fingerprint": "aff45c412a92b3b414a6f5071c4e1f67ee3eed98b01e28124e70ca2ddee80e13",
       "Rationale": "Registry mutation and time-sync observation retain private OwnedKey destruction next to their different fixed-key and access-right contracts. The matching UTF-16 name encoder, close-on-drop body, and test-module boundary do not justify moving unsafe handle ownership out of these adapters.",
       "Occurrences": [
         {
           "Path": "rust/crates/baselineops-windows/src/registry.rs",
-          "StartLine": 513,
-          "EndLine": 532
+          "StartLine": 364,
+          "EndLine": 383
         },
         {
           "Path": "rust/crates/baselineops-windows/src/time_sync.rs",
@@ -1327,7 +1327,7 @@
       },
       "Language": "Rust",
       "NormalizedContentHash": "ead2cf3827058a62ab45ee77f1d7381ede8a95689fd0f59feebb896ddbe2264d",
-      "Fingerprint": "e683d664a8443fd4ad2b1a575064a7f538692d537a8bdd7ff5a16942d77f51d4",
+      "Fingerprint": "af4b941d178889ec8fc5552f32579ee42e8b1d3be7c6fd30b23d412282804cb0",
       "Rationale": "Hardware trust and winget status wording belongs in their public capability reports even though each maps the same Observation variants.",
       "Occurrences": [
         {
@@ -1337,8 +1337,8 @@
         },
         {
           "Path": "rust/crates/baselineops-capabilities/src/winget_policy.rs",
-          "StartLine": 274,
-          "EndLine": 291
+          "StartLine": 250,
+          "EndLine": 267
         }
       ],
       "Multiplicity": 2
@@ -1359,7 +1359,7 @@
       },
       "Language": "Rust",
       "NormalizedContentHash": "eae86ba7a2ebf66a0e8f693dc62cfa2ddedce8f60132d16bf60c4276f58cfe48",
-      "Fingerprint": "7ec0e8930baada074806105b4ecad607c53456f1e2dfe8fa9a31a350c2d0d399",
+      "Fingerprint": "5562ecda132f5301298334a7c32e74274d266edbd3db4fdeafa89c86b1b3244a",
       "Rationale": "Policy-registry and registry validate different legal registry type sets and package different trust-failure context around equivalent UTF-16 decoding.",
       "Occurrences": [
         {
@@ -1369,8 +1369,8 @@
         },
         {
           "Path": "rust/crates/baselineops-windows/src/registry.rs",
-          "StartLine": 404,
-          "EndLine": 410
+          "StartLine": 282,
+          "EndLine": 288
         }
       ],
       "Multiplicity": 2
@@ -2297,13 +2297,13 @@
       },
       "Language": "Rust",
       "NormalizedContentHash": "df15fab7ae454d332d9758304a603326d7db24f12b7f3736d69a9f6d1a3c3fcc",
-      "Fingerprint": "2c33a44d2ae08615fb873a03c1764826b866be9ba717ecfcdebaa3fb327ca6e4",
+      "Fingerprint": "00878858d70e4fb4229bfe3bd7a8a8a01088dbc26e03c25f0d3ac65e788f451f",
       "Rationale": "App-control and driver-integrity findings express separate security policies, codes, and required evidence.",
       "Occurrences": [
         {
           "Path": "rust/crates/baselineops-capabilities/src/app_control_policy.rs",
-          "StartLine": 132,
-          "EndLine": 153
+          "StartLine": 130,
+          "EndLine": 151
         },
         {
           "Path": "rust/crates/baselineops-capabilities/src/driver_integrity_policy.rs",
@@ -3782,18 +3782,18 @@
       },
       "Language": "Rust",
       "NormalizedContentHash": "7a1c263a87fefad20b77eebebcf8a680e4ccd7dd3200ab2abacdb5f49061202f",
-      "Fingerprint": "39ff2a005e2477a4b514caa6d863492023f3624d1974704c8747b64e40ea9a6f",
+      "Fingerprint": "176dd8deb359285ba4641e1e1351a20c7330370d3e8968cad5ab21a44b13afdc",
       "Rationale": "observations.rs bool_property accepts VT_BOOL, while age_property accepts signed and unsigned integer VARTYPEs. Their matching allocation and cleanup are necessary but the contracts and outputs differ.",
       "Occurrences": [
         {
           "Path": "rust/crates/baselineops-windows/src/observations.rs",
-          "StartLine": 421,
-          "EndLine": 432
+          "StartLine": 420,
+          "EndLine": 431
         },
         {
           "Path": "rust/crates/baselineops-windows/src/observations.rs",
-          "StartLine": 444,
-          "EndLine": 455
+          "StartLine": 443,
+          "EndLine": 454
         }
       ],
       "Multiplicity": 2
@@ -4760,7 +4760,7 @@
       },
       "Language": "Rust",
       "NormalizedContentHash": "60915ac707c32a32ffc7192a39b2887c60b1563ae4ff9457267cad5754c259c5",
-      "Fingerprint": "c74b6a1af1778a72dc89fa9592802bb3aef3bce9b8f3c94abe65186be7fab8d1",
+      "Fingerprint": "33ac530c4a9efc54d7ae29e23869719d48d7caf9079362591dae780fcc9290fc",
       "Rationale": "Accepted: rust/crates/baselineops-capabilities/src/amsi_policy.rs, rust/crates/baselineops-capabilities/src/app_control_policy.rs own distinct untrusted parameter schemas and policy findings. Local repetition makes each capability’s validation and result semantics independently reviewable; cross-policy extraction would blur those contracts.",
       "Occurrences": [
         {
@@ -4770,8 +4770,8 @@
         },
         {
           "Path": "rust/crates/baselineops-capabilities/src/app_control_policy.rs",
-          "StartLine": 133,
-          "EndLine": 153
+          "StartLine": 131,
+          "EndLine": 151
         }
       ],
       "Multiplicity": 2

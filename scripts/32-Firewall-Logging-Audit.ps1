@@ -635,17 +635,16 @@ function Invoke-Capability32MainPhase05 {
   }
 }
 function Invoke-Capability32Main {
-  param($EntryBoundParameters, $EntryCmdlet, $EntryInvocation, [hashtable]$RunState)
+  param($EntryBoundParameters, $EntryCmdlet, [hashtable]$RunState)
   $script:__EntryBoundParameters = $EntryBoundParameters
   $script:__EntryCmdlet = $EntryCmdlet
-  $script:__EntryInvocation = $EntryInvocation
   . Invoke-Capability32MainPhase01 -RunState $RunState
   . Invoke-Capability32MainPhase02 -RunState $RunState
   . Invoke-Capability32MainPhase03 -RunState $RunState
   . Invoke-Capability32MainPhase04 -RunState $RunState
   . Invoke-Capability32MainPhase05 -RunState $RunState
 }
-. Invoke-Capability32Main -EntryBoundParameters $PSBoundParameters -EntryCmdlet $PSCmdlet -EntryInvocation $MyInvocation -RunState $RunState
+. Invoke-Capability32Main -EntryBoundParameters $PSBoundParameters -EntryCmdlet $PSCmdlet -RunState $RunState
 
 # V2 output contract
 function Get-Capability32ResultToken {

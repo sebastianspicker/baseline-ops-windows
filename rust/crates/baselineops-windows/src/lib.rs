@@ -130,8 +130,8 @@ pub use sysmon::audit_sysmon;
 pub use time_sync::audit_time_sync;
 pub use trust::{
     FileDigest, InstallationTrustPolicy, SignerSpkiSha256, TrustedInstallation,
-    verify_authenticode, verify_authenticode_subject, verify_detached_manifest,
-    verify_detached_manifest_signature, verify_file_digest, verify_protected_install,
+    verify_authenticode, verify_authenticode_subject, verify_detached_manifest, verify_file_digest,
+    verify_protected_install,
 };
 pub use update_health::audit_update_health;
 pub use wdag_readiness::audit_wdag_readiness;

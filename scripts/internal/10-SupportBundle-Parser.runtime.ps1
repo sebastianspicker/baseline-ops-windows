@@ -78,7 +78,6 @@ function Coalesce-Bool {
   try { return [bool]$Value } catch { return $Default }
 }
 # -------------------- File/JSON helpers --------------------
-# Ensure-Directory imported from lib/Common.psm1
 # Load-JsonFile replaced by Read-JsonFileSafe from lib/JsonCatalog.psm1
 function Get-LatestSupportBundleZip {
   [CmdletBinding()]

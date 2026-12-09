@@ -427,13 +427,10 @@ function Invoke-Capability35MainPhase06 {
   }
 }
 function Invoke-Capability35Main {
-  param($EntryBoundParameters, $EntryCmdlet, $EntryInvocation)
+  param()
   $RunState = @{
 
   }
-  $script:__EntryBoundParameters = $EntryBoundParameters
-  $script:__EntryCmdlet = $EntryCmdlet
-  $script:__EntryInvocation = $EntryInvocation
   . Invoke-Capability35MainPhase01 -RunState $RunState
   . Invoke-Capability35MainPhase02 -RunState $RunState
   . Invoke-Capability35MainPhase03 -RunState $RunState
@@ -443,7 +440,7 @@ function Invoke-Capability35Main {
   $script:RunState = $RunState
 }
 
-. Invoke-Capability35Main -EntryBoundParameters $PSBoundParameters -EntryCmdlet $PSCmdlet -EntryInvocation $MyInvocation
+. Invoke-Capability35Main
 
 # V2 output contract
 function Get-Capability35ResultToken {

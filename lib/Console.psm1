@@ -450,7 +450,6 @@ $script:ConsoleExportedFunctions = @(
   'Write-HostConsoleLine'
   'Write-DecorativeRule'
   'Write-ConsoleSummary'
-  'Get-FindingStats'
 )
 
 Export-ModuleMember -Function $script:ConsoleExportedFunctions

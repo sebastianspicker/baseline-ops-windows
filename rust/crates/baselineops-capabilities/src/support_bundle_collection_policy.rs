@@ -57,14 +57,6 @@ pub struct SupportBundleCollectionObservation {
     pub resources: Vec<SupportBundleResourceObservation>,
 }
 
-/// SHA-256 binding for an output logical resource.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub struct BundleDigest {
-    /// SHA-256 bytes for the sealed logical bundle.
-    pub sha256: [u8; 32],
-}
-
 /// Pure support-bundle assessment.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]

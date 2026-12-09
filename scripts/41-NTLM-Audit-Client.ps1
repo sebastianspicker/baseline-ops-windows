@@ -331,20 +331,17 @@ function Invoke-Capability41MainPhase03 {
     -CustomFields $customFields
 }
 function Invoke-Capability41Main {
-  param($EntryBoundParameters, $EntryCmdlet, $EntryInvocation)
+  param()
   $RunState = @{
 
   }
-  $script:__EntryBoundParameters = $EntryBoundParameters
-  $script:__EntryCmdlet = $EntryCmdlet
-  $script:__EntryInvocation = $EntryInvocation
   . Invoke-Capability41MainPhase01 -RunState $RunState
   . Invoke-Capability41MainPhase02 -RunState $RunState
   . Invoke-Capability41MainPhase03 -RunState $RunState
   $script:RunState = $RunState
 }
 
-. Invoke-Capability41Main -EntryBoundParameters $PSBoundParameters -EntryCmdlet $PSCmdlet -EntryInvocation $MyInvocation
+. Invoke-Capability41Main
 #endregion Console-only output
 
 # V2 output contract

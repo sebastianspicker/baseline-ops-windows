@@ -272,7 +272,7 @@ Invoke-ArtifactCollection -RunState $RunState
 
 function Get-ArtifactResultToken {
   param($RunState)
-  return if ($RunState.errors.Count -gt 0) {
+  $token = if ($RunState.errors.Count -gt 0) {
     'FAIL'
   }
   elseif ($RunState.hasFindings -or $script:Findings.Count -gt 0) {
@@ -281,6 +281,7 @@ function Get-ArtifactResultToken {
   else {
     'OK'
   }
+  return $token
 }
 
 function Write-ArtifactV2Result {

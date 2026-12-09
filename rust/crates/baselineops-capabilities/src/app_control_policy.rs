@@ -5,8 +5,6 @@ use baselineops_domain::{FindingStatus, JsonMap, Severity};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-/// The only Code Integrity event IDs retained by capability 43.
-pub const CODE_INTEGRITY_EVENT_IDS: [u32; 3] = [3076, 3077, 3089];
 /// Maximum current-log records retained by capability 43.
 pub const MAX_APP_CONTROL_EVENTS: u16 = 64;
 /// Maximum XML bytes retained for one Code Integrity record.

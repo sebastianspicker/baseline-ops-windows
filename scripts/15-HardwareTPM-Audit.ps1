@@ -232,7 +232,7 @@ Invoke-HardwareAudit -RunState $runState
 
 function Get-HardwareResultToken {
   param($RunState)
-  return if ($RunState.errors.Count -gt 0 -or $RunState.fatalComplianceFailure) {
+  $token = if ($RunState.errors.Count -gt 0 -or $RunState.fatalComplianceFailure) {
     'FAIL'
   }
   elseif ($script:Findings.Count -gt 0) {
@@ -241,6 +241,7 @@ function Get-HardwareResultToken {
   else {
     'OK'
   }
+  return $token
 }
 
 function Write-HardwareV2Result {

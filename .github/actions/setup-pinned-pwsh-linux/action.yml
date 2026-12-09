@@ -38,5 +38,4 @@ runs:
           exit 1
         fi
         printf '%s\n' "${install_root}" >> "${GITHUB_PATH}"
-        printf 'POWERSHELL_EXE=%s/pwsh\n' "${install_root}" >> "${GITHUB_ENV}"
         printf 'PWSH_BIN=%s/pwsh\n' "${install_root}" >> "${GITHUB_ENV}"

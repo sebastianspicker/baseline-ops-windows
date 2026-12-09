@@ -649,10 +649,9 @@ function Invoke-Capability31MainPhase11 {
   }
 }
 function Invoke-Capability31Main {
-  param($EntryBoundParameters, $EntryCmdlet, $EntryInvocation, [hashtable]$RunState)
+  param($EntryBoundParameters, $EntryCmdlet, [hashtable]$RunState)
   $script:__EntryBoundParameters = $EntryBoundParameters
   $script:__EntryCmdlet = $EntryCmdlet
-  $script:__EntryInvocation = $EntryInvocation
   . Invoke-Capability31MainPhase01 -RunState $RunState
   . Invoke-Capability31MainPhase02 -RunState $RunState
   . Invoke-Capability31MainPhase03 -RunState $RunState
@@ -665,7 +664,7 @@ function Invoke-Capability31Main {
   . Invoke-Capability31MainPhase10 -RunState $RunState
   . Invoke-Capability31MainPhase11 -RunState $RunState
 }
-. Invoke-Capability31Main -EntryBoundParameters $PSBoundParameters -EntryCmdlet $PSCmdlet -EntryInvocation $MyInvocation -RunState $RunState
+. Invoke-Capability31Main -EntryBoundParameters $PSBoundParameters -EntryCmdlet $PSCmdlet -RunState $RunState
 
 # V2 output contract
 # Info findings and findings corrected by this run never raise the token; write failures always FAIL.

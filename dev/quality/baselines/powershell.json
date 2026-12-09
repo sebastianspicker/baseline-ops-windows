@@ -846,23 +846,23 @@
       },
       "Language": "PowerShell",
       "NormalizedContentHash": "9bc6b948b5e5f5d295a5cda1ef6f4e84f5ae87f3e45313edeb9ce79365f2ac80",
-      "Fingerprint": "c07f233aa71d2bfb2b6ffe74d538b137480a86c70b805c4a26cea216db4b53c6",
+      "Fingerprint": "870e83e91c02745ce91a2e63db5f2ddc9fbd8d88d8e328f8bce8b4c173e0313b",
       "Rationale": "Retain: result-token functions encode distinct severity thresholds and endpoint result semantics.",
       "Occurrences": [
         {
           "Path": "scripts/46-SecureBoot-UEFI-Audit.ps1",
-          "StartLine": 255,
-          "EndLine": 264
+          "StartLine": 252,
+          "EndLine": 261
         },
         {
           "Path": "scripts/48-ExploitProtection-Audit.ps1",
-          "StartLine": 297,
-          "EndLine": 304
+          "StartLine": 294,
+          "EndLine": 301
         },
         {
           "Path": "scripts/49-DriverSigning-Integrity-Audit.ps1",
-          "StartLine": 271,
-          "EndLine": 278
+          "StartLine": 268,
+          "EndLine": 275
         }
       ],
       "Multiplicity": 3
@@ -1372,18 +1372,18 @@
       },
       "Language": "PowerShell",
       "NormalizedContentHash": "90b814ec4c4bfe19958d7abdbb4f1c6f7526c5abd4aaec612ab470bf686b4ea4",
-      "Fingerprint": "b3425cc827d32592810f24a09f976a0188f6cb49bb26bdeabf43619d62bda252",
+      "Fingerprint": "f64fe01e74efbd9ec0bdd1c3dcf331d9d2a4d3d06cd9b2bc2919045ad6d5d077",
       "Rationale": "Retain: MissingPatch report branches have distinct status classifications and report values despite structural overlap.",
       "Occurrences": [
         {
           "Path": "scripts/20-MissingPatch-Notification.ps1",
-          "StartLine": 434,
-          "EndLine": 452
+          "StartLine": 432,
+          "EndLine": 450
         },
         {
           "Path": "scripts/20-MissingPatch-Notification.ps1",
-          "StartLine": 461,
-          "EndLine": 479
+          "StartLine": 459,
+          "EndLine": 477
         }
       ],
       "Multiplicity": 2
@@ -1991,18 +1991,18 @@
       },
       "Language": "PowerShell",
       "NormalizedContentHash": "e84a0fc48e3b753becab3d46d7279b0c487e78ee583adc4ef78a3f455625bfbf",
-      "Fingerprint": "138f50f0d2d396b2a393d58c5d920869bb55a353d0f677e657a63b4621dea9d1",
+      "Fingerprint": "227d53f70e15e5c408301799cecc9f45a3b409031ee534c6e5125ab5364accae",
       "Rationale": "Retain: final V2 publication must stay adjacent to each script’s result, script identity, metadata, and exit contract.",
       "Occurrences": [
         {
           "Path": "scripts/13-LSASS-CG-HVCI-VBS.ps1",
-          "StartLine": 239,
-          "EndLine": 248
+          "StartLine": 240,
+          "EndLine": 249
         },
         {
           "Path": "scripts/24-Cert-AutoEnrollment-Health.ps1",
-          "StartLine": 597,
-          "EndLine": 600
+          "StartLine": 595,
+          "EndLine": 598
         }
       ],
       "Multiplicity": 2
@@ -2553,13 +2553,13 @@
       },
       "Language": "PowerShell",
       "NormalizedContentHash": "da1cce07c265d8283993e2d6a997173484f2b4204a1b8c0e440a8b7791fc2a98",
-      "Fingerprint": "3b5384359267e2bd4fe51304495cd4a58adaae989f216f24494702b988fb5026",
+      "Fingerprint": "2e4f0abad40e7f3fa739e30ef0d3039a6d090f715d4abaf9be1ae78cf1143324",
       "Rationale": "Retain: 33-AdvancedAuditPolicy-Audit.ps1, 38-SecurityOptions-Drift.ps1 performs capability-specific reporting/export behavior. The matching file plumbing retains different report schemas, field order, and failure handling. Rechecked remapped occurrences: scripts/33-AdvancedAuditPolicy-Audit.ps1:471-479, scripts/38-SecurityOptions-Drift.ps1:456-464.",
       "Occurrences": [
         {
           "Path": "scripts/33-AdvancedAuditPolicy-Audit.ps1",
-          "StartLine": 472,
-          "EndLine": 480
+          "StartLine": 470,
+          "EndLine": 478
         },
         {
           "Path": "scripts/38-SecurityOptions-Drift.ps1",
@@ -3414,13 +3414,13 @@
       },
       "Language": "PowerShell",
       "NormalizedContentHash": "7c099278ea9a143dbd1a1c07233453a86a5658e3f2a9afdd04af8df223676a69",
-      "Fingerprint": "711a64f033b650c53e647644b8406762586a709c91709c5c5f5be0845a640407",
+      "Fingerprint": "7b0e9f51a5c039013702dd79a7c0c9b48d046264facf03039d7c038a08753d44",
       "Rationale": "Retain: 33-AdvancedAuditPolicy-Audit.ps1, 37-Remote-Surface-Audit.ps1, 38-SecurityOptions-Drift.ps1 performs capability-specific reporting/export behavior. The matching file plumbing retains different report schemas, field order, and failure handling. Rechecked remapped occurrences: scripts/33-AdvancedAuditPolicy-Audit.ps1:468-478, scripts/37-Remote-Surface-Audit.ps1:368-378, scripts/38-SecurityOptions-Drift.ps1:453-463.",
       "Occurrences": [
         {
           "Path": "scripts/33-AdvancedAuditPolicy-Audit.ps1",
-          "StartLine": 469,
-          "EndLine": 479
+          "StartLine": 467,
+          "EndLine": 477
         },
         {
           "Path": "scripts/37-Remote-Surface-Audit.ps1",
@@ -3847,18 +3847,18 @@
       },
       "Language": "PowerShell",
       "NormalizedContentHash": "32fd7e51ef99006f9540751dbbbd3a80ab61d39296e02f4e56d8fcd596b0d1cc",
-      "Fingerprint": "c08f80c8f9e765f04513fc725bfffc3ba3b4e545d39a6b0fef993d1b8d4f8e8b",
+      "Fingerprint": "db83e8514789a6da8854d46255209aa5dbbbd28361cb383b5a00c415fdca5e19",
       "Rationale": "Retain: terminal-token rules must remain beside each public result because findings collection and strict-mode interpretation are capability-specific.",
       "Occurrences": [
         {
           "Path": "scripts/23-BitLocker-Operations-Audit.ps1",
-          "StartLine": 649,
-          "EndLine": 654
+          "StartLine": 646,
+          "EndLine": 651
         },
         {
           "Path": "scripts/41-NTLM-Audit-Client.ps1",
-          "StartLine": 351,
-          "EndLine": 356
+          "StartLine": 348,
+          "EndLine": 353
         }
       ],
       "Multiplicity": 2
@@ -5385,18 +5385,18 @@
       },
       "Language": "PowerShell",
       "NormalizedContentHash": "698a21e8736b3338065caed80fd4efbb5f081313f16252cdc8c2fb1efc4e5aac",
-      "Fingerprint": "115ace42dd38e28dc87e9289505683fcc027333d09b21911598ca5f4be5f5959",
+      "Fingerprint": "c2a98b3b4544f851977d5b256893bced7e83c1bbaa88d5299765dec0842fe570",
       "Rationale": "Retain: the two AuditPol fatal branches must preserve separate precondition codes and messages for incomplete evidence versus absent desired policy.",
       "Occurrences": [
         {
           "Path": "scripts/33-AdvancedAuditPolicy-Audit.ps1",
-          "StartLine": 385,
-          "EndLine": 390
+          "StartLine": 383,
+          "EndLine": 388
         },
         {
           "Path": "scripts/33-AdvancedAuditPolicy-Audit.ps1",
-          "StartLine": 394,
-          "EndLine": 399
+          "StartLine": 392,
+          "EndLine": 397
         }
       ],
       "Multiplicity": 2
@@ -6776,23 +6776,23 @@
       },
       "Language": "PowerShell",
       "NormalizedContentHash": "4f0ac9df64b4c1b134267578865621d34b3e3c62f8bce726d46f445fd011fda4",
-      "Fingerprint": "fb62ee2dacf13f0d4898fd834e67e3474d908b748a9dd47638f5b26240e23165",
+      "Fingerprint": "cd65341330d5bb4b6ccb7cdc1ae6d40a0b388ab3a8a36113e835b68196c864b7",
       "Rationale": "Retain: final V2 result and exit-token logic must remain local to each public capability’s finding severity rules.",
       "Occurrences": [
         {
           "Path": "scripts/50-AMSI-Audit.ps1",
-          "StartLine": 292,
-          "EndLine": 300
+          "StartLine": 289,
+          "EndLine": 297
         },
         {
           "Path": "scripts/51-AppLocker-Audit.ps1",
-          "StartLine": 302,
-          "EndLine": 310
+          "StartLine": 299,
+          "EndLine": 307
         },
         {
           "Path": "scripts/52-DoH-Audit.ps1",
-          "StartLine": 298,
-          "EndLine": 306
+          "StartLine": 295,
+          "EndLine": 303
         }
       ],
       "Multiplicity": 3

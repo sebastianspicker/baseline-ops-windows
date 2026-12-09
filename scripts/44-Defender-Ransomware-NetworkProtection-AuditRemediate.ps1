@@ -549,10 +549,9 @@ function Invoke-Capability44MainPhase07 {
   Write-ConsoleReport -Summary $RunState.summary -Before $RunState.before -After $RunState.after -FindingList $RunState.findingList -RunState $RunState
 }
 function Invoke-Capability44Main {
-  param($EntryBoundParameters, $EntryCmdlet, $EntryInvocation, [hashtable]$RunState)
+  param($EntryBoundParameters, $EntryCmdlet, [hashtable]$RunState)
   $script:__EntryBoundParameters = $EntryBoundParameters
   $script:__EntryCmdlet = $EntryCmdlet
-  $script:__EntryInvocation = $EntryInvocation
   . Invoke-Capability44MainPhase01 -RunState $RunState
   . Invoke-Capability44MainPhase02 -RunState $RunState
   . Invoke-Capability44MainPhase03 -RunState $RunState
@@ -561,7 +560,7 @@ function Invoke-Capability44Main {
   . Invoke-Capability44MainPhase06 -RunState $RunState
   . Invoke-Capability44MainPhase07 -RunState $RunState
 }
-. Invoke-Capability44Main -EntryBoundParameters $PSBoundParameters -EntryCmdlet $PSCmdlet -EntryInvocation $MyInvocation -RunState $RunState
+. Invoke-Capability44Main -EntryBoundParameters $PSBoundParameters -EntryCmdlet $PSCmdlet -RunState $RunState
 
 # -----------------------------
 # Pipeline output (objects only)

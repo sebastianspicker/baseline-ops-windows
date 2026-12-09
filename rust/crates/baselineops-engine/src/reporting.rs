@@ -1,8 +1,6 @@
 use baselineops_domain::{ActionId, ArtifactId, ResultStatus, ResultV3};
-use baselineops_windows::atomic_write;
 use serde::Serialize;
 use std::collections::BTreeMap;
-use std::path::Path;
 
 use crate::{EvidenceManifest, VerifiedPlan};
 
@@ -124,133 +122,6 @@ fn matches_plan_identity(result: &ResultV3, plan: &baselineops_domain::PlanV3) -
     )
 }
 
-/// Write one authoritative pretty JSON result atomically.
-///
-/// # Errors
-///
-/// Returns an error when result validation, JSON serialization, or atomic output fails.
-pub fn write_json(path: impl AsRef<Path>, result: &ResultV3) -> Result<(), ReportError> {
-    result.validate()?;
-    let mut bytes = serde_json::to_vec_pretty(result)?;
-    bytes.push(b'\n');
-    atomic_write(path, &bytes)?;
-    Ok(())
-}
-
-/// Write JSON Lines derived from the result model, one complete result per line.
-///
-/// # Errors
-///
-/// Returns an error when any result is invalid or serialization or atomic output fails.
-pub fn write_json_lines(path: impl AsRef<Path>, results: &[ResultV3]) -> Result<(), ReportError> {
-    let mut bytes = Vec::new();
-    for result in results {
-        result.validate()?;
-        serde_json::to_writer(&mut bytes, result)?;
-        bytes.push(b'\n');
-    }
-    atomic_write(path, &bytes)?;
-    Ok(())
-}
-
-/// Write a flattened finding-oriented CSV with a UTF-8 BOM.
-///
-/// # Errors
-///
-/// Returns an error when any result is invalid or CSV generation or atomic output fails.
-pub fn write_csv(path: impl AsRef<Path>, results: &[ResultV3]) -> Result<(), ReportError> {
-    let mut bytes = vec![0xEF, 0xBB, 0xBF];
-    {
-        let mut writer = csv::Writer::from_writer(&mut bytes);
-        writer.write_record([
-            "result_id",
-            "plan_id",
-            "profile_id",
-            "host",
-            "result_status",
-            "capability_id",
-            "finding_code",
-            "finding_status",
-            "severity",
-            "message",
-            "observed_at",
-        ])?;
-        for result in results {
-            write_csv_result(&mut writer, result)?;
-        }
-        writer.flush().map_err(csv::Error::from)?;
-    }
-    atomic_write(path, &bytes)?;
-    Ok(())
-}
-
-fn write_csv_result(
-    writer: &mut csv::Writer<&mut Vec<u8>>,
-    result: &ResultV3,
-) -> Result<(), ReportError> {
-    result.validate()?;
-    if result.findings.is_empty() {
-        return write_csv_empty(writer, result);
-    }
-    for finding in &result.findings {
-        write_csv_finding(writer, result, finding)?;
-    }
-    Ok(())
-}
-
-fn csv_prefix(result: &ResultV3) -> [String; 5] {
-    [
-        result.id.to_string(),
-        result.plan_id.to_string(),
-        result.profile_id.to_string(),
-        result.host.hostname.clone(),
-        format!("{:?}", result.status),
-    ]
-}
-
-fn write_csv_empty(
-    writer: &mut csv::Writer<&mut Vec<u8>>,
-    result: &ResultV3,
-) -> Result<(), ReportError> {
-    let [id, plan, profile, host, status] = csv_prefix(result);
-    writer.write_record([
-        id,
-        plan,
-        profile,
-        host,
-        status,
-        String::new(),
-        String::new(),
-        String::new(),
-        String::new(),
-        String::new(),
-        String::new(),
-    ])?;
-    Ok(())
-}
-
-fn write_csv_finding(
-    writer: &mut csv::Writer<&mut Vec<u8>>,
-    result: &ResultV3,
-    finding: &baselineops_domain::FindingV3,
-) -> Result<(), ReportError> {
-    let [id, plan, profile, host, status] = csv_prefix(result);
-    writer.write_record([
-        id,
-        plan,
-        profile,
-        host,
-        status,
-        finding.capability.to_string(),
-        finding.code.clone(),
-        format!("{:?}", finding.status),
-        format!("{:?}", finding.severity),
-        finding.message.clone(),
-        finding.observed_at.to_rfc3339(),
-    ])?;
-    Ok(())
-}
-
 fn status_rank(status: ResultStatus) -> u8 {
     match status {
         ResultStatus::Completed => 0,
@@ -271,15 +142,6 @@ pub enum ReportError {
     /// Result-domain validation failed.
     #[error(transparent)]
     Domain(#[from] baselineops_domain::DomainError),
-    /// JSON serialization failed.
-    #[error(transparent)]
-    Json(#[from] serde_json::Error),
-    /// CSV serialization failed.
-    #[error(transparent)]
-    Csv(#[from] csv::Error),
-    /// Atomic output failed.
-    #[error(transparent)]
-    Platform(#[from] baselineops_windows::PlatformError),
     /// Result identity or bindings differ from the approved execution plan.
     #[error("result does not match the approved plan")]
     ResultPlanMismatch,

@@ -30,12 +30,6 @@ impl TopologicalOrder {
     pub fn as_slice(&self) -> &[ActionId] {
         &self.0
     }
-
-    /// Consumes the order into its action IDs.
-    #[must_use]
-    pub fn into_inner(self) -> Vec<ActionId> {
-        self.0
-    }
 }
 
 /// Semantic validation output for a profile.
@@ -79,12 +73,6 @@ impl VerifiedPlan {
     #[must_use]
     pub fn as_plan(&self) -> &PlanV3 {
         &self.0
-    }
-
-    /// Consumes the approval wrapper when a caller must persist the trusted plan.
-    #[must_use]
-    pub fn into_inner(self) -> PlanV3 {
-        self.0
     }
 }
 

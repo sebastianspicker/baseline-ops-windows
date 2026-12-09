@@ -700,17 +700,15 @@ function Invoke-Capability22MainPhase05 {
   }
 }
 function Invoke-Capability22Main {
-  param($EntryBoundParameters, $EntryCmdlet, $EntryInvocation, [hashtable]$RunState)
+  param($EntryBoundParameters, [hashtable]$RunState)
   $script:__EntryBoundParameters = $EntryBoundParameters
-  $script:__EntryCmdlet = $EntryCmdlet
-  $script:__EntryInvocation = $EntryInvocation
   . Invoke-Capability22MainPhase01 -RunState $RunState
   . Invoke-Capability22MainPhase02 -RunState $RunState
   . Invoke-Capability22MainPhase03 -RunState $RunState
   . Invoke-Capability22MainPhase04 -RunState $RunState
   . Invoke-Capability22MainPhase05 -RunState $RunState
 }
-. Invoke-Capability22Main -EntryBoundParameters $PSBoundParameters -EntryCmdlet $PSCmdlet -EntryInvocation $MyInvocation -RunState $RunState
+. Invoke-Capability22Main -EntryBoundParameters $PSBoundParameters -RunState $RunState
 
 # V2 output contract
 function Get-Capability22ResultToken {

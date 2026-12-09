@@ -223,7 +223,7 @@ Invoke-CredentialAudit -RunState $RunState
 
 function Get-CredentialResultToken {
   param($RunState)
-  return if ($RunState.result.ExitCode -ne 0) {
+  $token = if ($RunState.result.ExitCode -ne 0) {
     'FAIL'
   }
   elseif ($script:Findings.Count -gt 0) {
@@ -232,6 +232,7 @@ function Get-CredentialResultToken {
   else {
     'OK'
   }
+  return $token
 }
 
 function Write-CredentialV2Result {

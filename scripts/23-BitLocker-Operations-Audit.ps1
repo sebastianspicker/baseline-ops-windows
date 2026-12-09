@@ -621,13 +621,10 @@ function Invoke-Capability23MainPhase12 {
   }
 }
 function Invoke-Capability23Main {
-  param($EntryBoundParameters, $EntryCmdlet, $EntryInvocation)
+  param()
   $RunState = @{
 
   }
-  $script:__EntryBoundParameters = $EntryBoundParameters
-  $script:__EntryCmdlet = $EntryCmdlet
-  $script:__EntryInvocation = $EntryInvocation
   . Invoke-Capability23MainPhase01 -RunState $RunState
   . Invoke-Capability23MainPhase02 -RunState $RunState
   . Invoke-Capability23MainPhase03 -RunState $RunState
@@ -643,7 +640,7 @@ function Invoke-Capability23Main {
   $script:RunState = $RunState
 }
 
-. Invoke-Capability23Main -EntryBoundParameters $PSBoundParameters -EntryCmdlet $PSCmdlet -EntryInvocation $MyInvocation
+. Invoke-Capability23Main
 
 # V2 output contract
 function Get-Capability23ResultToken {

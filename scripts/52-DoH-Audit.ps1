@@ -278,13 +278,10 @@ function Invoke-Capability52MainPhase06 {
   $RunState.highFindings = @($Findings | Where-Object { $_.Severity -eq 'High' })
 }
 function Invoke-Capability52Main {
-  param($EntryBoundParameters, $EntryCmdlet, $EntryInvocation)
+  param()
   $RunState = @{
 
   }
-  $script:__EntryBoundParameters = $EntryBoundParameters
-  $script:__EntryCmdlet = $EntryCmdlet
-  $script:__EntryInvocation = $EntryInvocation
   . Invoke-Capability52MainPhase01 -RunState $RunState
   . Invoke-Capability52MainPhase02 -RunState $RunState
   . Invoke-Capability52MainPhase03 -RunState $RunState
@@ -294,7 +291,7 @@ function Invoke-Capability52Main {
   $script:RunState = $RunState
 }
 
-. Invoke-Capability52Main -EntryBoundParameters $PSBoundParameters -EntryCmdlet $PSCmdlet -EntryInvocation $MyInvocation
+. Invoke-Capability52Main
 function Get-Capability52ResultToken {
   param([hashtable]$RunState)
   $resultToken  = if ($Strict -and $findingsCount -gt 0) { 'FAIL' }

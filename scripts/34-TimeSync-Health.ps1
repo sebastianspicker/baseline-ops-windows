@@ -481,10 +481,8 @@ function Invoke-Capability34MainPhase07 {
   }
 }
 function Invoke-Capability34Main {
-  param($EntryBoundParameters, $EntryCmdlet, $EntryInvocation, [hashtable]$RunState)
-  $script:__EntryBoundParameters = $EntryBoundParameters
+  param($EntryCmdlet, [hashtable]$RunState)
   $script:__EntryCmdlet = $EntryCmdlet
-  $script:__EntryInvocation = $EntryInvocation
   . Invoke-Capability34MainPhase01 -RunState $RunState
   . Invoke-Capability34MainPhase02 -RunState $RunState
   . Invoke-Capability34MainPhase03 -RunState $RunState
@@ -493,7 +491,7 @@ function Invoke-Capability34Main {
   . Invoke-Capability34MainPhase06 -RunState $RunState
   . Invoke-Capability34MainPhase07
 }
-. Invoke-Capability34Main -EntryBoundParameters $PSBoundParameters -EntryCmdlet $PSCmdlet -EntryInvocation $MyInvocation -RunState $RunState
+. Invoke-Capability34Main -EntryCmdlet $PSCmdlet -RunState $RunState
 
 function Get-Capability34ResultToken {
   $resultToken = if ($Strict -and $findingsCount -gt 0) { 'FAIL' } elseif ($findingsCount -gt 0) { 'WARN' } else { 'OK' }

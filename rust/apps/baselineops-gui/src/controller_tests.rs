@@ -294,9 +294,11 @@ fn partial_isolation_audit_is_available_without_promoting_apply() {
         descriptor.apply_eligibility,
         baselineops_capabilities::ApplyEligibility::Enabled
     );
-    for number in [9, 11, 12] {
-        assert!(!audit_supported(
-            baselineops_capabilities::lookup_legacy(number).unwrap()
-        ));
+    for id in [
+        "v3.support-bundle.collect",
+        "v3.defender.ioc-sweep",
+        "v3.ir.artifact-grabber",
+    ] {
+        assert!(!audit_supported(lookup(id).unwrap()));
     }
 }

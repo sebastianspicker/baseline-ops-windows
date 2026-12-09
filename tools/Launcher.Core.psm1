@@ -1077,6 +1077,5 @@ Export-ModuleMember -Function @(
   'Test-LauncherKitRoot', 'Get-LauncherProfileSummary',
   'ConvertTo-LauncherManifest', 'Assert-LauncherManifest', 'Get-LauncherTerminalState',
   'Add-LauncherPendingLine', 'New-LauncherProcessJob', 'Add-LauncherProcessToJob',
-  'Stop-LauncherProcessTree', 'Enter-LauncherTrustedClosure', 'Exit-LauncherTrustedClosure',
-  'Get-LauncherTrustedSystem32Path', 'Test-LauncherElevatedWindows'
+  'Stop-LauncherProcessTree', 'Enter-LauncherTrustedClosure', 'Exit-LauncherTrustedClosure'
 )

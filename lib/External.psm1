@@ -19,10 +19,8 @@ $platformRoot = Join-Path $PSScriptRoot 'platform'
 . (Join-Path $platformRoot 'NativeTools.ps1')
 
 Export-ModuleMember -Function @(
-  'Resolve-TrustedWindowsSystemFile',
   'Resolve-TrustedWingetPath',
   'Resolve-TrustedGitPath',
-  'Test-CommandExists',
   'Ensure-Cmdlet',
   'Ensure-Exe',
   'Invoke-NativeCommand',

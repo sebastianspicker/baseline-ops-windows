@@ -227,33 +227,6 @@ pub fn verify_authenticode(
     }
 }
 
-/// Verify a detached PKCS#7 signature over exact manifest bytes and its signer.
-///
-/// Windows validates the detached signature, code-signing EKU, current-time
-/// certificate chain, cached offline revocation state, and Authenticode chain
-/// policy. This intentionally does not apply timestamp-based post-expiry
-/// lifetime validation. Other platforms fail closed.
-///
-/// # Errors
-///
-/// Returns an error when the signature does not cover the supplied bytes or
-/// the signer cannot satisfy the exact external trust policy.
-pub fn verify_detached_manifest_signature(
-    manifest_bytes: &[u8],
-    signature_bytes: &[u8],
-    expected_subject: &str,
-) -> Result<(), PlatformError> {
-    prepare_detached_verification(manifest_bytes, signature_bytes, expected_subject)?;
-    #[cfg(windows)]
-    {
-        detached::verify_subject(manifest_bytes, signature_bytes, expected_subject)
-    }
-    #[cfg(not(windows))]
-    {
-        Err(PlatformError::UnsupportedPlatform)
-    }
-}
-
 /// Verify a detached PKCS#7 manifest signature against a full external signer identity.
 ///
 /// Production package verification must use this function rather than the

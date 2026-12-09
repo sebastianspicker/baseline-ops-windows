@@ -10,7 +10,6 @@ import { chromium } from "playwright";
 const root = new URL("../../docs/demo/", import.meta.url);
 const assets = new Map([
   ["/", ["index.html", "text/html"]],
-  ["/index.html", ["index.html", "text/html"]],
   ["/styles.css", ["styles.css", "text/css"]],
   ["/app.js", ["app.js", "text/javascript"]],
   ["/profiles.json", ["profiles.json", "application/json"]],

@@ -384,13 +384,11 @@ function Invoke-Capability28MainPhase08 {
   }
 }
 function Invoke-Capability28Main {
-  param($EntryBoundParameters, $EntryCmdlet, $EntryInvocation)
+  param($EntryBoundParameters)
   $RunState = @{
 
   }
   $script:__EntryBoundParameters = $EntryBoundParameters
-  $script:__EntryCmdlet = $EntryCmdlet
-  $script:__EntryInvocation = $EntryInvocation
   . Invoke-Capability28MainPhase01
   . Invoke-Capability28MainPhase02 -RunState $RunState
   . Invoke-Capability28MainPhase03 -RunState $RunState
@@ -402,7 +400,7 @@ function Invoke-Capability28Main {
   $script:RunState = $RunState
 }
 
-. Invoke-Capability28Main -EntryBoundParameters $PSBoundParameters -EntryCmdlet $PSCmdlet -EntryInvocation $MyInvocation
+. Invoke-Capability28Main -EntryBoundParameters $PSBoundParameters
 
 # endregion Formatted console output
 

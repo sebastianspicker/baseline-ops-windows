@@ -30,12 +30,6 @@ macro_rules! uuid_id {
             pub fn new() -> Self {
                 Self(Uuid::new_v4())
             }
-
-            /// Returns the underlying UUID.
-            #[must_use]
-            pub const fn into_uuid(self) -> Uuid {
-                self.0
-            }
         }
 
         impl From<Uuid> for $name {

@@ -26,14 +26,13 @@ pub use ids::{
 };
 pub use load::{JsonLoadLimits, load_json, load_json_file, load_plan_json, load_profile_json};
 pub use model::{
-    ActionKind, ActionReceiptV3, ActionResultV3, ActionStatus, ArtifactKind, ArtifactV3,
-    CapabilityStatus, ExecutionIntent, ExecutionStatus, ExitCode, FindingStatus, FindingV3,
-    HostIdentity, HostIdentityV3, ImplementationStatus, InputIdentityV3, JsonMap, ObservedStateV3,
-    ObservedValueV3, Operation, OsFamily, PlanSchemaVersion, PlanV3, PlanV4, PlannedActionV3,
-    PreconditionKind, PreconditionV3, Privilege, ProfileDefaultsV3, ProfileStepV3, ProfileV3,
-    RebootRequirement, ResourceBindingV3, ResourceKind, ResultStatus, ResultV3, Reversibility,
-    RiskLevel, SchemaVersion, Severity, SourceIdentityV3, SourceKind, ToolIdentityV3,
-    WorkerResultV3,
+    ActionReceiptV3, ActionResultV3, ActionStatus, ArtifactKind, ArtifactV3, ExecutionIntent,
+    ExitCode, FindingStatus, FindingV3, HostIdentity, HostIdentityV3, InputIdentityV3, JsonMap,
+    ObservedStateV3, ObservedValueV3, Operation, OsFamily, PlanSchemaVersion, PlanV3, PlanV4,
+    PlannedActionV3, PreconditionKind, PreconditionV3, Privilege, ProfileDefaultsV3, ProfileStepV3,
+    ProfileV3, RebootRequirement, ResourceBindingV3, ResourceKind, ResultStatus, ResultV3,
+    Reversibility, RiskLevel, SchemaVersion, Severity, SourceIdentityV3, SourceKind,
+    ToolIdentityV3, WorkerResultV3,
 };
 pub use validate::{PlanValidationContext, ProfileValidation, TopologicalOrder, VerifiedPlan};
 

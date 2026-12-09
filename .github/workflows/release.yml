@@ -117,7 +117,7 @@ jobs:
           }
           Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
           foreach ($module in @(
-              @{ Name = 'PSScriptAnalyzer'; Version = $env:PSSCRIPTANALYZER_VERSION; SkipPublisherCheck = $false }
+              @{ Name = 'PSScriptAnalyzer'; Version = $env:PSSCRIPTANALYZER_VERSION }
             )) {
             $installed = Get-Module -ListAvailable -Name $module.Name |
               Where-Object Version -eq $module.Version |
@@ -128,9 +128,6 @@ jobs:
                 RequiredVersion = $module.Version
                 Scope           = 'CurrentUser'
                 Force           = $true
-              }
-              if ($module.SkipPublisherCheck) {
-                $parameters.SkipPublisherCheck = $true
               }
               Install-Module @parameters
             }
@@ -282,7 +279,6 @@ jobs:
             "Import-Module PSScriptAnalyzer -RequiredVersion '${PSSCRIPTANALYZER_VERSION}' -Force; & '${package_root}/tools/verify.ps1' -RootPath '${package_root}'"
 
       - name: Upload verified candidate
-        id: upload_candidate
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-candidate-${{ steps.release.outputs.tag }}

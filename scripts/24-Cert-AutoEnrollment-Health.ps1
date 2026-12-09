@@ -575,10 +575,8 @@ function Invoke-Capability24MainPhase06 {
   }
 }
 function Invoke-Capability24Main {
-  param($EntryBoundParameters, $EntryCmdlet, $EntryInvocation, [hashtable]$RunState)
+  param($EntryBoundParameters, [hashtable]$RunState)
   $script:__EntryBoundParameters = $EntryBoundParameters
-  $script:__EntryCmdlet = $EntryCmdlet
-  $script:__EntryInvocation = $EntryInvocation
   . Invoke-Capability24MainPhase01 -RunState $RunState
   . Invoke-Capability24MainPhase02 -RunState $RunState
   . Invoke-Capability24MainPhase03 -RunState $RunState
@@ -586,7 +584,7 @@ function Invoke-Capability24Main {
   . Invoke-Capability24MainPhase05 -RunState $RunState
   . Invoke-Capability24MainPhase06 -RunState $RunState
 }
-. Invoke-Capability24Main -EntryBoundParameters $PSBoundParameters -EntryCmdlet $PSCmdlet -EntryInvocation $MyInvocation -RunState $RunState
+. Invoke-Capability24Main -EntryBoundParameters $PSBoundParameters -RunState $RunState
 
 # V2 output contract
 function Get-Capability24ResultToken {

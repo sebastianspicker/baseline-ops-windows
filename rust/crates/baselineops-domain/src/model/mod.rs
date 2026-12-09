@@ -14,11 +14,10 @@ pub use bindings::{
 };
 pub use plan::{PlanV3, PlanV4};
 pub use primitives::{
-    ActionKind, CapabilityStatus, ExecutionIntent, ImplementationStatus, JsonMap, Operation,
-    OsFamily, PlanSchemaVersion, Privilege, RebootRequirement, Reversibility, RiskLevel,
-    SchemaVersion,
+    ExecutionIntent, JsonMap, Operation, OsFamily, PlanSchemaVersion, Privilege, RebootRequirement,
+    Reversibility, RiskLevel, SchemaVersion,
 };
 pub use result::{
-    ActionReceiptV3, ActionResultV3, ActionStatus, ExecutionStatus, ExitCode, FindingStatus,
-    FindingV3, HostIdentity, ResultStatus, ResultV3, Severity, WorkerResultV3,
+    ActionReceiptV3, ActionResultV3, ActionStatus, ExitCode, FindingStatus, FindingV3,
+    HostIdentity, ResultStatus, ResultV3, Severity, WorkerResultV3,
 };

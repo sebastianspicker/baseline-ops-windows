@@ -206,8 +206,6 @@ function Get-DefaultStatePath {
   Join-Path -Path $base -ChildPath "PatchReminder\update-reminder.json"
 }
 
-# Ensure-DirectoryForFile imported from lib/Common.psm1
-
 function Get-ConsoleLine {
   [CmdletBinding()]
   param([string]$Char = '-', [int]$Width = 78)
@@ -547,13 +545,10 @@ function Invoke-Capability20MainPhase08 {
   Write-UiLine -Message $headerLine -Style Dim
 }
 function Invoke-Capability20Main {
-  param($EntryBoundParameters, $EntryCmdlet, $EntryInvocation)
+  param()
   $RunState = @{
 
   }
-  $script:__EntryBoundParameters = $EntryBoundParameters
-  $script:__EntryCmdlet = $EntryCmdlet
-  $script:__EntryInvocation = $EntryInvocation
   . Invoke-Capability20MainPhase01 -RunState $RunState
   . Invoke-Capability20MainPhase02 -RunState $RunState
   . Invoke-Capability20MainPhase03 -RunState $RunState
@@ -565,7 +560,7 @@ function Invoke-Capability20Main {
   $script:RunState = $RunState
 }
 
-. Invoke-Capability20Main -EntryBoundParameters $PSBoundParameters -EntryCmdlet $PSCmdlet -EntryInvocation $MyInvocation
+. Invoke-Capability20Main
 
 # V2 output contract
 function Get-Capability20ResultToken {

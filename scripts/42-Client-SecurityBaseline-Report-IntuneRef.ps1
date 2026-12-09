@@ -574,14 +574,11 @@ function Invoke-Capability42MainPhase08 {
   }
 }
 function Invoke-Capability42Main {
-  param($EntryBoundParameters, $EntryCmdlet, $EntryInvocation)
+  param()
   $RunState = @{
 
   }
   . (Join-Path $PSScriptRoot 'internal/42-Client-SecurityBaseline-Report-IntuneRef.helpers.ps1')
-  $script:__EntryBoundParameters = $EntryBoundParameters
-  $script:__EntryCmdlet = $EntryCmdlet
-  $script:__EntryInvocation = $EntryInvocation
   . Invoke-Capability42MainPhase01 -RunState $RunState
   . Invoke-Capability42MainPhase02 -RunState $RunState
   . Invoke-Capability42MainPhase03 -RunState $RunState
@@ -593,7 +590,7 @@ function Invoke-Capability42Main {
   $script:RunState = $RunState
 }
 
-. Invoke-Capability42Main -EntryBoundParameters $PSBoundParameters -EntryCmdlet $PSCmdlet -EntryInvocation $MyInvocation
+. Invoke-Capability42Main
 function Get-Capability42ResultToken {
   $resultToken = if ($findings.Count -gt 0) { 'WARN' } else { 'OK' }
   if ($Strict -and $resultToken -eq 'WARN') { $resultToken = 'FAIL' }

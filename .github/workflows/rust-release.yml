@@ -25,8 +25,6 @@ jobs:
       contents: read
     outputs:
       tag: ${{ steps.release.outputs.tag }}
-      asset: ${{ steps.release.outputs.asset }}
-      commit: ${{ steps.release_ref.outputs.commit }}
     steps:
       - name: Harden runner
         uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
@@ -162,8 +160,6 @@ jobs:
         env:
           EXPECTED_SIGNER_SUBJECT: ${{ secrets.RUST_EXPECTED_SIGNER_SUBJECT }}
           EXPECTED_SIGNER_SPKI_SHA256: ${{ secrets.RUST_EXPECTED_SIGNER_SPKI_SHA256 }}
-          BASELINEOPS_EXPECTED_SIGNER_SUBJECT: ${{ secrets.RUST_EXPECTED_SIGNER_SUBJECT }}
-          BASELINEOPS_EXPECTED_SIGNER_SPKI_SHA256: ${{ secrets.RUST_EXPECTED_SIGNER_SPKI_SHA256 }}
           RELEASE_ASSET: ${{ steps.release.outputs.asset }}
           RELEASE_COMMIT: ${{ steps.release_ref.outputs.commit }}
         working-directory: rust

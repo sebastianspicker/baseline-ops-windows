@@ -324,8 +324,6 @@ function Test-PathContainsReparsePoint {
   } catch {
     return $true
   }
-
-  return $false
 }
 
 <#

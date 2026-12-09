@@ -444,10 +444,7 @@ function Invoke-Capability37MainPhase10 {
   }
 }
 function Invoke-Capability37Main {
-  param($EntryBoundParameters, $EntryCmdlet, $EntryInvocation, [hashtable]$RunState)
-  $script:__EntryBoundParameters = $EntryBoundParameters
-  $script:__EntryCmdlet = $EntryCmdlet
-  $script:__EntryInvocation = $EntryInvocation
+  param([hashtable]$RunState)
   . Invoke-Capability37MainPhase01 -RunState $RunState
   . Invoke-Capability37MainPhase02 -RunState $RunState
   . Invoke-Capability37MainPhase03 -RunState $RunState
@@ -459,7 +456,7 @@ function Invoke-Capability37Main {
   . Invoke-Capability37MainPhase09 -RunState $RunState
   . Invoke-Capability37MainPhase10 -RunState $RunState
 }
-. Invoke-Capability37Main -EntryBoundParameters $PSBoundParameters -EntryCmdlet $PSCmdlet -EntryInvocation $MyInvocation -RunState $RunState
+. Invoke-Capability37Main -RunState $RunState
 
 # V2 output contract
 function Get-Capability37ResultToken {

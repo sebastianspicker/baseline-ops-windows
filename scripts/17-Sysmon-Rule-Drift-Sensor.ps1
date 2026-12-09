@@ -469,16 +469,14 @@ function Invoke-Capability17MainPhase04 {
   }
 }
 function Invoke-Capability17Main {
-  param($EntryBoundParameters, $EntryCmdlet, $EntryInvocation, [hashtable]$RunState)
+  param($EntryBoundParameters, [hashtable]$RunState)
   $script:__EntryBoundParameters = $EntryBoundParameters
-  $script:__EntryCmdlet = $EntryCmdlet
-  $script:__EntryInvocation = $EntryInvocation
   . Invoke-Capability17MainPhase01 -RunState $RunState
   . Invoke-Capability17MainPhase02 -RunState $RunState
   . Invoke-Capability17MainPhase03 -RunState $RunState
   . Invoke-Capability17MainPhase04 -RunState $RunState
 }
-. Invoke-Capability17Main -EntryBoundParameters $PSBoundParameters -EntryCmdlet $PSCmdlet -EntryInvocation $MyInvocation -RunState $RunState
+. Invoke-Capability17Main -EntryBoundParameters $PSBoundParameters -RunState $RunState
 # V2 output contract
 function Get-Capability17ResultToken {
   $resultToken = if ($final.Status -in @('FAIL', 'ERROR')) { 'FAIL' } elseif ($final.Status -ne 'OK') { 'WARN' } else { 'OK' }

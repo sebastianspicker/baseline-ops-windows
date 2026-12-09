@@ -479,13 +479,10 @@ function Invoke-Capability36MainPhase05 {
     -CustomFields $customFields
 }
 function Invoke-Capability36Main {
-  param($EntryBoundParameters, $EntryCmdlet, $EntryInvocation)
+  param()
   $RunState = @{
 
   }
-  $script:__EntryBoundParameters = $EntryBoundParameters
-  $script:__EntryCmdlet = $EntryCmdlet
-  $script:__EntryInvocation = $EntryInvocation
   . Invoke-Capability36MainPhase01 -RunState $RunState
   . Invoke-Capability36MainPhase02 -RunState $RunState
   . Invoke-Capability36MainPhase03 -RunState $RunState
@@ -494,7 +491,7 @@ function Invoke-Capability36Main {
   $script:RunState = $RunState
 }
 
-. Invoke-Capability36Main -EntryBoundParameters $PSBoundParameters -EntryCmdlet $PSCmdlet -EntryInvocation $MyInvocation
+. Invoke-Capability36Main
 
 # V2 output contract
 function Get-Capability36ResultToken {

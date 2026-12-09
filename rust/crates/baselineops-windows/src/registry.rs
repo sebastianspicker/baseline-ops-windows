@@ -98,37 +98,6 @@ pub fn read_hkcu_value(
     platform::read_hkcu_value(location, name)
 }
 
-/// Set one typed HKLM value and require an exact read-back.
-/// # Errors
-/// Returns an error for a non-allowlisted pair or type, an unsupported platform, native write or read-back failure, or a mismatched read-back.
-pub fn set_hklm_value(
-    location: RegistryLocation,
-    name: RegistryValueName,
-    value: impl Into<RegistryValue>,
-) -> Result<(), PlatformError> {
-    let value = value.into();
-    if !allowed_pair(location, name) || !value_matches(name, &value) {
-        return Err(PlatformError::TrustFailure(
-            "registry mutation is outside the typed capability allowlist".into(),
-        ));
-    }
-    platform::set_hklm_value(location, name, &value)
-}
-/// Delete one typed HKLM PowerShell policy value; absence is successful.
-/// # Errors
-/// Returns an error for a non-PowerShell-policy pair, an unsupported platform, native registry failures, or a value that remains after deletion.
-pub fn delete_hklm_value(
-    location: RegistryLocation,
-    name: RegistryValueName,
-) -> Result<(), PlatformError> {
-    if !allowed_powershell_pair(location, name) {
-        return Err(PlatformError::TrustFailure(
-            "registry deletion is outside the typed PowerShell-policy allowlist".into(),
-        ));
-    }
-    platform::delete_hklm_value(location, name)
-}
-
 /// Enumerate every bounded numbered HKLM `ModuleNames` value completely.
 /// # Errors
 /// Returns an error on an unsupported platform, native registry failure, malformed numbering, unsupported value type, or invalid UTF-16.
@@ -183,37 +152,12 @@ const fn allowed_powershell_pair(location: RegistryLocation, name: RegistryValue
     ) && allowed_pair(location, name)
 }
 
-const fn value_matches(name: RegistryValueName, value: &RegistryValue) -> bool {
-    matches!(
-        (name, value),
-        (
-            RegistryValueName::EnableAutoDoh
-                | RegistryValueName::BlockUntrustedDoh
-                | RegistryValueName::LmCompatibilityLevel
-                | RegistryValueName::EnableTranscripting
-                | RegistryValueName::EnableInvocationHeader
-                | RegistryValueName::EnableScriptBlockLogging
-                | RegistryValueName::EnableScriptBlockInvocationLogging
-                | RegistryValueName::EnableModuleLogging,
-            RegistryValue::Dword(_)
-        ) | (
-            RegistryValueName::DohNameServers
-                | RegistryValueName::ServerAddresses
-                | RegistryValueName::OutputDirectory
-                | RegistryValueName::ModuleName(_),
-            RegistryValue::String(_)
-        )
-    )
-}
-
 #[cfg(not(windows))]
 mod platform {
-    use super::{PlatformError, RegistryLocation, RegistryRead, RegistryValue, RegistryValueName};
+    use super::{PlatformError, RegistryLocation, RegistryRead, RegistryValueName};
 
     #[rustfmt::skip] pub(super) fn read_hklm_value(_location: RegistryLocation, _name: RegistryValueName) -> Result<RegistryRead, PlatformError> { Err(PlatformError::UnsupportedPlatform) }
     #[rustfmt::skip] pub(super) fn read_hkcu_value(_location: RegistryLocation, _name: RegistryValueName) -> Result<RegistryRead, PlatformError> { Err(PlatformError::UnsupportedPlatform) }
-    #[rustfmt::skip] pub(super) fn set_hklm_value(_location: RegistryLocation, _name: RegistryValueName, _value: &RegistryValue) -> Result<(), PlatformError> { Err(PlatformError::UnsupportedPlatform) }
-    #[rustfmt::skip] pub(super) fn delete_hklm_value(_location: RegistryLocation, _name: RegistryValueName) -> Result<(), PlatformError> { Err(PlatformError::UnsupportedPlatform) }
     #[rustfmt::skip] pub(super) fn list_hklm_module_names() -> Result<crate::powershell_logging::ModuleNamesRead, PlatformError> { Err(PlatformError::UnsupportedPlatform) }
 }
 
@@ -224,15 +168,13 @@ mod platform {
     use super::{PlatformError, RegistryLocation, RegistryRead, RegistryValue, RegistryValueName};
     use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS};
     use windows::Win32::System::Registry::{
-        HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_DWORD, REG_MULTI_SZ,
-        REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE, RegCloseKey, RegCreateKeyExW,
-        RegDeleteValueW, RegEnumValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+        HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_DWORD, REG_MULTI_SZ, REG_SZ,
+        REG_VALUE_TYPE, RegCloseKey, RegEnumValueW, RegOpenKeyExW, RegQueryValueExW,
     };
     use windows::core::PCWSTR;
 
     const MAX_REGISTRY_BYTES: u32 = 64 * 1024;
     #[cfg_attr(windows, path = "module_names.rs")]
-    #[cfg_attr(not(windows), path = "platform/module_names.rs")]
     mod module_names;
     pub(super) use module_names::list_hklm_module_names;
 
@@ -248,53 +190,6 @@ mod platform {
         name: RegistryValueName,
     ) -> Result<RegistryRead, PlatformError> {
         read_value(HKEY_CURRENT_USER, location, name)
-    }
-
-    pub(super) fn set_hklm_value(
-        location: RegistryLocation,
-        name: RegistryValueName,
-        value: &RegistryValue,
-    ) -> Result<(), PlatformError> {
-        unsafe {
-            let key = create_hklm_key(location)?;
-            let name_wide = wide(value_name(name));
-            let (kind, bytes) = encode_value(value)?;
-            check_status(RegSetValueExW(
-                key.0,
-                PCWSTR(name_wide.as_ptr()),
-                None,
-                kind,
-                Some(&bytes),
-            ))?;
-            match query_value(&key, name)? {
-                RegistryRead::Present(actual) if actual == *value => Ok(()),
-                RegistryRead::Present(_) | RegistryRead::Missing => {
-                    Err(PlatformError::TrustFailure(
-                        "registry read-after-write did not match the requested value".into(),
-                    ))
-                }
-            }
-        }
-    }
-
-    pub(super) fn delete_hklm_value(
-        location: RegistryLocation,
-        name: RegistryValueName,
-    ) -> Result<(), PlatformError> {
-        unsafe {
-            let key = create_hklm_key(location)?;
-            let name_wide = wide(value_name(name));
-            let status = RegDeleteValueW(key.0, PCWSTR(name_wide.as_ptr()));
-            if status != ERROR_FILE_NOT_FOUND {
-                check_status(status)?;
-            }
-            match query_value(&key, name)? {
-                RegistryRead::Missing => Ok(()),
-                RegistryRead::Present(_) => Err(PlatformError::TrustFailure(
-                    "registry value remained after delete read-back".into(),
-                )),
-            }
-        }
     }
 
     fn read_value(
@@ -318,23 +213,6 @@ mod platform {
             check_status(status)?;
             query_value(&OwnedKey(raw_key), name)
         }
-    }
-
-    unsafe fn create_hklm_key(location: RegistryLocation) -> Result<OwnedKey, PlatformError> {
-        let path = wide(location_path(location));
-        let mut raw_key = HKEY::default();
-        check_status(RegCreateKeyExW(
-            HKEY_LOCAL_MACHINE,
-            PCWSTR(path.as_ptr()),
-            None,
-            None,
-            REG_OPTION_NON_VOLATILE,
-            KEY_READ | KEY_WRITE,
-            None,
-            &raw mut raw_key,
-            None,
-        ))?;
-        Ok(OwnedKey(raw_key))
     }
 
     unsafe fn query_value(
@@ -428,33 +306,6 @@ mod platform {
         String::from_utf16(&units[..end])
             .map(RegistryValue::String)
             .map_err(|error| PlatformError::TrustFailure(error.to_string()))
-    }
-
-    fn encode_value(value: &RegistryValue) -> Result<(REG_VALUE_TYPE, Vec<u8>), PlatformError> {
-        match value {
-            RegistryValue::Dword(value) => Ok((REG_DWORD, value.to_le_bytes().to_vec())),
-            RegistryValue::String(value) => encode_string(value).map(|bytes| (REG_SZ, bytes)),
-            RegistryValue::MultiString(_) => Err(PlatformError::TrustFailure(
-                "multi-string registry mutation is not permitted".into(),
-            )),
-        }
-    }
-
-    fn encode_string(value: &str) -> Result<Vec<u8>, PlatformError> {
-        let units = value
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .collect::<Vec<_>>();
-        let bytes = units
-            .iter()
-            .flat_map(|unit| unit.to_le_bytes())
-            .collect::<Vec<_>>();
-        if bytes.len() > usize::try_from(MAX_REGISTRY_BYTES).unwrap_or(usize::MAX) {
-            return Err(PlatformError::TrustFailure(
-                "registry value exceeds the 64 KiB mutation limit".into(),
-            ));
-        }
-        Ok(bytes)
     }
 
     use crate::native_values::check_status;

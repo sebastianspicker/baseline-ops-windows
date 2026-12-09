@@ -1,10 +1,3 @@
 # Identifies the maintainer across the release surface. Review enforcement
 # requires a repository ruleset or branch-protection configuration.
-*                       @sebastianspicker
-.github/                @sebastianspicker
-scripts/                @sebastianspicker
-lib/                    @sebastianspicker
-tools/                  @sebastianspicker
-docs/                   @sebastianspicker
-SECURITY.md             @sebastianspicker
-tools/secret-scan.ps1   @sebastianspicker
+* @sebastianspicker

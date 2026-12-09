@@ -384,10 +384,7 @@ function Invoke-Capability43MainPhase10 {
 }
 
 function Invoke-Capability43Main {
-  param($EntryBoundParameters, $EntryCmdlet, $EntryInvocation, [hashtable]$RunState)
-  $script:__EntryBoundParameters = $EntryBoundParameters
-  $script:__EntryCmdlet = $EntryCmdlet
-  $script:__EntryInvocation = $EntryInvocation
+  param([hashtable]$RunState)
   . Invoke-Capability43MainPhase01 -RunState $RunState
   . Invoke-Capability43MainPhase02 -RunState $RunState
   . Invoke-Capability43MainPhase03 -RunState $RunState

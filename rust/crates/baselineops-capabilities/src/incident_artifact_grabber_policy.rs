@@ -51,14 +51,6 @@ pub struct IncidentArtifactGrabberObservation {
     pub artifacts: Vec<IncidentArtifactObservation>,
 }
 
-/// SHA-256 binding for a sealed logical incident bundle.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub struct IncidentBundleDigest {
-    /// SHA-256 bytes for the future sealed incident bundle.
-    pub sha256: [u8; 32],
-}
-
 /// Deterministic assessment of fixed incident evidence.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]

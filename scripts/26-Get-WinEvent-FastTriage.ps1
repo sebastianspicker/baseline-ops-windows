@@ -176,7 +176,7 @@ if (-not $RunState.isWindowsHost) {
 # Load config and apply defaults
 # -------------------------
 . (Join-Path $PSScriptRoot 'internal/26-Get-WinEvent-FastTriage.helpers.ps1')
-. Invoke-Capability26Main -EntryBoundParameters $PSBoundParameters -EntryCmdlet $PSCmdlet -EntryInvocation $MyInvocation -RunState $RunState
+. Invoke-Capability26Main -RunState $RunState
 $resultToken = Get-Capability26ResultToken -RunState $RunState
 $v2Result = Get-V2ResultObject -ScriptName '26-Get-WinEvent-FastTriage.ps1' -Mode $Mode -Result $resultToken -Findings $findings -Summary $RunState.summary -Metadata @{}
 Write-ResultObject -ResultObject $v2Result -OutputFormat $OutputFormat -OutputPath $OutputPath

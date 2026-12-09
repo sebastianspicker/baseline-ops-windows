@@ -37,12 +37,6 @@ pub enum Operation {
     Apply,
 }
 
-/// Requested high-level capability operation.
-///
-/// `ActionKind` is retained as an alias so older internal call sites can use a
-/// descriptive name while new capability descriptors use `Operation`.
-pub type ActionKind = Operation;
-
 /// Intent selected at the unprivileged command boundary.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -125,30 +119,6 @@ pub enum Privilege {
     BackupOperator,
     /// Windows security-log and security-policy privileges are required.
     SecurityOperator,
-}
-
-/// Runtime availability reported by the capability registry.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CapabilityStatus {
-    /// The capability is available for the requested operation.
-    Available,
-    /// The capability is known but unavailable on this host.
-    Unavailable,
-    /// The capability is not supported by this build or platform.
-    Unsupported,
-}
-
-/// Delivery state of a capability implementation.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ImplementationStatus {
-    /// Implementation is complete and supported.
-    Implemented,
-    /// The capability is deliberately not yet implemented.
-    Planned,
-    /// Support was retired and must not be selected for a plan.
-    Deprecated,
 }
 
 /// The Windows or cross-platform operating-system family that a capability supports.

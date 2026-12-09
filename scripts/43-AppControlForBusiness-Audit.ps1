@@ -262,7 +262,7 @@ function Invoke-Capability43MainPhase05 {
   }
 }
 . (Join-Path $PSScriptRoot 'internal/43-AppControlForBusiness-Audit.helpers.ps1')
-. Invoke-Capability43Main -EntryBoundParameters $PSBoundParameters -EntryCmdlet $PSCmdlet -EntryInvocation $MyInvocation -RunState $RunState
+. Invoke-Capability43Main -RunState $RunState
 
 $resultToken = Get-Capability43ResultToken -RunState $RunState
 $RunState.resultObject = Get-V2ResultObject `

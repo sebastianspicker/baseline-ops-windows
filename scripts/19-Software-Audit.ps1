@@ -177,7 +177,6 @@ $softwareAuditHelperPath = Join-Path $PSScriptRoot 'internal/19-Software-Audit.h
 $Script:EventLogName     = 'Application'
 $Script:EventSourceName  = 'Software-Audit'
 if ([string]::IsNullOrWhiteSpace($StatePath)) { $StatePath = Join-Path ([System.IO.Path]::GetTempPath()) 'sw-inventory.json' }
-$Script:FallbackEventLog = Join-Path ([System.IO.Path]::GetTempPath()) 'sw-inventory.eventlog-fallback.txt'
 
 $Script:DefaultCatalogJson = @"
 {

@@ -55,8 +55,8 @@ const element = (tag, className, text) => {
 };
 const definitions = (target, rows) => {
   byId(target).replaceChildren(
-    ...rows.map(([term, detail, className]) => {
-      const row = element("div", className);
+    ...rows.map(([term, detail]) => {
+      const row = element("div");
       row.append(element("dt", "", term), element("dd", "", detail));
       return row;
     }),

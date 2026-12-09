@@ -161,7 +161,6 @@ mod platform {
     const RPC_C_AUTHN_WINNT: u32 = 10;
     const RPC_C_AUTHZ_NONE: u32 = 0;
     #[cfg_attr(windows, path = "projection.rs")]
-    #[cfg_attr(not(windows), path = "platform/projection.rs")]
     mod projection;
     use projection::{DefenderProviderEvidence, defender_observation};
 

@@ -439,16 +439,13 @@ function Invoke-Capability30MainPhase04 {
   }
 }
 function Invoke-Capability30Main {
-  param($EntryBoundParameters, $EntryCmdlet, $EntryInvocation, [hashtable]$RunState)
-  $script:__EntryBoundParameters = $EntryBoundParameters
-  $script:__EntryCmdlet = $EntryCmdlet
-  $script:__EntryInvocation = $EntryInvocation
+  param([hashtable]$RunState)
   . Invoke-Capability30MainPhase01 -RunState $RunState
   . Invoke-Capability30MainPhase02 -RunState $RunState
   . Invoke-Capability30MainPhase03 -RunState $RunState
   . Invoke-Capability30MainPhase04 -RunState $RunState
 }
-. Invoke-Capability30Main -EntryBoundParameters $PSBoundParameters -EntryCmdlet $PSCmdlet -EntryInvocation $MyInvocation -RunState $RunState
+. Invoke-Capability30Main -RunState $RunState
 
 # V2 output contract
 function Get-Capability30ResultToken {
