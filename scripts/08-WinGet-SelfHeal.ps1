@@ -192,37 +192,6 @@ if (-not $isWindowsHost) {
 . (Join-Path $PSScriptRoot 'internal/08-WinGet-SelfHeal.records.ps1')
 . (Join-Path $PSScriptRoot 'internal/08-WinGet-SelfHeal.winget.ps1')
 . (Join-Path $PSScriptRoot 'internal/08-WinGet-SelfHeal.install.ps1')
-# ---------------- Console Helpers ----------------
-# Get-StatusColor imported from lib/Console.psm1
-# ---------------- Event Log Helpers ----------------
-# ---------------- Structured Output Helpers ----------------
-
-
-
-
-
-
-# ---------------- Config Helpers ----------------
-
-
-# ---------------- WinGet Helpers ----------------
-
-
-
-
-
-
-
-
-
-# ---------------- VC++ Helpers ----------------
-
-
-# ---------------- Source Helpers ----------------
-
-
-
-
 # ---------------- Main ----------------
 . (Join-Path $PSScriptRoot 'internal/08-WinGet-SelfHeal.runtime.ps1')
 $script:Findings = Get-FindingsList

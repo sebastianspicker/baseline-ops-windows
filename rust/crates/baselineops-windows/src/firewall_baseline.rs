@@ -27,7 +27,7 @@ pub fn observe_firewall_baseline() -> Result<FirewallBaselineObservation, Platfo
 
 #[cfg(windows)]
 mod platform {
-    #![allow(unsafe_code, unsafe_op_in_unsafe_fn)]
+    #![allow(unsafe_code)]
 
     use baselineops_capabilities::{
         FirewallBaselineObservation, FirewallBaselineProfileObservation,

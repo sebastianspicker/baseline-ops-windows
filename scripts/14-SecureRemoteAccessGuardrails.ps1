@@ -169,12 +169,8 @@ function Get-DefaultCatalogJson {
 "@
 }
 # ----------------------------
-# UI helpers (console only)
-# ----------------------------
-# ----------------------------
 # Generic helpers (no console formatting here)
 # ----------------------------
-# Ensure-DirectoryForFile imported from lib/Common.psm1
 function Normalize-Array {
   param([object]$Value)
   if ($null -eq $Value) { return @() }

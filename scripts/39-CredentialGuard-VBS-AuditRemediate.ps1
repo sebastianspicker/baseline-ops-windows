@@ -144,8 +144,6 @@ if (-not $RunState.isWindowsHost) {
 # -----------------------------
 
 
-# Ensure-Key removed; Ensure-RegistryKey available from lib/Registry.psm1
-
 
 # A partial config is a [pscustomobject] without the missing keys; reading them directly throws under StrictMode.
 function Get-Capability39ConfigValue {
@@ -235,8 +233,6 @@ $cGood   = 'Green'
     Write-UiLine ("{0,-30}: " -f $Key) -NoNewline -ForegroundColor $cDim
     Write-UiLine $Value -ForegroundColor $Color
   }
-
-  # Get-SeverityColor from lib/Console.psm1
 
   # Precompute colors/strings (avoid inline if-expressions in argument position in PS 5.1).
   $RunState.compliant = [bool]$RunState.Result.Summary.Compliant

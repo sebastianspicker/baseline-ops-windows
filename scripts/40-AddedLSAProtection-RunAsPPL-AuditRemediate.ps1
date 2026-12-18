@@ -148,25 +148,6 @@ if (-not $RunState.isWindowsHost) {
 }
 
 # ----------------------------
-# Console helpers (no pipeline output)
-# ----------------------------
-
-# ----------------------------
-# Common helpers
-# ----------------------------
-
-
-
-
-
-
-
-# ----------------------------
-# Registry helpers
-# ----------------------------
-
-
-# ----------------------------
 # Event log helpers
 # ----------------------------
 function Get-LsaProtectionWinInitEvent {
@@ -440,9 +421,6 @@ function Export-ResultJson {
   Set-Content -Path $Path -Value $json -Encoding UTF8
 }
 
-# ----------------------------
-# Formatted console output (no pipeline output)
-# ----------------------------
 # ----------------------------
 # MAIN
 # ----------------------------

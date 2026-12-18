@@ -79,8 +79,6 @@ function Get-ArrayStrings {
   return @($s2)
 }
 
-# Save-Json: using canonical Save-Json from lib/Serialization.psm1
-
 
 function Convert-RegValue {
   [CmdletBinding()]

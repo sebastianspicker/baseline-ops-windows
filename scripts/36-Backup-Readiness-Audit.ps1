@@ -309,8 +309,6 @@ function Get-WsbStatus {
   return $status
 }
 
-# Write-ConsoleSummary imported from lib/Console.psm1
-
 function Invoke-Export {
   [CmdletBinding()]
   param(

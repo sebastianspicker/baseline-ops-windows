@@ -281,8 +281,6 @@ function Get-OutputFolderAndBase {
 
 
 
-# Write-ConsoleSummary imported from lib/Console.psm1
-
 # ----------------------------
 # Main
 # ----------------------------

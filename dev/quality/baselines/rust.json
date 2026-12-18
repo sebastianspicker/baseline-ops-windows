@@ -48,6 +48,43 @@
         ]
       },
       "Language": "Rust",
+      "NormalizedContentHash": "aaf0616a78b25a85388db10581e5f5740cce4db1c8a70ea672a3ea75cb97b60d",
+      "Fingerprint": "541d517b856a7ceaf0266d37fec4cfac1309b7842cc4d5b14997132ba146f72a",
+      "Rationale": "Advanced audit, cert health and exploit protection each own a visible audit policy; common struct literal syntax is not common policy behavior.",
+      "Occurrences": [
+        {
+          "Path": "rust/crates/baselineops-capabilities/src/advanced_audit_policy.rs",
+          "StartLine": 252,
+          "EndLine": 272
+        },
+        {
+          "Path": "rust/crates/baselineops-capabilities/src/cert_health_policy.rs",
+          "StartLine": 247,
+          "EndLine": 268
+        },
+        {
+          "Path": "rust/crates/baselineops-capabilities/src/exploit_protection_policy.rs",
+          "StartLine": 225,
+          "EndLine": 247
+        }
+      ],
+      "Multiplicity": 3
+    },
+    {
+      "SchemaVersion": 1,
+      "Detector": {
+        "Name": "jscpd",
+        "Version": "5.1.2",
+        "Mode": "mild",
+        "MinTokens": 50,
+        "MinLines": 5,
+        "ScanRoot": "rust",
+        "Languages": [
+          "rust",
+          "powershell"
+        ]
+      },
+      "Language": "Rust",
       "NormalizedContentHash": "ab406516e05f25b375a2505b98dc51bdd2cf927968b191ce065d657129fa6c15",
       "Fingerprint": "83cedce2bd2529115e4950326db43833ea11717513a18446597773c299b32820",
       "Rationale": "Defender ransomware and generic observations inspect distinct WMI VARIANT type contracts. The cleanup code must remain adjacent to each unsafe type decision.",
@@ -516,107 +553,6 @@
         ]
       },
       "Language": "Rust",
-      "NormalizedContentHash": "c2882a12a53b4809a13883ebe4b62664c893c565d61cd31a889cf36474daf131",
-      "Fingerprint": "b07907dcccaf30d0df65ad7515222624fd5ef26829c0541cbe22d529797af561",
-      "Rationale": "Accepted: rust/crates/baselineops-windows/src/amsi.rs, rust/crates/baselineops-windows/src/remote_guardrails.rs bind different Windows observations, registry locations, or native APIs. Keeping the local handling explicit preserves platform evidence and prevents a generic helper from widening native authority.",
-      "Occurrences": [
-        {
-          "Path": "rust/crates/baselineops-windows/src/amsi.rs",
-          "StartLine": 44,
-          "EndLine": 55
-        },
-        {
-          "Path": "rust/crates/baselineops-windows/src/remote_guardrails.rs",
-          "StartLine": 84,
-          "EndLine": 98
-        }
-      ],
-      "Multiplicity": 2
-    },
-    {
-      "SchemaVersion": 1,
-      "Detector": {
-        "Name": "jscpd",
-        "Version": "5.1.2",
-        "Mode": "mild",
-        "MinTokens": 50,
-        "MinLines": 5,
-        "ScanRoot": "rust",
-        "Languages": [
-          "rust",
-          "powershell"
-        ]
-      },
-      "Language": "Rust",
-      "NormalizedContentHash": "aaf0616a78b25a85388db10581e5f5740cce4db1c8a70ea672a3ea75cb97b60d",
-      "Fingerprint": "541d517b856a7ceaf0266d37fec4cfac1309b7842cc4d5b14997132ba146f72a",
-      "Rationale": "Advanced audit, cert health and exploit protection each own a visible audit policy; common struct literal syntax is not common policy behavior.",
-      "Occurrences": [
-        {
-          "Path": "rust/crates/baselineops-capabilities/src/advanced_audit_policy.rs",
-          "StartLine": 252,
-          "EndLine": 272
-        },
-        {
-          "Path": "rust/crates/baselineops-capabilities/src/cert_health_policy.rs",
-          "StartLine": 247,
-          "EndLine": 268
-        },
-        {
-          "Path": "rust/crates/baselineops-capabilities/src/exploit_protection_policy.rs",
-          "StartLine": 225,
-          "EndLine": 247
-        }
-      ],
-      "Multiplicity": 3
-    },
-    {
-      "SchemaVersion": 1,
-      "Detector": {
-        "Name": "jscpd",
-        "Version": "5.1.2",
-        "Mode": "mild",
-        "MinTokens": 50,
-        "MinLines": 5,
-        "ScanRoot": "rust",
-        "Languages": [
-          "rust",
-          "powershell"
-        ]
-      },
-      "Language": "Rust",
-      "NormalizedContentHash": "c4a3367e7715eb9a682360ad24e85ff5fcb98cdb50d9859c275ddd0b1ce78d12",
-      "Fingerprint": "b7e094c19d6a32fd3ebad535ec3b2d23387c4963d51645f9d1e7b7e411be3418",
-      "Rationale": "Accepted: rust/crates/baselineops-windows/src/client_baseline.rs, rust/crates/baselineops-windows/src/exploit_protection.rs bind different Windows observations, registry locations, or native APIs. Keeping the local handling explicit preserves platform evidence and prevents a generic helper from widening native authority.",
-      "Occurrences": [
-        {
-          "Path": "rust/crates/baselineops-windows/src/client_baseline.rs",
-          "StartLine": 104,
-          "EndLine": 120
-        },
-        {
-          "Path": "rust/crates/baselineops-windows/src/exploit_protection.rs",
-          "StartLine": 82,
-          "EndLine": 97
-        }
-      ],
-      "Multiplicity": 2
-    },
-    {
-      "SchemaVersion": 1,
-      "Detector": {
-        "Name": "jscpd",
-        "Version": "5.1.2",
-        "Mode": "mild",
-        "MinTokens": 50,
-        "MinLines": 5,
-        "ScanRoot": "rust",
-        "Languages": [
-          "rust",
-          "powershell"
-        ]
-      },
-      "Language": "Rust",
       "NormalizedContentHash": "aa6690b70ccfe9465103509da43d5bb403700c96f9031fb90b6c80119e59ccf0",
       "Fingerprint": "e38ed47c5bbc317e2761dcf68506328ad04ca25f4bf1088024b26cd48f6a2ec3",
       "Rationale": "Accepted: rust/crates/baselineops-windows/src/backup_readiness.rs, rust/crates/baselineops-windows/src/driver_integrity.rs bind different Windows observations, registry locations, or native APIs. Keeping the local handling explicit preserves platform evidence and prevents a generic helper from widening native authority.",
@@ -649,19 +585,83 @@
         ]
       },
       "Language": "Rust",
-      "NormalizedContentHash": "a705f6b9be3dc875fccc9e0aa803188c6d2c17cbbece506a60a1eb1a3a8c8f67",
-      "Fingerprint": "f31b603706c15babed5b0da7541b3618e3680f7419812999debb8758e5e2a98f",
-      "Rationale": "Advanced audit and AMSI must retain capability-local finding construction because their severity/code/message choices are policy authority.",
+      "NormalizedContentHash": "c2882a12a53b4809a13883ebe4b62664c893c565d61cd31a889cf36474daf131",
+      "Fingerprint": "b07907dcccaf30d0df65ad7515222624fd5ef26829c0541cbe22d529797af561",
+      "Rationale": "Accepted: rust/crates/baselineops-windows/src/amsi.rs, rust/crates/baselineops-windows/src/remote_guardrails.rs bind different Windows observations, registry locations, or native APIs. Keeping the local handling explicit preserves platform evidence and prevents a generic helper from widening native authority.",
       "Occurrences": [
         {
-          "Path": "rust/crates/baselineops-capabilities/src/advanced_audit_policy.rs",
-          "StartLine": 252,
-          "EndLine": 267
+          "Path": "rust/crates/baselineops-windows/src/amsi.rs",
+          "StartLine": 44,
+          "EndLine": 55
         },
         {
-          "Path": "rust/crates/baselineops-capabilities/src/amsi_policy.rs",
-          "StartLine": 181,
-          "EndLine": 196
+          "Path": "rust/crates/baselineops-windows/src/remote_guardrails.rs",
+          "StartLine": 84,
+          "EndLine": 98
+        }
+      ],
+      "Multiplicity": 2
+    },
+    {
+      "SchemaVersion": 1,
+      "Detector": {
+        "Name": "jscpd",
+        "Version": "5.1.2",
+        "Mode": "mild",
+        "MinTokens": 50,
+        "MinLines": 5,
+        "ScanRoot": "rust",
+        "Languages": [
+          "rust",
+          "powershell"
+        ]
+      },
+      "Language": "Rust",
+      "NormalizedContentHash": "a76fe401d5dcf9208a67c5b735c58969c59d0d8b37a7a4cc76c47bf261cc5947",
+      "Fingerprint": "a2190f62c9c36f7795eee0ee07886796342649b8ec35d23265b20f9ddf25577e",
+      "Rationale": "Accepted: rust/crates/baselineops-engine/src/wave_hardware_trust.rs, rust/crates/baselineops-engine/src/wave_inventory.rs are separate capability executors. The duplicated shape keeps each capability ID, operation gate, policy type, and native seam auditable; a shared executor risks coupling distinct authorization semantics.",
+      "Occurrences": [
+        {
+          "Path": "rust/crates/baselineops-engine/src/wave_hardware_trust.rs",
+          "StartLine": 64,
+          "EndLine": 86
+        },
+        {
+          "Path": "rust/crates/baselineops-engine/src/wave_inventory.rs",
+          "StartLine": 96,
+          "EndLine": 119
+        }
+      ],
+      "Multiplicity": 2
+    },
+    {
+      "SchemaVersion": 1,
+      "Detector": {
+        "Name": "jscpd",
+        "Version": "5.1.2",
+        "Mode": "mild",
+        "MinTokens": 50,
+        "MinLines": 5,
+        "ScanRoot": "rust",
+        "Languages": [
+          "rust",
+          "powershell"
+        ]
+      },
+      "Language": "Rust",
+      "NormalizedContentHash": "a6388fd62e250d4b1c732ef172d8eced9a4dba1bd83045a470f2724aa211bde2",
+      "Fingerprint": "1902a2e09c8a52fab9d1b88c0aed81d9ed887e896787f9d612640fde4528cd7f",
+      "Rationale": "Backup readiness and ransomware policy expose their own incomplete-evidence wording and codes; observation-state text is part of each public audit record.",
+      "Occurrences": [
+        {
+          "Path": "rust/crates/baselineops-capabilities/src/backup_readiness_policy.rs",
+          "StartLine": 238,
+          "EndLine": 254
+        },
+        {
+          "Path": "rust/crates/baselineops-capabilities/src/defender_ransomware_policy.rs",
+          "StartLine": 371,
+          "EndLine": 388
         }
       ],
       "Multiplicity": 2
@@ -1006,6 +1006,38 @@
         ]
       },
       "Language": "Rust",
+      "NormalizedContentHash": "a0505f82b3a4aa2593c7b030dffc4b07fb8c2fd727f982042283a8cef0879c75",
+      "Fingerprint": "943233fa8e2295d1425e7fb22fb0656fd1a8285877fb5b32b2a0b2b296e88d01",
+      "Rationale": "Accepted: rust/crates/baselineops-windows/src/firewall.rs, rust/crates/baselineops-windows/src/firewall_baseline.rs bind different Windows observations, registry locations, or native APIs. Keeping the local handling explicit preserves platform evidence and prevents a generic helper from widening native authority.",
+      "Occurrences": [
+        {
+          "Path": "rust/crates/baselineops-windows/src/firewall.rs",
+          "StartLine": 11,
+          "EndLine": 26
+        },
+        {
+          "Path": "rust/crates/baselineops-windows/src/firewall_baseline.rs",
+          "StartLine": 17,
+          "EndLine": 32
+        }
+      ],
+      "Multiplicity": 2
+    },
+    {
+      "SchemaVersion": 1,
+      "Detector": {
+        "Name": "jscpd",
+        "Version": "5.1.2",
+        "Mode": "mild",
+        "MinTokens": 50,
+        "MinLines": 5,
+        "ScanRoot": "rust",
+        "Languages": [
+          "rust",
+          "powershell"
+        ]
+      },
+      "Language": "Rust",
       "NormalizedContentHash": "a115b0d32ee60bb6bc60f4e595385d0a14c87ed5ddd35bfc4e21c64eafb06444",
       "Fingerprint": "b87e5c08d34801f5a4808441043a49c7629bceb4eb66d048cd835f65eb7f8578",
       "Rationale": "Accepted: rust/apps/baselineops-cli/src/main.rs, rust/apps/baselineops-worker/src/trust.rs sit on separate application/process boundaries. Similar protocol or lifecycle code remains independently auditable for its caller and public compatibility contract.",
@@ -1134,51 +1166,19 @@
         ]
       },
       "Language": "Rust",
-      "NormalizedContentHash": "a6388fd62e250d4b1c732ef172d8eced9a4dba1bd83045a470f2724aa211bde2",
-      "Fingerprint": "1902a2e09c8a52fab9d1b88c0aed81d9ed887e896787f9d612640fde4528cd7f",
-      "Rationale": "Backup readiness and ransomware policy expose their own incomplete-evidence wording and codes; observation-state text is part of each public audit record.",
+      "NormalizedContentHash": "a705f6b9be3dc875fccc9e0aa803188c6d2c17cbbece506a60a1eb1a3a8c8f67",
+      "Fingerprint": "f31b603706c15babed5b0da7541b3618e3680f7419812999debb8758e5e2a98f",
+      "Rationale": "Advanced audit and AMSI must retain capability-local finding construction because their severity/code/message choices are policy authority.",
       "Occurrences": [
         {
-          "Path": "rust/crates/baselineops-capabilities/src/backup_readiness_policy.rs",
-          "StartLine": 238,
-          "EndLine": 254
+          "Path": "rust/crates/baselineops-capabilities/src/advanced_audit_policy.rs",
+          "StartLine": 252,
+          "EndLine": 267
         },
         {
-          "Path": "rust/crates/baselineops-capabilities/src/defender_ransomware_policy.rs",
-          "StartLine": 371,
-          "EndLine": 388
-        }
-      ],
-      "Multiplicity": 2
-    },
-    {
-      "SchemaVersion": 1,
-      "Detector": {
-        "Name": "jscpd",
-        "Version": "5.1.2",
-        "Mode": "mild",
-        "MinTokens": 50,
-        "MinLines": 5,
-        "ScanRoot": "rust",
-        "Languages": [
-          "rust",
-          "powershell"
-        ]
-      },
-      "Language": "Rust",
-      "NormalizedContentHash": "a76fe401d5dcf9208a67c5b735c58969c59d0d8b37a7a4cc76c47bf261cc5947",
-      "Fingerprint": "a2190f62c9c36f7795eee0ee07886796342649b8ec35d23265b20f9ddf25577e",
-      "Rationale": "Accepted: rust/crates/baselineops-engine/src/wave_hardware_trust.rs, rust/crates/baselineops-engine/src/wave_inventory.rs are separate capability executors. The duplicated shape keeps each capability ID, operation gate, policy type, and native seam auditable; a shared executor risks coupling distinct authorization semantics.",
-      "Occurrences": [
-        {
-          "Path": "rust/crates/baselineops-engine/src/wave_hardware_trust.rs",
-          "StartLine": 64,
-          "EndLine": 86
-        },
-        {
-          "Path": "rust/crates/baselineops-engine/src/wave_inventory.rs",
-          "StartLine": 96,
-          "EndLine": 119
+          "Path": "rust/crates/baselineops-capabilities/src/amsi_policy.rs",
+          "StartLine": 181,
+          "EndLine": 196
         }
       ],
       "Multiplicity": 2
@@ -1278,6 +1278,43 @@
         }
       ],
       "Multiplicity": 2
+    },
+    {
+      "SchemaVersion": 1,
+      "Detector": {
+        "Name": "jscpd",
+        "Version": "5.1.2",
+        "Mode": "mild",
+        "MinTokens": 50,
+        "MinLines": 5,
+        "ScanRoot": "rust",
+        "Languages": [
+          "rust",
+          "powershell"
+        ]
+      },
+      "Language": "Rust",
+      "NormalizedContentHash": "e94e828146494aff8e5e62b76925fb308ff495a4c95f45799d00a3e16026eae8",
+      "Fingerprint": "0208736776e84fd364c9f0140473c2f2a4f096a4a00b94cbe54db19ddf07a534",
+      "Rationale": "Accepted: rust/crates/baselineops-engine/src/wave_defender_asr_allowlist.rs, rust/crates/baselineops-engine/src/wave_legacy_only_foundations.rs, rust/crates/baselineops-engine/src/wave_local_admins.rs are separate capability executors. The duplicated shape keeps each capability ID, operation gate, policy type, and native seam auditable; a shared executor risks coupling distinct authorization semantics.",
+      "Occurrences": [
+        {
+          "Path": "rust/crates/baselineops-engine/src/wave_defender_asr_allowlist.rs",
+          "StartLine": 67,
+          "EndLine": 74
+        },
+        {
+          "Path": "rust/crates/baselineops-engine/src/wave_legacy_only_foundations.rs",
+          "StartLine": 177,
+          "EndLine": 184
+        },
+        {
+          "Path": "rust/crates/baselineops-engine/src/wave_local_admins.rs",
+          "StartLine": 56,
+          "EndLine": 63
+        }
+      ],
+      "Multiplicity": 3
     },
     {
       "SchemaVersion": 1,
@@ -1715,38 +1752,6 @@
         ]
       },
       "Language": "Rust",
-      "NormalizedContentHash": "fe508ba774f57b26591b1eacdaead9242561a722eaea084b2188e30ba6646303",
-      "Fingerprint": "f2b1cee6d985c790ad2e1178685863fb87c5d2163426d88686792fc44814f35b",
-      "Rationale": "Accepted: rust/crates/baselineops-windows/src/firewall.rs, rust/crates/baselineops-windows/src/firewall_baseline.rs bind different Windows observations, registry locations, or native APIs. Keeping the local handling explicit preserves platform evidence and prevents a generic helper from widening native authority.",
-      "Occurrences": [
-        {
-          "Path": "rust/crates/baselineops-windows/src/firewall.rs",
-          "StartLine": 11,
-          "EndLine": 26
-        },
-        {
-          "Path": "rust/crates/baselineops-windows/src/firewall_baseline.rs",
-          "StartLine": 17,
-          "EndLine": 32
-        }
-      ],
-      "Multiplicity": 2
-    },
-    {
-      "SchemaVersion": 1,
-      "Detector": {
-        "Name": "jscpd",
-        "Version": "5.1.2",
-        "Mode": "mild",
-        "MinTokens": 50,
-        "MinLines": 5,
-        "ScanRoot": "rust",
-        "Languages": [
-          "rust",
-          "powershell"
-        ]
-      },
-      "Language": "Rust",
       "NormalizedContentHash": "fe9a6c8be228dc1be5a2abd67d59576c64b16ab8dedca5e1ba5d26e699e70640",
       "Fingerprint": "f2c7822aefd6a8c982eb40b06590faf1c569736a5dd688ad202c11a17d0f3a8d",
       "Rationale": "Accepted: rust/crates/baselineops-capabilities/src/office_browser_policy.rs, rust/crates/baselineops-capabilities/src/windows_update_policy.rs own distinct untrusted parameter schemas and policy findings. Local repetition makes each capability’s validation and result semantics independently reviewable; cross-policy extraction would blur those contracts.",
@@ -1760,75 +1765,6 @@
           "Path": "rust/crates/baselineops-capabilities/src/windows_update_policy.rs",
           "StartLine": 243,
           "EndLine": 249
-        }
-      ],
-      "Multiplicity": 2
-    },
-    {
-      "SchemaVersion": 1,
-      "Detector": {
-        "Name": "jscpd",
-        "Version": "5.1.2",
-        "Mode": "mild",
-        "MinTokens": 50,
-        "MinLines": 5,
-        "ScanRoot": "rust",
-        "Languages": [
-          "rust",
-          "powershell"
-        ]
-      },
-      "Language": "Rust",
-      "NormalizedContentHash": "e94e828146494aff8e5e62b76925fb308ff495a4c95f45799d00a3e16026eae8",
-      "Fingerprint": "0208736776e84fd364c9f0140473c2f2a4f096a4a00b94cbe54db19ddf07a534",
-      "Rationale": "Accepted: rust/crates/baselineops-engine/src/wave_defender_asr_allowlist.rs, rust/crates/baselineops-engine/src/wave_legacy_only_foundations.rs, rust/crates/baselineops-engine/src/wave_local_admins.rs are separate capability executors. The duplicated shape keeps each capability ID, operation gate, policy type, and native seam auditable; a shared executor risks coupling distinct authorization semantics.",
-      "Occurrences": [
-        {
-          "Path": "rust/crates/baselineops-engine/src/wave_defender_asr_allowlist.rs",
-          "StartLine": 67,
-          "EndLine": 74
-        },
-        {
-          "Path": "rust/crates/baselineops-engine/src/wave_legacy_only_foundations.rs",
-          "StartLine": 177,
-          "EndLine": 184
-        },
-        {
-          "Path": "rust/crates/baselineops-engine/src/wave_local_admins.rs",
-          "StartLine": 56,
-          "EndLine": 63
-        }
-      ],
-      "Multiplicity": 3
-    },
-    {
-      "SchemaVersion": 1,
-      "Detector": {
-        "Name": "jscpd",
-        "Version": "5.1.2",
-        "Mode": "mild",
-        "MinTokens": 50,
-        "MinLines": 5,
-        "ScanRoot": "rust",
-        "Languages": [
-          "rust",
-          "powershell"
-        ]
-      },
-      "Language": "Rust",
-      "NormalizedContentHash": "c715bee5566ed27587e8b3cb3335afd2671feb7259d1b4992a1bc8afa35008ef",
-      "Fingerprint": "9139cceae6f5694bd75fcc404f20e1e28c41ac910dcf21e234b97e1c67960c3c",
-      "Rationale": "Policy-registry and time-sync decode their separately allowlisted UTF-16 values and impose different type/absence error framing. Avoid a broad raw registry abstraction.",
-      "Occurrences": [
-        {
-          "Path": "rust/crates/baselineops-windows/src/policy_registry.rs",
-          "StartLine": 273,
-          "EndLine": 284
-        },
-        {
-          "Path": "rust/crates/baselineops-windows/src/time_sync.rs",
-          "StartLine": 221,
-          "EndLine": 232
         }
       ],
       "Multiplicity": 2
@@ -1880,22 +1816,91 @@
         ]
       },
       "Language": "Rust",
-      "NormalizedContentHash": "e601aa1f923ab3b01cf73368fdd3361e28dcba3114d8a95b418430059e6ca7a9",
-      "Fingerprint": "cb1f1cf93a787df24f3dc8e2bd705e8b37df1d880ced9675596c37567ca7e667",
-      "Rationale": "hardware_trust connects to the Volume Encryption namespace with BitLocker-specific errors; storage_reliability connects to the Storage namespace with storage-specific provider/proxy errors. They are distinct authority boundaries.",
+      "NormalizedContentHash": "c715bee5566ed27587e8b3cb3335afd2671feb7259d1b4992a1bc8afa35008ef",
+      "Fingerprint": "9139cceae6f5694bd75fcc404f20e1e28c41ac910dcf21e234b97e1c67960c3c",
+      "Rationale": "Policy-registry and time-sync decode their separately allowlisted UTF-16 values and impose different type/absence error framing. Avoid a broad raw registry abstraction.",
       "Occurrences": [
         {
-          "Path": "rust/crates/baselineops-windows/src/hardware_trust.rs",
-          "StartLine": 243,
-          "EndLine": 249
+          "Path": "rust/crates/baselineops-windows/src/policy_registry.rs",
+          "StartLine": 273,
+          "EndLine": 284
         },
         {
-          "Path": "rust/crates/baselineops-windows/src/storage_reliability.rs",
-          "StartLine": 108,
-          "EndLine": 114
+          "Path": "rust/crates/baselineops-windows/src/time_sync.rs",
+          "StartLine": 221,
+          "EndLine": 232
         }
       ],
       "Multiplicity": 2
+    },
+    {
+      "SchemaVersion": 1,
+      "Detector": {
+        "Name": "jscpd",
+        "Version": "5.1.2",
+        "Mode": "mild",
+        "MinTokens": 50,
+        "MinLines": 5,
+        "ScanRoot": "rust",
+        "Languages": [
+          "rust",
+          "powershell"
+        ]
+      },
+      "Language": "Rust",
+      "NormalizedContentHash": "e6bc1e795f56f8b7295bb3f8f913fa13888287f3b81b8fcc3866af538b62d4ac",
+      "Fingerprint": "bb961527bb7681c3f3e18511341e3356a7838d454d8b088492b572bd2c0938cd",
+      "Rationale": "The repeated Get/VARIANT fragment precedes different ASR array/action VARTYPE parsing. Keep acquisition, validation, and VariantClear adjacent to the unsafe decoder rather than returning a general raw VARIANT helper.",
+      "Occurrences": [
+        {
+          "Path": "rust/crates/baselineops-windows/src/defender_asr_allowlist.rs",
+          "StartLine": 199,
+          "EndLine": 206
+        },
+        {
+          "Path": "rust/crates/baselineops-windows/src/defender_asr_allowlist.rs",
+          "StartLine": 222,
+          "EndLine": 229
+        }
+      ],
+      "Multiplicity": 2
+    },
+    {
+      "SchemaVersion": 1,
+      "Detector": {
+        "Name": "jscpd",
+        "Version": "5.1.2",
+        "Mode": "mild",
+        "MinTokens": 50,
+        "MinLines": 5,
+        "ScanRoot": "rust",
+        "Languages": [
+          "rust",
+          "powershell"
+        ]
+      },
+      "Language": "Rust",
+      "NormalizedContentHash": "e42507d3236db742f5c96491cf95690afa1473178e4558da06985c3e84122349",
+      "Fingerprint": "b277ee29109f2172a70f0670efe90858d9c6ac1d1622c3bf26ecf4338d82cb07",
+      "Rationale": "Accepted: rust/crates/baselineops-engine/src/wave_firewall_baseline.rs, rust/crates/baselineops-engine/src/wave_remote_guardrails.rs, rust/crates/baselineops-engine/src/wave_sysmon.rs are separate capability executors. The duplicated shape keeps each capability ID, operation gate, policy type, and native seam auditable; a shared executor risks coupling distinct authorization semantics.",
+      "Occurrences": [
+        {
+          "Path": "rust/crates/baselineops-engine/src/wave_firewall_baseline.rs",
+          "StartLine": 103,
+          "EndLine": 117
+        },
+        {
+          "Path": "rust/crates/baselineops-engine/src/wave_remote_guardrails.rs",
+          "StartLine": 108,
+          "EndLine": 122
+        },
+        {
+          "Path": "rust/crates/baselineops-engine/src/wave_sysmon.rs",
+          "StartLine": 107,
+          "EndLine": 121
+        }
+      ],
+      "Multiplicity": 3
     },
     {
       "SchemaVersion": 1,
@@ -1925,6 +1930,38 @@
           "Path": "rust/crates/baselineops-engine/src/wave_local_admins.rs",
           "StartLine": 69,
           "EndLine": 84
+        }
+      ],
+      "Multiplicity": 2
+    },
+    {
+      "SchemaVersion": 1,
+      "Detector": {
+        "Name": "jscpd",
+        "Version": "5.1.2",
+        "Mode": "mild",
+        "MinTokens": 50,
+        "MinLines": 5,
+        "ScanRoot": "rust",
+        "Languages": [
+          "rust",
+          "powershell"
+        ]
+      },
+      "Language": "Rust",
+      "NormalizedContentHash": "cc79172be9024c776dcfa344551e6a211ad32826d080edb1387ecd296314a5ad",
+      "Fingerprint": "dea15df7d9ad81fff4eaa411ed84272bf333ad1be0ab89ae35c2c46f77cc28f8",
+      "Rationale": "Accepted: rust/crates/baselineops-windows/src/client_baseline.rs, rust/crates/baselineops-windows/src/exploit_protection.rs bind different Windows observations, registry locations, or native APIs. Keeping the local handling explicit preserves platform evidence and prevents a generic helper from widening native authority.",
+      "Occurrences": [
+        {
+          "Path": "rust/crates/baselineops-windows/src/client_baseline.rs",
+          "StartLine": 104,
+          "EndLine": 121
+        },
+        {
+          "Path": "rust/crates/baselineops-windows/src/exploit_protection.rs",
+          "StartLine": 82,
+          "EndLine": 99
         }
       ],
       "Multiplicity": 2
@@ -2360,56 +2397,19 @@
         ]
       },
       "Language": "Rust",
-      "NormalizedContentHash": "e42507d3236db742f5c96491cf95690afa1473178e4558da06985c3e84122349",
-      "Fingerprint": "b277ee29109f2172a70f0670efe90858d9c6ac1d1622c3bf26ecf4338d82cb07",
-      "Rationale": "Accepted: rust/crates/baselineops-engine/src/wave_firewall_baseline.rs, rust/crates/baselineops-engine/src/wave_remote_guardrails.rs, rust/crates/baselineops-engine/src/wave_sysmon.rs are separate capability executors. The duplicated shape keeps each capability ID, operation gate, policy type, and native seam auditable; a shared executor risks coupling distinct authorization semantics.",
+      "NormalizedContentHash": "e601aa1f923ab3b01cf73368fdd3361e28dcba3114d8a95b418430059e6ca7a9",
+      "Fingerprint": "cb1f1cf93a787df24f3dc8e2bd705e8b37df1d880ced9675596c37567ca7e667",
+      "Rationale": "hardware_trust connects to the Volume Encryption namespace with BitLocker-specific errors; storage_reliability connects to the Storage namespace with storage-specific provider/proxy errors. They are distinct authority boundaries.",
       "Occurrences": [
         {
-          "Path": "rust/crates/baselineops-engine/src/wave_firewall_baseline.rs",
-          "StartLine": 103,
-          "EndLine": 117
+          "Path": "rust/crates/baselineops-windows/src/hardware_trust.rs",
+          "StartLine": 243,
+          "EndLine": 249
         },
         {
-          "Path": "rust/crates/baselineops-engine/src/wave_remote_guardrails.rs",
+          "Path": "rust/crates/baselineops-windows/src/storage_reliability.rs",
           "StartLine": 108,
-          "EndLine": 122
-        },
-        {
-          "Path": "rust/crates/baselineops-engine/src/wave_sysmon.rs",
-          "StartLine": 107,
-          "EndLine": 121
-        }
-      ],
-      "Multiplicity": 3
-    },
-    {
-      "SchemaVersion": 1,
-      "Detector": {
-        "Name": "jscpd",
-        "Version": "5.1.2",
-        "Mode": "mild",
-        "MinTokens": 50,
-        "MinLines": 5,
-        "ScanRoot": "rust",
-        "Languages": [
-          "rust",
-          "powershell"
-        ]
-      },
-      "Language": "Rust",
-      "NormalizedContentHash": "e6bc1e795f56f8b7295bb3f8f913fa13888287f3b81b8fcc3866af538b62d4ac",
-      "Fingerprint": "bb961527bb7681c3f3e18511341e3356a7838d454d8b088492b572bd2c0938cd",
-      "Rationale": "The repeated Get/VARIANT fragment precedes different ASR array/action VARTYPE parsing. Keep acquisition, validation, and VariantClear adjacent to the unsafe decoder rather than returning a general raw VARIANT helper.",
-      "Occurrences": [
-        {
-          "Path": "rust/crates/baselineops-windows/src/defender_asr_allowlist.rs",
-          "StartLine": 199,
-          "EndLine": 206
-        },
-        {
-          "Path": "rust/crates/baselineops-windows/src/defender_asr_allowlist.rs",
-          "StartLine": 222,
-          "EndLine": 229
+          "EndLine": 114
         }
       ],
       "Multiplicity": 2

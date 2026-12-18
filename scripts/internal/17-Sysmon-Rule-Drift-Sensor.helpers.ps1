@@ -192,8 +192,6 @@ function Write-SysmonState {
     . Write-SysmonStateSection01 -RunState $RunState
     . Write-SysmonStateSection02 -RunState $RunState
 }
-# Read-JsonFile replaced by Read-JsonFileSafe from lib/JsonCatalog.psm1
-# Write-JsonFile: replaced by canonical Save-Json from lib/Serialization.psm1
 # -----------------------------
 # Catalog defaults
 # -----------------------------
@@ -367,9 +365,6 @@ function Write-AuditEvent {
   }
 }
 # -----------------------------
-# Sysmon channel probe
-# -----------------------------
-# -----------------------------
 # Counting
 # -----------------------------
 # Runs Get-WinEvent in a disposable pipeline with count and time limits because
@@ -387,11 +382,5 @@ function Write-AuditEvent {
 # acquires handles that keep those exact files immutable during launch.
 # Launches only the trusted updater closure in Windows PowerShell and reports a
 # structured outcome; the sensor never remediates inline in its own process.
-# -----------------------------
-# Result objects (pipeline)
-# -----------------------------
-# -----------------------------
-# Console summary (no pipeline pollution)
-# -----------------------------
 
 . (Join-Path $PSScriptRoot '17-Sysmon-Rule-Drift-Sensor.runtime.ps1')

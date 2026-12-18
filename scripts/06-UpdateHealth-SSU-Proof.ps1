@@ -57,8 +57,7 @@ A single object is emitted to the pipeline with the following properties:
 .NOTES
 Behavior and conventions:
 - Console output is intended for humans and is written via host output only; it is not emitted into the pipeline.
-- JSON output is written best-effort; if writing fails, a note is added and a fallback log entry may be created.
-- Event logging is best-effort; if Event Log source creation or write fails, the script writes a line to a fallback text log file.
+- JSON output is written best-effort; if writing fails, a note is added.
 - Some checks rely on best-effort evidence (for example SSU detection); when evidence cannot be determined, the script reports an appropriate note/finding instead of failing.
 Exit behavior:
 - The script is designed to complete and return a structured result even when some probes fail.

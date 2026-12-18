@@ -103,18 +103,6 @@ Initialize-IocRuntimeContext
 
 Set-StrictMode -Version Latest
 # -----------------------------
-# Globals / Defaults (anonymized)
-# -----------------------------
-# -----------------------------
-# Console helpers (host-only)
-# -----------------------------
-# -----------------------------
-# Core helpers
-# -----------------------------
-# Save-Json: using canonical Save-Json from lib/Serialization.psm1
-# Expand-Env imported from lib/Evidence.psm1
-# Read-Json replaced by Read-JsonFileSafe from lib/JsonCatalog.psm1
-# -----------------------------
 # Sweep orchestration and terminal v2 contract
 # -----------------------------
 $script:IocRun = New-IocRunState -PublicCmdlet $PSCmdlet

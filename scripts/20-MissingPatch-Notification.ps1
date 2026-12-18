@@ -213,8 +213,6 @@ function Get-ConsoleLine {
 }
 
 
-# Save-JsonUtf8NoBom: replaced by canonical Save-Json from lib/Serialization.psm1
-
 function Get-DefaultFeed {
   [CmdletBinding()]
   param()

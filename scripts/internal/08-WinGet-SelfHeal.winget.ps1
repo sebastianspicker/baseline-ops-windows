@@ -6,12 +6,6 @@ WinGet self-heal winget helpers.
 Contains capability-private WinGet self-heal winget behavior.
 #>
 
-function Resolve-WingetPath {
-  [CmdletBinding()]
-  param()
-  return (Resolve-TrustedWingetPath)
-}
-
 function Invoke-Winget {
   [CmdletBinding()]
   param(

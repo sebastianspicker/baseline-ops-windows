@@ -182,7 +182,7 @@ mod platform {
 
 #[cfg(windows)]
 mod platform {
-    #![allow(unsafe_code, unsafe_op_in_unsafe_fn)]
+    #![allow(unsafe_code)]
 
     use super::{HYPER_V_FEATURE, WDAG_FEATURE, WdagReadinessObservation, feature};
     use baselineops_capabilities::{Observation, WindowsEdition};

@@ -103,7 +103,7 @@
         },
         {
           "path": "scripts/internal/04-OfficeBrowser-Hardening-Proof.helpers.ps1",
-          "sha256": "801592404f2f31c90d48b60ec4c74548e8e9597c869181930b3fa521d31a306a"
+          "sha256": "5cf7a84ac4fb019b65eae4fdbb9312b69ebba7e009838bdc52b60b82e4fe713a"
         },
         {
           "path": "scripts/internal/04-OfficeBrowser-Hardening-Proof.office.ps1",
@@ -118,7 +118,7 @@
           "sha256": "db15487865025b343b98df18c8eb728390fb85eba109f3c29920e6b58c458f16"
         }
       ],
-      "source_closure_sha256": "4b7cdf529aa4944056c75d270f18889c84e13d98bc80e46f029dcf4685bb8d95",
+      "source_closure_sha256": "4ad6200fc452ee290f87eeda4d72ca32535cd42d4434e9c62f191d53ac430b54",
       "fixture_id": "v3.office-browser.hardening.neutral",
       "rust_maturity": "code_complete"
     },
@@ -126,22 +126,22 @@
       "number": 5,
       "capability_id": "v3.windows-update.policy",
       "legacy_script": "scripts/05-WUFB-Proofing.ps1",
-      "source_sha256": "6fc524dce6010875bc5113139a8daa66ca9004778ae638aede9cf8be197df6ed",
+      "source_sha256": "f8f65a33509379d8147aae3642bc33fa43fcef61a0bb7f7137ea3122adcef970",
       "source_files": [
         {
           "path": "scripts/05-WUFB-Proofing.ps1",
-          "sha256": "6fc524dce6010875bc5113139a8daa66ca9004778ae638aede9cf8be197df6ed"
+          "sha256": "f8f65a33509379d8147aae3642bc33fa43fcef61a0bb7f7137ea3122adcef970"
         },
         {
           "path": "scripts/internal/05-WUFB-Proofing.helpers.ps1",
-          "sha256": "326ccdab4d8da05b428b10e768b69ced0e09b6f006b59915cb42c2d1d97cb057"
+          "sha256": "27613ad3adeae97d6d530862520e28621eab504f21fbdd2f90e6043c81a22611"
         },
         {
           "path": "scripts/internal/05-WUFB-Proofing.runtime.ps1",
           "sha256": "dcd9b5661c6b3707f3ff06eb37565f6bc432e988e964b6cab565d0eedf9b9952"
         }
       ],
-      "source_closure_sha256": "371349f1a4711747c0a9834c4f62d4e768de88a6be32c4f300ba16ae4234abed",
+      "source_closure_sha256": "a234c0353202a5be53962d2b47678491dc308f7628fafd89dfcc09b3c0ce1012",
       "fixture_id": "v3.windows-update.policy.neutral",
       "rust_maturity": "code_complete"
     },
@@ -149,22 +149,22 @@
       "number": 6,
       "capability_id": "v3.update-health.ssu",
       "legacy_script": "scripts/06-UpdateHealth-SSU-Proof.ps1",
-      "source_sha256": "7fae19b0da54145faa55ce9ded5c2f71e9d3631042aaa608f01b09864bfde03a",
+      "source_sha256": "042ebcd7072cfd71c8e54d3c683c15373745201d85f80e7071c1937b710801da",
       "source_files": [
         {
           "path": "scripts/06-UpdateHealth-SSU-Proof.ps1",
-          "sha256": "7fae19b0da54145faa55ce9ded5c2f71e9d3631042aaa608f01b09864bfde03a"
+          "sha256": "042ebcd7072cfd71c8e54d3c683c15373745201d85f80e7071c1937b710801da"
         },
         {
           "path": "scripts/internal/06-UpdateHealth-SSU-Proof.helpers.ps1",
-          "sha256": "2574eb971721470b4eb42191b7d44b07608f289956fd0c906ae86099239bdafa"
+          "sha256": "59c90507186a7447706fa2a24007df88273c493c561eca84300ef3c2b09a89cf"
         },
         {
           "path": "scripts/internal/06-UpdateHealth-SSU-Proof.runtime.ps1",
-          "sha256": "89d1e7a82dc857ab8eb03d2c4d82976fe43e48824643163fe31aebd58abc929b"
+          "sha256": "594598cde3253b603cc810bac0d225aebc677f1db31ed933c959f20238a002ed"
         }
       ],
-      "source_closure_sha256": "e680354a3c2504c94ab8b52dd79dfb800de54144dffeeb1ed019b411d1932ce0",
+      "source_closure_sha256": "a5614c5b8b451b21dcb92ad36309023939f638011ab51aedf11dc53962723faf",
       "fixture_id": "v3.update-health.ssu.neutral",
       "rust_maturity": "code_complete"
     },
@@ -172,11 +172,11 @@
       "number": 7,
       "capability_id": "v3.scheduled-tasks.hygiene",
       "legacy_script": "scripts/07-ScheduledTasks-Hygiene.ps1",
-      "source_sha256": "8cf31ce7dfcea07de4fd8ac0e30d7b0b195a102bcd3f3d67dcc81cbf537075f2",
+      "source_sha256": "feb7abe13a5cab1bd6172c53180e9fdac3102cf785d29a04f3f2969ea0db78d9",
       "source_files": [
         {
           "path": "scripts/07-ScheduledTasks-Hygiene.ps1",
-          "sha256": "8cf31ce7dfcea07de4fd8ac0e30d7b0b195a102bcd3f3d67dcc81cbf537075f2"
+          "sha256": "feb7abe13a5cab1bd6172c53180e9fdac3102cf785d29a04f3f2969ea0db78d9"
         },
         {
           "path": "scripts/internal/07-ScheduledTasks-Hygiene.actions.ps1",
@@ -199,7 +199,7 @@
           "sha256": "9c3edb2406301e98cb0c38c14f9603ddd0c128873f1ed95c8705e0e7231289d0"
         }
       ],
-      "source_closure_sha256": "98d641e1bce625800796b21c694789084f1ed6f7313dc547d43565b0fd939483",
+      "source_closure_sha256": "53c385e0c7358cb3539d328d8c2d71443975da7c3fdb6fcf6d9dc3010ad9b2e5",
       "fixture_id": "v3.scheduled-tasks.hygiene.neutral",
       "rust_maturity": "code_complete"
     },
@@ -207,11 +207,11 @@
       "number": 8,
       "capability_id": "v3.winget.self-heal",
       "legacy_script": "scripts/08-WinGet-SelfHeal.ps1",
-      "source_sha256": "c1b76a4522e47270ba037a7b647fc5c5d222555509d2423e6aed4c3a7b8ac2a1",
+      "source_sha256": "0b9688a4b1ce38c4eed1aa55039df39c946d288cf3b775977de24f6978645ffb",
       "source_files": [
         {
           "path": "scripts/08-WinGet-SelfHeal.ps1",
-          "sha256": "c1b76a4522e47270ba037a7b647fc5c5d222555509d2423e6aed4c3a7b8ac2a1"
+          "sha256": "0b9688a4b1ce38c4eed1aa55039df39c946d288cf3b775977de24f6978645ffb"
         },
         {
           "path": "scripts/internal/08-WinGet-SelfHeal.install.ps1",
@@ -223,14 +223,14 @@
         },
         {
           "path": "scripts/internal/08-WinGet-SelfHeal.runtime.ps1",
-          "sha256": "5d315cdfde5ae5fb4aa04668d4b891598182a4ee734ae8b49f3bcf07c5b39e8e"
+          "sha256": "67f06d75af6ebd6a9b70a884aa0bb1eb1611711f5c88c8299d776fce5c9eac0b"
         },
         {
           "path": "scripts/internal/08-WinGet-SelfHeal.winget.ps1",
-          "sha256": "6bbfb826248975b1fc1e6353df742bce1fa0186fb1efe03fc6b0a992258e39de"
+          "sha256": "6823410ba4a21b7f6dcb6c59ee7a21055fff58c27f2ebde1b755ebcf56c41c1b"
         }
       ],
-      "source_closure_sha256": "c63a95e1d5306f373dd37c83e549659e05968c707f2dc2a882a7ca9dae6e04b2",
+      "source_closure_sha256": "d200cf20eea944eb95e67671128a034d055c4c0eeab4c7fc0961a8522745fb2b",
       "fixture_id": "v3.winget.self-heal.neutral",
       "rust_maturity": "code_complete"
     },
@@ -285,10 +285,10 @@
         },
         {
           "path": "scripts/internal/10-SupportBundle-Parser.runtime.ps1",
-          "sha256": "866a66281f403489893cac02fbc469236b8ac71f6dc852c98592245e2bc57003"
+          "sha256": "25fd79b8e195eaf481a5591263619833d0a00ed9e5e25bd6bac39cc54c1253ac"
         }
       ],
-      "source_closure_sha256": "f82b7d81f103f7de3c438399255346de9284d5b73dedc4e0d0c118b453964a29",
+      "source_closure_sha256": "efc6d35ffc5dc194a779d607d03e39423c6e9b31299e153e0b57199275d18558",
       "fixture_id": "v3.support-bundle.parse.neutral",
       "rust_maturity": "code_complete"
     },
@@ -296,18 +296,18 @@
       "number": 11,
       "capability_id": "v3.defender.ioc-sweep",
       "legacy_script": "scripts/11-IOC-Sweep-Defender.ps1",
-      "source_sha256": "7dc17802b35a65487f66a60166e141d0aecf3eeae86b5e382f0d761ecdfd92fb",
+      "source_sha256": "85503f5fd74888a9eccbcd488ebc400f1e4e8af528586a2ec52cef276ea6124d",
       "source_files": [
         {
           "path": "scripts/11-IOC-Sweep-Defender.ps1",
-          "sha256": "7dc17802b35a65487f66a60166e141d0aecf3eeae86b5e382f0d761ecdfd92fb"
+          "sha256": "85503f5fd74888a9eccbcd488ebc400f1e4e8af528586a2ec52cef276ea6124d"
         },
         {
           "path": "scripts/internal/11-IOC-Sweep-Defender.helpers.ps1",
           "sha256": "949dd13e574c2959c23c338bf5f6a195e6ed1ef8584bbdbdba272f4c54cdc751"
         }
       ],
-      "source_closure_sha256": "9c666ba7736937275061c61d682a32fc830b1daa329541dc1905e79b3150c460",
+      "source_closure_sha256": "395e1d093a7323fff8ca4cf33f26f5c33fe15d5fd41df9ef9c42a7af6d1709ab",
       "fixture_id": "v3.defender.ioc-sweep.neutral",
       "rust_maturity": "in_development"
     },
@@ -315,11 +315,11 @@
       "number": 12,
       "capability_id": "v3.ir.artifact-grabber",
       "legacy_script": "scripts/12-Suspicious-Artifact-Grabber.ps1",
-      "source_sha256": "ab2c64970091bb5cac3a38382c485d5f40c47b243a4d2335ba8355efd23bfd60",
+      "source_sha256": "e98d75c80fae17c4f5fb0f53799c25c6d5eeb8175a07c7a9f58c847f41551287",
       "source_files": [
         {
           "path": "scripts/12-Suspicious-Artifact-Grabber.ps1",
-          "sha256": "ab2c64970091bb5cac3a38382c485d5f40c47b243a4d2335ba8355efd23bfd60"
+          "sha256": "e98d75c80fae17c4f5fb0f53799c25c6d5eeb8175a07c7a9f58c847f41551287"
         },
         {
           "path": "scripts/internal/12-Suspicious-Artifact-Grabber.catalog.ps1",
@@ -354,7 +354,7 @@
           "sha256": "4ec3dd6c1d91126ef0dd6e65150ea99c14416e4938407d27df393ec903e57f71"
         }
       ],
-      "source_closure_sha256": "50b02c4cad73d4e8211e59fb0151fbb8ce938d5cf5fa349f5724c85c931cc9dd",
+      "source_closure_sha256": "413c592d8b4d44950e7e30bb4f9f772ce34f282cefe6d3cf48fa1e26a263c21f",
       "fixture_id": "v3.ir.artifact-grabber.neutral",
       "rust_maturity": "in_development"
     },
@@ -401,11 +401,11 @@
       "number": 14,
       "capability_id": "v3.remote-access.guardrails",
       "legacy_script": "scripts/14-SecureRemoteAccessGuardrails.ps1",
-      "source_sha256": "2430e7e542ecc4a4eb7d0bb8a73ec66f0ac05087bb99beb9b074feaad1f1aa84",
+      "source_sha256": "c4eb0ecbdd072ec82f9f14b90facd82bb01d19c7e5c67c45b5adbf035251bdce",
       "source_files": [
         {
           "path": "scripts/14-SecureRemoteAccessGuardrails.ps1",
-          "sha256": "2430e7e542ecc4a4eb7d0bb8a73ec66f0ac05087bb99beb9b074feaad1f1aa84"
+          "sha256": "c4eb0ecbdd072ec82f9f14b90facd82bb01d19c7e5c67c45b5adbf035251bdce"
         },
         {
           "path": "scripts/internal/14-SecureRemoteAccessGuardrails.dependencies.ps1",
@@ -416,7 +416,7 @@
           "sha256": "1318d5cfdb3362eda4a8ef332e41c358e0ecbc321d5577c2e4a539bd1a7179a5"
         }
       ],
-      "source_closure_sha256": "3a2c835181ff77b44ea32a28e062065a71e6befb312528c3db489bddbf3b0592",
+      "source_closure_sha256": "1a3f644613ef97fb69bde121b92520ba898f75212e08d0d9aa03f5ba87054f0a",
       "fixture_id": "v3.remote-access.guardrails.neutral",
       "rust_maturity": "code_complete"
     },
@@ -506,14 +506,14 @@
         },
         {
           "path": "scripts/internal/17-Sysmon-Rule-Drift-Sensor.helpers.ps1",
-          "sha256": "8c8e41f2d4c0633daaa583cc395cc5968da2b3bf08f0f11eff856bec0e0b4ce2"
+          "sha256": "dacf00c11494e54890e67af307d5e8edba53021f10b12edfbfa738117c657526"
         },
         {
           "path": "scripts/internal/17-Sysmon-Rule-Drift-Sensor.runtime.ps1",
           "sha256": "9aecfc224beafda2010ad05d8ab2014d47066bbd177a7d4abf6140621d386292"
         }
       ],
-      "source_closure_sha256": "6dade76ee073353820881326885e03de4c7b917a2c39141e98f5a91d5a07f45d",
+      "source_closure_sha256": "2e950a69cbc469bb64fc96e57bc976fae3fe89224d2433b606c06943baf1465b",
       "fixture_id": "v3.sysmon.rule-drift.neutral",
       "rust_maturity": "code_complete"
     },
@@ -521,18 +521,18 @@
       "number": 18,
       "capability_id": "v3.firewall.baseline",
       "legacy_script": "scripts/18-Firewall-Baseline.ps1",
-      "source_sha256": "189a399c84e977541c153b96dbfe7ab5bd464710b418c261fa8bf24d4910d962",
+      "source_sha256": "aa58fda3503a484aef16422f62a8db04017b95c780108a60394e1b3abe086940",
       "source_files": [
         {
           "path": "scripts/18-Firewall-Baseline.ps1",
-          "sha256": "189a399c84e977541c153b96dbfe7ab5bd464710b418c261fa8bf24d4910d962"
+          "sha256": "aa58fda3503a484aef16422f62a8db04017b95c780108a60394e1b3abe086940"
         },
         {
           "path": "scripts/internal/18-Firewall-Baseline.helpers.ps1",
           "sha256": "97941a0010f86bbdedb29c81e3eac9b8f38919fbaec417afd80fad4f2081d707"
         }
       ],
-      "source_closure_sha256": "0ccd75632d55a518f81f5511ce9bbba807c7e45093e2af2888e8d08d9e224820",
+      "source_closure_sha256": "487946e574a27b4d7bc84959edb57237bd19431006248737e10f084a4507d794",
       "fixture_id": "v3.firewall.baseline.neutral",
       "rust_maturity": "code_complete"
     },
@@ -559,14 +559,14 @@
       "number": 20,
       "capability_id": "v3.patch.missing",
       "legacy_script": "scripts/20-MissingPatch-Notification.ps1",
-      "source_sha256": "b73b94083a6b561711b8e41a216c0715de1d368ede1f6b52e391e3778ba365f6",
+      "source_sha256": "9f4d70ce34a6ed8a196610be1193ea1c0746adf9ad1437d178d5ca4f6c6b2129",
       "source_files": [
         {
           "path": "scripts/20-MissingPatch-Notification.ps1",
-          "sha256": "b73b94083a6b561711b8e41a216c0715de1d368ede1f6b52e391e3778ba365f6"
+          "sha256": "9f4d70ce34a6ed8a196610be1193ea1c0746adf9ad1437d178d5ca4f6c6b2129"
         }
       ],
-      "source_closure_sha256": "3a5ca34fc881407edad212b3807e9df15bef459d1dbc119b8aa6372525afeca1",
+      "source_closure_sha256": "086e804b8f1e115346665c32bf3768d3ddfcf8f8d5dc8f025638b57054922a4a",
       "fixture_id": "v3.patch.missing.neutral",
       "rust_maturity": "code_complete"
     },
@@ -597,18 +597,18 @@
       "number": 22,
       "capability_id": "v3.smb.encryption",
       "legacy_script": "scripts/22-SMB-Encryption-Enforcer.ps1",
-      "source_sha256": "a348b804457aaf59306fe818e49c83b65c42dd1a6120fff75408d16824cdc23f",
+      "source_sha256": "f30ce9d3b5b44c20fbfb507c46badb3f86a219480a8e182e775773ecf6ab960a",
       "source_files": [
         {
           "path": "scripts/22-SMB-Encryption-Enforcer.ps1",
-          "sha256": "a348b804457aaf59306fe818e49c83b65c42dd1a6120fff75408d16824cdc23f"
+          "sha256": "f30ce9d3b5b44c20fbfb507c46badb3f86a219480a8e182e775773ecf6ab960a"
         },
         {
           "path": "scripts/internal/22-SMB-Encryption-Enforcer.failures.ps1",
           "sha256": "055ad6ae500143d8f0e81a6e0e1ec31ef96fbd5ac27a62b9f3dce414995670b6"
         }
       ],
-      "source_closure_sha256": "8d784aaaacdd64303d13cd269dc56cc11801253142ef6a53859a7833946c7118",
+      "source_closure_sha256": "11c9da8543388d12654ed4f4589287abb9e34a48e8b6bb39590f7c719d7c96f9",
       "fixture_id": "v3.smb.encryption.neutral",
       "rust_maturity": "code_complete"
     },
@@ -616,14 +616,14 @@
       "number": 23,
       "capability_id": "v3.bitlocker.operations",
       "legacy_script": "scripts/23-BitLocker-Operations-Audit.ps1",
-      "source_sha256": "2db17f1505fbd69375c03f9451eff33e53504e83c9aca6ce9439068ca2e1f607",
+      "source_sha256": "8d05b9ec62182d967ceb2a2e8476544bbded84844610db5235726e446c0bdfce",
       "source_files": [
         {
           "path": "scripts/23-BitLocker-Operations-Audit.ps1",
-          "sha256": "2db17f1505fbd69375c03f9451eff33e53504e83c9aca6ce9439068ca2e1f607"
+          "sha256": "8d05b9ec62182d967ceb2a2e8476544bbded84844610db5235726e446c0bdfce"
         }
       ],
-      "source_closure_sha256": "e474cad26fc092b7006ecc7bb4d8f1076b36fb4951a8dfecf7db820e957f0d29",
+      "source_closure_sha256": "7137639af16c39d6abc642689710d21b2bc635c047c9b3c61e8d9d0661c8828b",
       "fixture_id": "v3.bitlocker.operations.neutral",
       "rust_maturity": "code_complete"
     },
@@ -665,18 +665,18 @@
       "number": 26,
       "capability_id": "v3.eventlog.fast-triage",
       "legacy_script": "scripts/26-Get-WinEvent-FastTriage.ps1",
-      "source_sha256": "31e6c7fc8aca3b798c0bda06bd59c7143e43237debaedb7e8c66b27c4be695ee",
+      "source_sha256": "04134c0f8aae50257a67650cb7c7a17d274409e7b73a909b38cf485c7575a5a0",
       "source_files": [
         {
           "path": "scripts/26-Get-WinEvent-FastTriage.ps1",
-          "sha256": "31e6c7fc8aca3b798c0bda06bd59c7143e43237debaedb7e8c66b27c4be695ee"
+          "sha256": "04134c0f8aae50257a67650cb7c7a17d274409e7b73a909b38cf485c7575a5a0"
         },
         {
           "path": "scripts/internal/26-Get-WinEvent-FastTriage.helpers.ps1",
           "sha256": "02dc9e17a764b6df9ebf608b2f073cc109ce97f40b29149e5687c877878853aa"
         }
       ],
-      "source_closure_sha256": "191819df9ce651fea98e30df8d999c7edcd3185e736c141ff0a0fd47b2f5053d",
+      "source_closure_sha256": "043d4e49b231ed64121a5faf7552ed2b68a8317307b03be4bbf738eb999c2253",
       "fixture_id": "v3.eventlog.fast-triage.neutral",
       "rust_maturity": "code_complete"
     },
@@ -684,14 +684,14 @@
       "number": 27,
       "capability_id": "v3.defender.health",
       "legacy_script": "scripts/27-Defender-Health-Audit.ps1",
-      "source_sha256": "b7d7266d41c42e882b79abd4c4c1b9d3272c8fc3d707ca144985a1ad4221f240",
+      "source_sha256": "55e7110132ece8b9d871b6c9f50efd4a9736bd88335d0773f0b28d29f41f4ba7",
       "source_files": [
         {
           "path": "scripts/27-Defender-Health-Audit.ps1",
-          "sha256": "b7d7266d41c42e882b79abd4c4c1b9d3272c8fc3d707ca144985a1ad4221f240"
+          "sha256": "55e7110132ece8b9d871b6c9f50efd4a9736bd88335d0773f0b28d29f41f4ba7"
         }
       ],
-      "source_closure_sha256": "f69a72735a1ae781e382d05cb8368512c3a176dd2145c90016ba71540d52c8cb",
+      "source_closure_sha256": "c79fedfd874923bea5793121c61cb4ecfb236cc94cd132a94fab2ed72d9ee181",
       "fixture_id": "v3.defender.health.neutral",
       "rust_maturity": "code_complete"
     },
@@ -714,14 +714,14 @@
       "number": 29,
       "capability_id": "v3.network.configuration",
       "legacy_script": "scripts/29-Network-Config-Audit.ps1",
-      "source_sha256": "f39f1231a40c90a6c8cbdba00eb4a09f0e6a81bd3b214d6ce3763969be1cc265",
+      "source_sha256": "b437200cb7657fdc786e93590710500d5d3dc06fda4546f7d8fd0109cbeac0ad",
       "source_files": [
         {
           "path": "scripts/29-Network-Config-Audit.ps1",
-          "sha256": "f39f1231a40c90a6c8cbdba00eb4a09f0e6a81bd3b214d6ce3763969be1cc265"
+          "sha256": "b437200cb7657fdc786e93590710500d5d3dc06fda4546f7d8fd0109cbeac0ad"
         }
       ],
-      "source_closure_sha256": "74930746b21a61d29e78981bd15c7bf266ca2633dd4f896ac09de24da92d7db3",
+      "source_closure_sha256": "1c485c26367a733ba2463bf8bca2df4766dfd5247c983205c323684f0786e695",
       "fixture_id": "v3.network.configuration.neutral",
       "rust_maturity": "code_complete"
     },
@@ -744,14 +744,14 @@
       "number": 31,
       "capability_id": "v3.powershell.logging",
       "legacy_script": "scripts/31-PowerShell-Logging-Baseline.ps1",
-      "source_sha256": "7a864b9efb0ff80cfc97ef4597ed85dbc074dff2f6c193b3004f41c6e4ed71a3",
+      "source_sha256": "206259281fd927fad1fb5c205d4a512b18ed223eb0cf0bfde5c2ecc4431ea8d8",
       "source_files": [
         {
           "path": "scripts/31-PowerShell-Logging-Baseline.ps1",
-          "sha256": "7a864b9efb0ff80cfc97ef4597ed85dbc074dff2f6c193b3004f41c6e4ed71a3"
+          "sha256": "206259281fd927fad1fb5c205d4a512b18ed223eb0cf0bfde5c2ecc4431ea8d8"
         }
       ],
-      "source_closure_sha256": "68e030be8db8150e89e195554aabe123a7cd8354f0e67852a32523742b464dfc",
+      "source_closure_sha256": "96f53d8c7f0a8b75c3818f5ae28b56572fef9e748079db6c95f798ecf832084a",
       "fixture_id": "v3.powershell.logging.neutral",
       "rust_maturity": "code_complete"
     },
@@ -759,14 +759,14 @@
       "number": 32,
       "capability_id": "v3.firewall.logging",
       "legacy_script": "scripts/32-Firewall-Logging-Audit.ps1",
-      "source_sha256": "3c95f4c52561ccd1b7454ad360c9d26bbac7acdb4182c52ddf76d22c9bc0c08d",
+      "source_sha256": "b4d0247d6deceba7bddc63931fd91397c8ceae626be3104ebd3a4bdfffef1dd8",
       "source_files": [
         {
           "path": "scripts/32-Firewall-Logging-Audit.ps1",
-          "sha256": "3c95f4c52561ccd1b7454ad360c9d26bbac7acdb4182c52ddf76d22c9bc0c08d"
+          "sha256": "b4d0247d6deceba7bddc63931fd91397c8ceae626be3104ebd3a4bdfffef1dd8"
         }
       ],
-      "source_closure_sha256": "bc32d2d6da15d758ece329a5de42ca0712dde92b7ae12dc1a66ebab958bb9f5f",
+      "source_closure_sha256": "329dfd0392e844a9de706dfa91a0c29e862897186d617a604496e59f5a42d6b5",
       "fixture_id": "v3.firewall.logging.neutral",
       "rust_maturity": "code_complete"
     },
@@ -789,14 +789,14 @@
       "number": 34,
       "capability_id": "v3.time-sync.health",
       "legacy_script": "scripts/34-TimeSync-Health.ps1",
-      "source_sha256": "b8c75b131a7ce685a4ec52ef78b8fe49ac0fbe91527a6d063e1092aa9acb1c57",
+      "source_sha256": "560d16b1d8cbbf23872dacf14488daa2d8245d9291656939244dbbee8c7d82cb",
       "source_files": [
         {
           "path": "scripts/34-TimeSync-Health.ps1",
-          "sha256": "b8c75b131a7ce685a4ec52ef78b8fe49ac0fbe91527a6d063e1092aa9acb1c57"
+          "sha256": "560d16b1d8cbbf23872dacf14488daa2d8245d9291656939244dbbee8c7d82cb"
         }
       ],
-      "source_closure_sha256": "1a32c7517710074901bcb7602282c6d8186361fcb04f65782e8e74502d6a76de",
+      "source_closure_sha256": "5fd3fcc52210609056ac05118a5a30184c28004600c03c6bf50cf09683ae4620",
       "fixture_id": "v3.time-sync.health.neutral",
       "rust_maturity": "code_complete"
     },
@@ -804,14 +804,14 @@
       "number": 35,
       "capability_id": "v3.storage.reliability",
       "legacy_script": "scripts/35-Storage-Reliability-Audit.ps1",
-      "source_sha256": "1a0061892ad9141510551fbcbb489589bcd5b5ce4096322d8c3723300861e6eb",
+      "source_sha256": "b2e5a53718efb166a988c243d46ff78e14a4d00f3cebc2fd2ad46e05b5cef11b",
       "source_files": [
         {
           "path": "scripts/35-Storage-Reliability-Audit.ps1",
-          "sha256": "1a0061892ad9141510551fbcbb489589bcd5b5ce4096322d8c3723300861e6eb"
+          "sha256": "b2e5a53718efb166a988c243d46ff78e14a4d00f3cebc2fd2ad46e05b5cef11b"
         }
       ],
-      "source_closure_sha256": "3988f54fc4a275f9c4c21f1dbabd0c7d6af25932555adf49eb62cc3194d8c86c",
+      "source_closure_sha256": "8a2f1d3b301a7e93f2c34809fa64807dfecafa7a14a8e4e820011b8e815058cf",
       "fixture_id": "v3.storage.reliability.neutral",
       "rust_maturity": "code_complete"
     },
@@ -819,14 +819,14 @@
       "number": 36,
       "capability_id": "v3.backup.readiness",
       "legacy_script": "scripts/36-Backup-Readiness-Audit.ps1",
-      "source_sha256": "7928ddfd67a19fa46d98079b4ee8b89b98de2b90e6e819de6ee14ce7f815dd6d",
+      "source_sha256": "72aec7df350dfac024bfd18765c319db1e26f152a1f1cefab604f49e1fc948e1",
       "source_files": [
         {
           "path": "scripts/36-Backup-Readiness-Audit.ps1",
-          "sha256": "7928ddfd67a19fa46d98079b4ee8b89b98de2b90e6e819de6ee14ce7f815dd6d"
+          "sha256": "72aec7df350dfac024bfd18765c319db1e26f152a1f1cefab604f49e1fc948e1"
         }
       ],
-      "source_closure_sha256": "67f7627808a72c96634e1e09630f0ab6f3551cff5808ecd4da4d19480843b4e5",
+      "source_closure_sha256": "b4c0ffcbbe79c8590073efbe3d1e756a30604de55b04d74267a4a2eaf1dcceae",
       "fixture_id": "v3.backup.readiness.neutral",
       "rust_maturity": "code_complete"
     },
@@ -864,14 +864,14 @@
       "number": 39,
       "capability_id": "v3.credential-guard.vbs",
       "legacy_script": "scripts/39-CredentialGuard-VBS-AuditRemediate.ps1",
-      "source_sha256": "a12db5e9d2466fa198a3598d8d7b38148945fa0180fa408e8b64ee6ffd85f165",
+      "source_sha256": "383712b0d9dda25063dbbecf779000b5423fb6c0d937e1a791dfacd654400173",
       "source_files": [
         {
           "path": "scripts/39-CredentialGuard-VBS-AuditRemediate.ps1",
-          "sha256": "a12db5e9d2466fa198a3598d8d7b38148945fa0180fa408e8b64ee6ffd85f165"
+          "sha256": "383712b0d9dda25063dbbecf779000b5423fb6c0d937e1a791dfacd654400173"
         }
       ],
-      "source_closure_sha256": "45f0419a5b8eee5b10d447e2a937634dd68edc137ab91498fc4c0b9a92ce39cb",
+      "source_closure_sha256": "0351df9e30519bbc4dc296e2d1c363ee2273c41647e49b9d0cb385c2e72c088b",
       "fixture_id": "v3.credential-guard.vbs.neutral",
       "rust_maturity": "code_complete"
     },
@@ -879,18 +879,18 @@
       "number": 40,
       "capability_id": "v3.lsa.protection",
       "legacy_script": "scripts/40-AddedLSAProtection-RunAsPPL-AuditRemediate.ps1",
-      "source_sha256": "d028fdf265f3d5a8da718dc055319fc8d7483c8171233921b8dc91b13546c58e",
+      "source_sha256": "d388a932cafeb57aae95368e43db0dc45eb434869362f04663fa33a57c1c9e9d",
       "source_files": [
         {
           "path": "scripts/40-AddedLSAProtection-RunAsPPL-AuditRemediate.ps1",
-          "sha256": "d028fdf265f3d5a8da718dc055319fc8d7483c8171233921b8dc91b13546c58e"
+          "sha256": "d388a932cafeb57aae95368e43db0dc45eb434869362f04663fa33a57c1c9e9d"
         },
         {
           "path": "scripts/internal/40-AddedLSAProtection-RunAsPPL-AuditRemediate.helpers.ps1",
           "sha256": "d7c9e168e634538ac0853933a6788c22065c02c192e655906a8687200260abe0"
         }
       ],
-      "source_closure_sha256": "cc3dd10e8e76ff5576440610deece90dad43369036bd350b774c3443a886bdb9",
+      "source_closure_sha256": "115dee2f3df870ba2e3e29c53b0d295c0b8fc08fce0f7c91c6171c5a2936803e",
       "fixture_id": "v3.lsa.protection.neutral",
       "rust_maturity": "code_complete"
     },
@@ -898,14 +898,14 @@
       "number": 41,
       "capability_id": "v3.ntlm.client",
       "legacy_script": "scripts/41-NTLM-Audit-Client.ps1",
-      "source_sha256": "0573bdaaf89d8cc5891e549f4b8a14ca0a2580c08fea342318bf273140c99283",
+      "source_sha256": "3cc33dfdef6b4b679fa2c54a59bfd7eb1a5209a4fcb7632359f31d84cbeceba1",
       "source_files": [
         {
           "path": "scripts/41-NTLM-Audit-Client.ps1",
-          "sha256": "0573bdaaf89d8cc5891e549f4b8a14ca0a2580c08fea342318bf273140c99283"
+          "sha256": "3cc33dfdef6b4b679fa2c54a59bfd7eb1a5209a4fcb7632359f31d84cbeceba1"
         }
       ],
-      "source_closure_sha256": "ee1b4e345034edf380949522ed976cc29743b5fb094165f001f3806bf97f4f65",
+      "source_closure_sha256": "9a1a13c9b733e1ff6de0deb71a184f12f0d06985241c052fb45a5b49fa770710",
       "fixture_id": "v3.ntlm.client.neutral",
       "rust_maturity": "code_complete"
     },
@@ -913,18 +913,18 @@
       "number": 42,
       "capability_id": "v3.client-security-baseline",
       "legacy_script": "scripts/42-Client-SecurityBaseline-Report-IntuneRef.ps1",
-      "source_sha256": "cad39c100984969a9f8eac0381cfc223f3867f81b9f3ea4be598186018cf4336",
+      "source_sha256": "fa54a15b72b132975e01486d094a3d679f1e7eb4b976c4d5f6e19215e100cd4e",
       "source_files": [
         {
           "path": "scripts/42-Client-SecurityBaseline-Report-IntuneRef.ps1",
-          "sha256": "cad39c100984969a9f8eac0381cfc223f3867f81b9f3ea4be598186018cf4336"
+          "sha256": "fa54a15b72b132975e01486d094a3d679f1e7eb4b976c4d5f6e19215e100cd4e"
         },
         {
           "path": "scripts/internal/42-Client-SecurityBaseline-Report-IntuneRef.helpers.ps1",
           "sha256": "6543e5bd8bf6bc52f9c1405d0080888a49db03dd6978fdf40dbe35979f19e0a8"
         }
       ],
-      "source_closure_sha256": "eeb4129a444000f61659a75185b83637009e5525d744771e273d5b8a9edbb670",
+      "source_closure_sha256": "5a5fda078628a4becd135dad4522d6821b1a499bd28a6514737b1c991b17c239",
       "fixture_id": "v3.client-security-baseline.neutral",
       "rust_maturity": "code_complete"
     },
@@ -932,18 +932,18 @@
       "number": 43,
       "capability_id": "v3.app-control.audit",
       "legacy_script": "scripts/43-AppControlForBusiness-Audit.ps1",
-      "source_sha256": "13a8cd4ef59119b161b4bd53a002b273fa83929645ee5e8993a61825d7c25ef0",
+      "source_sha256": "f35614501f80de38bd4f03862339b9062e5f603568fecdc5bc9d619089580505",
       "source_files": [
         {
           "path": "scripts/43-AppControlForBusiness-Audit.ps1",
-          "sha256": "13a8cd4ef59119b161b4bd53a002b273fa83929645ee5e8993a61825d7c25ef0"
+          "sha256": "f35614501f80de38bd4f03862339b9062e5f603568fecdc5bc9d619089580505"
         },
         {
           "path": "scripts/internal/43-AppControlForBusiness-Audit.helpers.ps1",
           "sha256": "0abb419f470fe7868a80c8106443b49a2462b2db2652ef0d9559bdaab6e40dc0"
         }
       ],
-      "source_closure_sha256": "2bd77430cafd84954a0262976d2c65638fe2ed881b116b5c761becbc6432e734",
+      "source_closure_sha256": "c6b8869420f809e07c97cbe4ba16d12adb787e92b5dd49e25248b8532f20b3f3",
       "fixture_id": "v3.app-control.audit.neutral",
       "rust_maturity": "code_complete"
     },
@@ -951,14 +951,14 @@
       "number": 44,
       "capability_id": "v3.defender.ransomware-network-protection",
       "legacy_script": "scripts/44-Defender-Ransomware-NetworkProtection-AuditRemediate.ps1",
-      "source_sha256": "81000c602f43d679c17ef99634ec1c6f3ffa712860160497e8f5c8289f102b37",
+      "source_sha256": "93ef7ae88862265abb16c829bad0cea2d2d17e846bb843e1a26a7158e42cb877",
       "source_files": [
         {
           "path": "scripts/44-Defender-Ransomware-NetworkProtection-AuditRemediate.ps1",
-          "sha256": "81000c602f43d679c17ef99634ec1c6f3ffa712860160497e8f5c8289f102b37"
+          "sha256": "93ef7ae88862265abb16c829bad0cea2d2d17e846bb843e1a26a7158e42cb877"
         }
       ],
-      "source_closure_sha256": "56b10fcab5c1117c03f1812cab095ba5cfc6a083ac890ea991086d8d1544dee2",
+      "source_closure_sha256": "6b1b9b8c6b7f20faea35f7f53781b00a5cebe4ac96c17775751a88f998545611",
       "fixture_id": "v3.defender.ransomware-network-protection.neutral",
       "rust_maturity": "code_complete"
     },

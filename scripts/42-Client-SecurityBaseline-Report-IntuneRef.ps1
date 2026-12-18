@@ -106,22 +106,6 @@ if (-not $isWindowsHost) {
 
 #region Helpers
 
-
-
-
-
-
-
-# Ensure-Directory imported from lib/Common.psm1
-
-
-
-
-
-
-
-
-
 function Get-ReferenceDefaults {
   return @{
     Metadata = @{

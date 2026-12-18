@@ -161,28 +161,6 @@ $script:Findings = Get-FindingsList
 . (Join-Path $PSScriptRoot 'internal/07-ScheduledTasks-Hygiene.observations.ps1')
 . (Join-Path $PSScriptRoot 'internal/07-ScheduledTasks-Hygiene.actions.ps1')
 
-
-
-
-
-# =========================
-# Catalog (safe defaults)
-# =========================
-
-
-
-# =========================
-# Task inspection / actions
-# =========================
-
-
-
-
-
-
-
-
-
 # Run orchestration and evidence projection.
 . (Join-Path $PSScriptRoot 'internal/07-ScheduledTasks-Hygiene.runtime.ps1')
 $inputs = New-ScheduledTaskHygieneInputs -CatalogPath $CatalogPath -ConfigPath $ConfigPath `

@@ -123,8 +123,6 @@ if (-not $RunState.isWindowsHost) {
 
 $script:Findings = Get-FindingsList
 
-# Ensure-Cmdlet imported from lib/External.psm1
-
 function Get-OptionalPropertyValue {
   [CmdletBinding()]
   param(

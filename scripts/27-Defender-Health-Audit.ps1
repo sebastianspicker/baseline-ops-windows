@@ -159,8 +159,6 @@ if (-not $RunState.isWindowsHost) {
 }
 
 
-# Ensure-Cmdlet imported from lib/External.psm1
-
 function Get-DefaultConfig {
   param(
     [int]$WarnSignatureAgeDays,
@@ -269,8 +267,6 @@ function Get-HighestSeverity {
   if ($max -lt 0 -or $max -ge $labels.Count) { return 'Unknown' }
   return $labels[[int]$max]
 }
-
-# Write-ConsoleSummary imported from lib/Console.psm1
 
 # ----- Effective configuration (built-in defaults + optional JSON overlay)
 function Invoke-Capability27MainPhase01 {

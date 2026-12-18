@@ -179,7 +179,7 @@ function Initialize-UpdateHealthProof {
 function Save-UpdateHealthProof {
   param($RunState)
   try { Save-Json -InputObject $RunState.Proof -Path $RunState.OutFile -Depth 12; Add-ArrayList $RunState.Actions (Get-LegacyAction -Target $RunState.OutFile -Operation WriteJson -Result Success -Message 'Proof written') }
-  catch { Write-FallbackLogLine ("JSON write failed ({0}): {1}" -f $RunState.OutFile,$_.Exception.Message); Add-ArrayList $RunState.Notes (Get-LegacyFinding -Area Proof -Severity Info -Message 'Failed to write JSON proof file.') }
+  catch { Add-ArrayList $RunState.Notes (Get-LegacyFinding -Area Proof -Severity Info -Message 'Failed to write JSON proof file.') }
 }
 
 function Write-UpdateHealthEvent {

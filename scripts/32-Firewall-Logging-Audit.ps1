@@ -150,8 +150,6 @@ if (-not $RunState.isWindowsHost) {
 # region Helpers
 
 
-# Ensure-Cmdlet imported from lib/External.psm1
-
 function TryParse-Bool {
   param([object]$Value)
 

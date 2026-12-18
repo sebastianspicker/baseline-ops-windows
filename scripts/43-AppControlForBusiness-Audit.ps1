@@ -192,10 +192,6 @@ if ($Mode -eq 'Remediate') {
 }
 
 # --------------------------
-# Helpers
-# --------------------------
-
-# --------------------------
 # Main
 # --------------------------
 function Invoke-Capability43MainPhase05Step01 {

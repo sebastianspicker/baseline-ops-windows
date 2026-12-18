@@ -3,15 +3,8 @@
 Console output helper functions for consistent formatting across scripts.
 
 .DESCRIPTION
-This module provides consolidated console output functions that were previously
-duplicated across multiple scripts. It includes severity-based coloring,
-ranking, and summary output functions.
-
-.NOTES
-Consolidated from 15+ duplicate implementations across scripts:
-- Get-SeverityColor / Get-StatusColor
-- Get-SeverityRank
-- Write-ConsoleSummary variants
+This module provides shared console output functions. It includes
+severity-based coloring, ranking, and summary output functions.
 #>
 
 Set-StrictMode -Version Latest

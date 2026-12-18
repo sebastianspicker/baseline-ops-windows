@@ -21,7 +21,7 @@ pub fn observe_firewall() -> Result<FirewallObservation, PlatformError> {
 
 #[cfg(windows)]
 mod platform {
-    #![allow(unsafe_code, unsafe_op_in_unsafe_fn)]
+    #![allow(unsafe_code)]
 
     use super::FirewallObservation;
     use crate::policy_registry;

@@ -229,26 +229,8 @@ if (-not $Quiet) {
 $ScriptVersion = '2025.12.22-ps51'
 
 # -------------------------
-# Console helpers (no pipeline output)
-# -------------------------
-
-
-
-
-# -------------------------
-# Logging helpers
-# -------------------------
-
-
-# -------------------------
 # Generic helpers
 # -------------------------
-
-# Expand-Env imported from lib/Evidence.psm1
-
-# Save-Json: using canonical Save-Json from lib/Serialization.psm1
-
-# Read-Json replaced by Read-JsonFileSafe from lib/JsonCatalog.psm1
 
 . (Join-Path $PSScriptRoot 'internal/12-Suspicious-Artifact-Grabber.helpers.ps1')
 

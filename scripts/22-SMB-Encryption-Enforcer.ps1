@@ -228,8 +228,6 @@ if (-not $RunState.isWindowsHost) {
 # Helpers
 # -------------------------
 
-# Ensure-Cmdlet imported from lib/External.psm1
-
 function Get-Prop {
   param(
     [Parameter(Mandatory)]$Object,

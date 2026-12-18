@@ -155,27 +155,6 @@ if (-not $isWindowsHost) {
 
 $script:Findings = Get-FindingsList
 
-# -----------------------------
-# Console helpers (no pipeline)
-# -----------------------------
-
-
-
-
-
-# -----------------------------
-# Event log (best-effort)
-# -----------------------------
-
-
-# -----------------------------
-# Security / registry / file helpers
-# -----------------------------
-
-# Test-IsAdmin imported from lib/Common.psm1
-
-# Ensure-Key replaced by Ensure-RegistryKey from lib/Registry.psm1
-
 $runState = New-WufbRunState -Remediate ([bool]$Remediate) -Strict ([bool]$Strict)
 Write-WufbStart -Remediate ([bool]$Remediate)
 Invoke-WufbRun -RunState $runState -CatalogPath $CatalogPath -ConfigPath $ConfigPath -Remediate ([bool]$Remediate) -Strict ([bool]$Strict)

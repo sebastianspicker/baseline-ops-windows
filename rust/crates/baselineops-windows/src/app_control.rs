@@ -50,7 +50,7 @@ fn fixed_event_query() -> EventLogQueryParameters {
 
 #[cfg(windows)]
 mod platform {
-    #![allow(unsafe_code, unsafe_op_in_unsafe_fn)]
+    #![allow(unsafe_code)]
 
     use super::PlatformError;
     use crate::PathPolicy;

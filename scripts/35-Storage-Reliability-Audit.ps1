@@ -213,8 +213,6 @@ function Find-PhysicalDiskByFriendlyName {
   catch { Write-Verbose ("Physical disk FriendlyName resolution failed for '{0}': {1}" -f $DiskRow.FriendlyName,$_.Exception.Message); return $null }
 }
 
-# Ensure-Directory imported from lib/Common.psm1
-
 # endregion Helpers
 
 # region Main

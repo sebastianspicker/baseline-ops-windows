@@ -109,8 +109,6 @@ function Remove-REGValue {
   }
 }
 
-# Save-JsonNoBom: replaced by canonical Save-Json from lib/Serialization.psm1
-
 function Add-Result {
   [CmdletBinding()]
   param([Parameter(Mandatory)][pscustomobject]$Result, [Parameter(Mandatory)]$RunState)

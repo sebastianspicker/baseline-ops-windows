@@ -147,8 +147,6 @@ if (-not $RunState.isWindowsHost) {
 # -----------------------------
 
 
-# Ensure-Cmdlet imported from lib/External.psm1
-
 function Normalize-OptionalPath {
   param([string]$Path)
   if ([string]::IsNullOrWhiteSpace($Path)) { return $null }

@@ -185,8 +185,6 @@ if (-not $isWindowsHost) {
 }
 
 
-# Ensure-Cmdlet imported from lib/External.psm1
-
 function Normalize-MountPoint {
   param(
     [Parameter(Mandatory)]

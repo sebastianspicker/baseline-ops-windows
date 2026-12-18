@@ -106,7 +106,7 @@ function Add-WinGetVersionRecord {
 
 function Test-WinGetSelfHealExecutable {
   param([hashtable]$RunState)
-  $RunState.WingetPath = Resolve-WingetPath
+  $RunState.WingetPath = Resolve-TrustedWingetPath
   if (-not $RunState.WingetPath) {
     Add-Record -List $RunState.Records -Record (Get-CheckRecord -Name WinGet -Status Error -Message 'winget.exe not found.')
     return

@@ -161,9 +161,6 @@ if (-not $RunState.isWindowsHost) {
 }
 
 # -------------------------
-# Event log helpers
-# -------------------------
-# -------------------------
 # Console UI helpers (no pipeline output)
 # -------------------------
 function Get-StatusColor {

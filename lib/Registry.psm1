@@ -127,19 +127,6 @@ function Set-RegDword {
   return (Set-RegTypedValue -Path $Path -Name $Name -Value $Value -PropertyType DWord -DisplayType 'REG_DWORD' -AllowedPrefixes $AllowedPrefixes)
 }
 
-function Set-RegStringLikeValue {
-  param(
-    [Parameter(Mandatory)][string]$Path,
-    [Parameter(Mandatory)][string]$Name,
-    [Parameter(Mandatory)][string]$Value,
-    [Parameter(Mandatory)][string]$PropertyType,
-    [Parameter(Mandatory)][string]$DisplayType,
-    [string[]]$AllowedPrefixes
-  )
-
-  return (Set-RegTypedValue -Path $Path -Name $Name -Value $Value -PropertyType $PropertyType -DisplayType $DisplayType -AllowedPrefixes $AllowedPrefixes)
-}
-
 <#
 .SYNOPSIS
   Sets a REG_SZ registry value, creating the key if needed.
@@ -159,7 +146,7 @@ function Set-RegString {
     [string[]]$AllowedPrefixes
   )
 
-  return (Set-RegStringLikeValue -Path $Path -Name $Name -Value $Value -PropertyType String -DisplayType 'REG_SZ' -AllowedPrefixes $AllowedPrefixes)
+  return (Set-RegTypedValue -Path $Path -Name $Name -Value $Value -PropertyType String -DisplayType 'REG_SZ' -AllowedPrefixes $AllowedPrefixes)
 }
 
 <#

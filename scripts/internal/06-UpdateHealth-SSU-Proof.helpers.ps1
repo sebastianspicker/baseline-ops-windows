@@ -5,17 +5,6 @@ Provides private Update Health and servicing stack probes.
 .DESCRIPTION
 Encapsulates catalog loading, service and task operations, and bounded native evidence collection.
 #>
-function Write-FallbackLogLine {
-  param([string]$Line)
-  try {
-    [void](Ensure-Directory (Split-Path -Parent $script:FallbackLog))
-    ("{0} {1}" -f (Get-Date).ToString('s'), $Line) | Out-File -FilePath $script:FallbackLog -Encoding UTF8 -Append
-  } catch {
-    Write-Verbose ("Fallback log write failed: {0}" -f $_.Exception.Message)
-  }
-}
-# Test-IsAdmin imported from lib/Common.psm1
-# Save-Json: using canonical Save-Json from lib/Serialization.psm1
 function Get-SafeString {
   param($Value,[string]$Default)
   if ($null -eq $Value) { return $Default }

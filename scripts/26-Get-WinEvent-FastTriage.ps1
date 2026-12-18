@@ -161,18 +161,6 @@ if (-not $RunState.isWindowsHost) {
 }
 
 # -------------------------
-# Console helpers (no pipeline pollution)
-# -------------------------
-
-
-
-# -------------------------
-# Config loading (optional) with safe defaults
-# -------------------------
-# -------------------------
-# Data helpers
-# -------------------------
-# -------------------------
 # Load config and apply defaults
 # -------------------------
 . (Join-Path $PSScriptRoot 'internal/26-Get-WinEvent-FastTriage.helpers.ps1')

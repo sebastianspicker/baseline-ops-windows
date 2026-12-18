@@ -91,7 +91,7 @@ fn vss_writers() -> Observation<Vec<VssWriter>> {
 
 #[cfg(windows)]
 mod platform {
-    #![allow(unsafe_code, unsafe_op_in_unsafe_fn)]
+    #![allow(unsafe_code)]
     use super::{Observation, OsVolumeSpace, PlatformError};
     use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
     use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;

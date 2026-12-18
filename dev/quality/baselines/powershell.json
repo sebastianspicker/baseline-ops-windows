@@ -371,37 +371,6 @@
         ]
       },
       "Language": "PowerShell",
-      "NormalizedContentHash": "9f01adae22d25d90a8c939102316b89d064eab53642fda2d1d27bc33828fae9f",
-      "Fingerprint": "677e07a80ade4a372524cc808749659e1c0fc4cb595c61ce3cb82fb90aecf2a4",
-      "Rationale": "Retain: public entrypoint prelude (v2 common parameter block, Bootstrap dot-source, lib imports) that each numbered script must declare itself per the V2Contract tests; the regions shifted when the 2026-11-01 audit fixes added lib imports and parameters.",
-      "Occurrences": [
-        {
-          "Path": "scripts/22-SMB-Encryption-Enforcer.ps1",
-          "StartLine": 190,
-          "EndLine": 201
-        },
-        {
-          "Path": "scripts/44-Defender-Ransomware-NetworkProtection-AuditRemediate.ps1",
-          "StartLine": 109,
-          "EndLine": 119
-        }
-      ],
-      "Multiplicity": 2
-    },
-    {
-      "SchemaVersion": 1,
-      "Detector": {
-        "Name": "jscpd",
-        "Version": "5.1.2",
-        "Mode": "mild",
-        "MinTokens": 50,
-        "MinLines": 5,
-        "ScanRoot": ".",
-        "Languages": [
-          "powershell"
-        ]
-      },
-      "Language": "PowerShell",
       "NormalizedContentHash": "ac56b488400135d830494b66d6ea65d08096a7811332bed4ca002176e2b76987",
       "Fingerprint": "c46dfe1bc19f7ef7e3f1f5508e0ed08fc66fdc9d5a0fb4910fb943d14227445d",
       "Rationale": "Retain: public V2 result epilogue (unsupported-host result and terminal token); each script keeps its own result identity, summary fields and exit behavior.",
@@ -428,6 +397,52 @@
         }
       ],
       "Multiplicity": 4
+    },
+    {
+      "SchemaVersion": 1,
+      "Detector": {
+        "Name": "jscpd",
+        "Version": "5.1.2",
+        "Mode": "mild",
+        "MinTokens": 50,
+        "MinLines": 5,
+        "ScanRoot": ".",
+        "Languages": [
+          "powershell"
+        ]
+      },
+      "Language": "PowerShell",
+      "NormalizedContentHash": "aca0355711ce0a65a469c2e89901b5b80de20506239ccff62018465b1a92e5fb",
+      "Fingerprint": "3921d8d83a4bde9a88a75c713fa7d9eee5d8b18b3fc7839083eb34976f83b264",
+      "Rationale": "Retain: remapped content at scripts/01-ASR-Defender-Allowlist.ps1:180-189, scripts/10-SupportBundle-Parser.ps1:168-174, scripts/20-MissingPatch-Notification.ps1:172-178, scripts/33-AdvancedAuditPolicy-Audit.ps1:102-108, scripts/36-Backup-Readiness-Audit.ps1:102-108 publishes or classifies a public result; script identity, summary fields, output ordering, and exit behavior remain local contracts.",
+      "Occurrences": [
+        {
+          "Path": "scripts/01-ASR-Defender-Allowlist.ps1",
+          "StartLine": 184,
+          "EndLine": 193
+        },
+        {
+          "Path": "scripts/10-SupportBundle-Parser.ps1",
+          "StartLine": 168,
+          "EndLine": 175
+        },
+        {
+          "Path": "scripts/20-MissingPatch-Notification.ps1",
+          "StartLine": 172,
+          "EndLine": 178
+        },
+        {
+          "Path": "scripts/33-AdvancedAuditPolicy-Audit.ps1",
+          "StartLine": 102,
+          "EndLine": 108
+        },
+        {
+          "Path": "scripts/36-Backup-Readiness-Audit.ps1",
+          "StartLine": 102,
+          "EndLine": 108
+        }
+      ],
+      "Multiplicity": 5
     },
     {
       "SchemaVersion": 1,
@@ -568,7 +583,7 @@
       },
       "Language": "PowerShell",
       "NormalizedContentHash": "b457199892606f5bef55cbfa25d9e95234b73ce794ad44f911cb94f11b1ecea4",
-      "Fingerprint": "9fb046d7dc6eae4ddcd123f53477771cf146657623e90a496d83a109e73081d2",
+      "Fingerprint": "213290c350a62cb5d4e10c45a407afeb4456ddb4f1394954ae2cd9c661c6639f",
       "Rationale": "Retain: 24-Cert-AutoEnrollment-Health.ps1, 27-Defender-Health-Audit.ps1 constructs a public terminal result or unsupported-host exit. Each occurrence owns its script name, summary fields, result token, output write, and exit ordering; retain the visible contract locally. Prior rationale remains valid: This is a trust or result boundary; extraction risks changing the visible validation and side-effect ordering of a public capability. Rechecked remapped occurrences: scripts/24-Cert-AutoEnrollment-Health.ps1:438-444, scripts/27-Defender-Health-Audit.ps1:315-321.",
       "Occurrences": [
         {
@@ -578,8 +593,8 @@
         },
         {
           "Path": "scripts/27-Defender-Health-Audit.ps1",
-          "StartLine": 308,
-          "EndLine": 314
+          "StartLine": 304,
+          "EndLine": 310
         }
       ],
       "Multiplicity": 2
@@ -732,104 +747,22 @@
         ]
       },
       "Language": "PowerShell",
-      "NormalizedContentHash": "ba3ad767510b7026a3ef9fd34674e8ba9b28b7f5e729f93869f9cdf310cf5314",
-      "Fingerprint": "50612d4aba6f5a0ffc7bf9a86da348eadf5c2587dc2d3d656224d037d3ac568b",
-      "Rationale": "Retain: SecureRemoteAccess and Firewall unsupported-host output remains owned by each capability’s public V2 contract.",
+      "NormalizedContentHash": "9f01adae22d25d90a8c939102316b89d064eab53642fda2d1d27bc33828fae9f",
+      "Fingerprint": "677e07a80ade4a372524cc808749659e1c0fc4cb595c61ce3cb82fb90aecf2a4",
+      "Rationale": "Retain: public entrypoint prelude (v2 common parameter block, Bootstrap dot-source, lib imports) that each numbered script must declare itself per the V2Contract tests; the regions shifted when the 2026-11-01 audit fixes added lib imports and parameters.",
       "Occurrences": [
         {
-          "Path": "scripts/14-SecureRemoteAccessGuardrails.ps1",
-          "StartLine": 125,
-          "EndLine": 134
+          "Path": "scripts/22-SMB-Encryption-Enforcer.ps1",
+          "StartLine": 190,
+          "EndLine": 201
         },
         {
-          "Path": "scripts/18-Firewall-Baseline.ps1",
-          "StartLine": 148,
-          "EndLine": 157
+          "Path": "scripts/44-Defender-Ransomware-NetworkProtection-AuditRemediate.ps1",
+          "StartLine": 109,
+          "EndLine": 119
         }
       ],
       "Multiplicity": 2
-    },
-    {
-      "SchemaVersion": 1,
-      "Detector": {
-        "Name": "jscpd",
-        "Version": "5.1.2",
-        "Mode": "mild",
-        "MinTokens": 50,
-        "MinLines": 5,
-        "ScanRoot": ".",
-        "Languages": [
-          "powershell"
-        ]
-      },
-      "Language": "PowerShell",
-      "NormalizedContentHash": "aca0355711ce0a65a469c2e89901b5b80de20506239ccff62018465b1a92e5fb",
-      "Fingerprint": "fe84e5269e6886ebbed64f64fb9a95125b320b3e0a9f342aaf6e501d954262d6",
-      "Rationale": "Retain: remapped content at scripts/01-ASR-Defender-Allowlist.ps1:180-189, scripts/10-SupportBundle-Parser.ps1:168-174, scripts/20-MissingPatch-Notification.ps1:172-178, scripts/33-AdvancedAuditPolicy-Audit.ps1:102-108, scripts/36-Backup-Readiness-Audit.ps1:102-108 publishes or classifies a public result; script identity, summary fields, output ordering, and exit behavior remain local contracts.",
-      "Occurrences": [
-        {
-          "Path": "scripts/01-ASR-Defender-Allowlist.ps1",
-          "StartLine": 184,
-          "EndLine": 193
-        },
-        {
-          "Path": "scripts/10-SupportBundle-Parser.ps1",
-          "StartLine": 168,
-          "EndLine": 174
-        },
-        {
-          "Path": "scripts/20-MissingPatch-Notification.ps1",
-          "StartLine": 172,
-          "EndLine": 178
-        },
-        {
-          "Path": "scripts/33-AdvancedAuditPolicy-Audit.ps1",
-          "StartLine": 102,
-          "EndLine": 108
-        },
-        {
-          "Path": "scripts/36-Backup-Readiness-Audit.ps1",
-          "StartLine": 102,
-          "EndLine": 108
-        }
-      ],
-      "Multiplicity": 5
-    },
-    {
-      "SchemaVersion": 1,
-      "Detector": {
-        "Name": "jscpd",
-        "Version": "5.1.2",
-        "Mode": "mild",
-        "MinTokens": 50,
-        "MinLines": 5,
-        "ScanRoot": ".",
-        "Languages": [
-          "powershell"
-        ]
-      },
-      "Language": "PowerShell",
-      "NormalizedContentHash": "baa6cdd3deff5a2319e2e7def1ee80574af3d6661aaa7625d9eaba47fd3de777",
-      "Fingerprint": "f3ee7bb86eb03314a5a757e210264bf56ed2369e418383a710a14a6e0ed8c81c",
-      "Rationale": "Retain: 01-ASR-Defender-Allowlist.ps1, 25-WinGet-Config-Baseline-Runner.ps1, 45-WEF-Client-Forwarding-Readiness-Audit.ps1 is public entry-point binding/bootstrap text. Each numbered script must retain its documented parameter surface, module sequence, V2 context, and capability identity. Rechecked remapped occurrences: scripts/01-ASR-Defender-Allowlist.ps1:137-147, scripts/25-WinGet-Config-Baseline-Runner.ps1:107-117, scripts/45-WEF-Client-Forwarding-Readiness-Audit.ps1:53-63.",
-      "Occurrences": [
-        {
-          "Path": "scripts/01-ASR-Defender-Allowlist.ps1",
-          "StartLine": 141,
-          "EndLine": 151
-        },
-        {
-          "Path": "scripts/25-WinGet-Config-Baseline-Runner.ps1",
-          "StartLine": 111,
-          "EndLine": 121
-        },
-        {
-          "Path": "scripts/45-WEF-Client-Forwarding-Readiness-Audit.ps1",
-          "StartLine": 55,
-          "EndLine": 65
-        }
-      ],
-      "Multiplicity": 3
     },
     {
       "SchemaVersion": 1,
@@ -881,6 +814,37 @@
         ]
       },
       "Language": "PowerShell",
+      "NormalizedContentHash": "9b8d99ed346dbf6ae453775b87327ac5c386b0cf19abbf5c0a2c915acf3f3037",
+      "Fingerprint": "91584f2ccedb25a4f21edfe0a35b7026d80c24b723acb086bdc7e3c58e7cc009",
+      "Rationale": "Retain: Office and credential capabilities import different policy and platform services.",
+      "Occurrences": [
+        {
+          "Path": "scripts/04-OfficeBrowser-Hardening-Proof.ps1",
+          "StartLine": 149,
+          "EndLine": 154
+        },
+        {
+          "Path": "scripts/13-LSASS-CG-HVCI-VBS.ps1",
+          "StartLine": 146,
+          "EndLine": 151
+        }
+      ],
+      "Multiplicity": 2
+    },
+    {
+      "SchemaVersion": 1,
+      "Detector": {
+        "Name": "jscpd",
+        "Version": "5.1.2",
+        "Mode": "mild",
+        "MinTokens": 50,
+        "MinLines": 5,
+        "ScanRoot": ".",
+        "Languages": [
+          "powershell"
+        ]
+      },
+      "Language": "PowerShell",
       "NormalizedContentHash": "9af9cdb5057f7c1ab0aaf776b446c18cb6321255970948288b6f3513cd8bb18b",
       "Fingerprint": "1b78bd217e2a042a2d14b7a58164ef95a23620c167fbb1ed26621fb34899731b",
       "Rationale": "Retain: public entrypoint prelude (v2 common parameter block, Bootstrap dot-source, lib imports) that each numbered script must declare itself per the V2Contract tests; the regions became adjacent when the metric-evasion Test-AllConditions/Test-AnyCondition definitions between them were removed. Each script keeps its own parameter surface, module set, and V2 identity.",
@@ -913,13 +877,13 @@
       },
       "Language": "PowerShell",
       "NormalizedContentHash": "7fb1cf6d3de6543f892815a160577786c1eb3aa00936d3d33683cd83ed695734",
-      "Fingerprint": "15ec39dcd4b95a74cd3ef2b5ac5629af343c1d67c4dfad7df18e649f2b178860",
+      "Fingerprint": "6faf413cd9e10eb11ffd08b0c7275f6a0f7d21d6142429e58c9f8e6bb0069434",
       "Rationale": "Retain: remapped content at scripts/22-SMB-Encryption-Enforcer.ps1:248-255, scripts/internal/15-HardwareTPM-Audit.catalog.ps1:116-127 establishes or verifies a capability-specific ACL, ownership, or reparse boundary before dispatch; keep the validation local to its trust phase.",
       "Occurrences": [
         {
           "Path": "scripts/22-SMB-Encryption-Enforcer.ps1",
-          "StartLine": 236,
-          "EndLine": 243
+          "StartLine": 234,
+          "EndLine": 241
         },
         {
           "Path": "scripts/internal/15-HardwareTPM-Audit.catalog.ps1",
@@ -1247,19 +1211,19 @@
         ]
       },
       "Language": "PowerShell",
-      "NormalizedContentHash": "9b8d99ed346dbf6ae453775b87327ac5c386b0cf19abbf5c0a2c915acf3f3037",
-      "Fingerprint": "91584f2ccedb25a4f21edfe0a35b7026d80c24b723acb086bdc7e3c58e7cc009",
-      "Rationale": "Retain: Office and credential capabilities import different policy and platform services.",
+      "NormalizedContentHash": "ba3ad767510b7026a3ef9fd34674e8ba9b28b7f5e729f93869f9cdf310cf5314",
+      "Fingerprint": "50612d4aba6f5a0ffc7bf9a86da348eadf5c2587dc2d3d656224d037d3ac568b",
+      "Rationale": "Retain: SecureRemoteAccess and Firewall unsupported-host output remains owned by each capability’s public V2 contract.",
       "Occurrences": [
         {
-          "Path": "scripts/04-OfficeBrowser-Hardening-Proof.ps1",
-          "StartLine": 149,
-          "EndLine": 154
+          "Path": "scripts/14-SecureRemoteAccessGuardrails.ps1",
+          "StartLine": 125,
+          "EndLine": 134
         },
         {
-          "Path": "scripts/13-LSASS-CG-HVCI-VBS.ps1",
-          "StartLine": 146,
-          "EndLine": 151
+          "Path": "scripts/18-Firewall-Baseline.ps1",
+          "StartLine": 148,
+          "EndLine": 157
         }
       ],
       "Multiplicity": 2
@@ -1372,18 +1336,18 @@
       },
       "Language": "PowerShell",
       "NormalizedContentHash": "90b814ec4c4bfe19958d7abdbb4f1c6f7526c5abd4aaec612ab470bf686b4ea4",
-      "Fingerprint": "f64fe01e74efbd9ec0bdd1c3dcf331d9d2a4d3d06cd9b2bc2919045ad6d5d077",
+      "Fingerprint": "3d147e30477c931300cfcb465222ed10a2c613f4b357b9accbddf10c04089279",
       "Rationale": "Retain: MissingPatch report branches have distinct status classifications and report values despite structural overlap.",
       "Occurrences": [
         {
           "Path": "scripts/20-MissingPatch-Notification.ps1",
-          "StartLine": 432,
-          "EndLine": 450
+          "StartLine": 430,
+          "EndLine": 448
         },
         {
           "Path": "scripts/20-MissingPatch-Notification.ps1",
-          "StartLine": 459,
-          "EndLine": 477
+          "StartLine": 457,
+          "EndLine": 475
         }
       ],
       "Multiplicity": 2
@@ -1542,18 +1506,18 @@
       },
       "Language": "PowerShell",
       "NormalizedContentHash": "96284568cc8e6037d2332757a1977a74e3638011c8de7c9404aa2789ffae9c37",
-      "Fingerprint": "7bd7e578c74dadd909aac4ce63ad14528a933fa6814ce9766f79683778269838",
+      "Fingerprint": "7ba71ee9d3dcf1961af04f0ad5458d3cc95abb923bf61cf1a4478472cff1397b",
       "Rationale": "Retain: 39-CredentialGuard-VBS-AuditRemediate.ps1, 40-AddedLSAProtection-RunAsPPL-AuditRemediate.ps1 is public entry-point binding/bootstrap text. Each numbered script must retain its documented parameter surface, module sequence, V2 context, and capability identity. Prior rationale remains valid: This is public-script contract/bootstrap text. Keeping it adjacent to each entry point preserves self-contained parameter and audit evidence. Rechecked remapped occurrences: scripts/39-CredentialGuard-VBS-AuditRemediate.ps1:431-438, scripts/40-AddedLSAProtection-RunAsPPL-AuditRemediate.ps1:485-492.",
       "Occurrences": [
         {
           "Path": "scripts/39-CredentialGuard-VBS-AuditRemediate.ps1",
-          "StartLine": 431,
-          "EndLine": 438
+          "StartLine": 427,
+          "EndLine": 434
         },
         {
           "Path": "scripts/40-AddedLSAProtection-RunAsPPL-AuditRemediate.ps1",
-          "StartLine": 484,
-          "EndLine": 491
+          "StartLine": 462,
+          "EndLine": 469
         }
       ],
       "Multiplicity": 2
@@ -1665,22 +1629,27 @@
         ]
       },
       "Language": "PowerShell",
-      "NormalizedContentHash": "7fa3be066ef8947f525e56dee20bf1a0030b57a747e262999d302e944d847ece",
-      "Fingerprint": "825543b96bc7533d33e94869c42bacd269fe3a3c9ebece2108268dec0078f331",
-      "Rationale": "Retain: remapped content at scripts/03-LocalAdmins-Guardrail.ps1:64-79, scripts/04-OfficeBrowser-Hardening-Proof.ps1:44-59 is public entrypoint bootstrap or binding; preserve each script’s parameter surface, module sequence, V2 identity, and audit evidence.",
+      "NormalizedContentHash": "baa6cdd3deff5a2319e2e7def1ee80574af3d6661aaa7625d9eaba47fd3de777",
+      "Fingerprint": "f3ee7bb86eb03314a5a757e210264bf56ed2369e418383a710a14a6e0ed8c81c",
+      "Rationale": "Retain: 01-ASR-Defender-Allowlist.ps1, 25-WinGet-Config-Baseline-Runner.ps1, 45-WEF-Client-Forwarding-Readiness-Audit.ps1 is public entry-point binding/bootstrap text. Each numbered script must retain its documented parameter surface, module sequence, V2 context, and capability identity. Rechecked remapped occurrences: scripts/01-ASR-Defender-Allowlist.ps1:137-147, scripts/25-WinGet-Config-Baseline-Runner.ps1:107-117, scripts/45-WEF-Client-Forwarding-Readiness-Audit.ps1:53-63.",
       "Occurrences": [
         {
-          "Path": "scripts/03-LocalAdmins-Guardrail.ps1",
-          "StartLine": 64,
-          "EndLine": 79
+          "Path": "scripts/01-ASR-Defender-Allowlist.ps1",
+          "StartLine": 141,
+          "EndLine": 151
         },
         {
-          "Path": "scripts/04-OfficeBrowser-Hardening-Proof.ps1",
-          "StartLine": 45,
-          "EndLine": 60
+          "Path": "scripts/25-WinGet-Config-Baseline-Runner.ps1",
+          "StartLine": 111,
+          "EndLine": 121
+        },
+        {
+          "Path": "scripts/45-WEF-Client-Forwarding-Readiness-Audit.ps1",
+          "StartLine": 55,
+          "EndLine": 65
         }
       ],
-      "Multiplicity": 2
+      "Multiplicity": 3
     },
     {
       "SchemaVersion": 1,
@@ -1727,19 +1696,50 @@
         ]
       },
       "Language": "PowerShell",
-      "NormalizedContentHash": "beaf06de7859f9080531307d118dc91834d895bbeb8eb703c22fcc08c4d548cc",
-      "Fingerprint": "50ba20addacd51c0e6b744373c0947a5ccd6ebe5ea8691f9df37083b6ba5ca8e",
-      "Rationale": "Retain: remapped content at scripts/09-SupportBundle.ps1:160-165, scripts/17-Sysmon-Rule-Drift-Sensor.ps1:217-222 is public entrypoint bootstrap or binding; preserve each script’s parameter surface, module sequence, V2 identity, and audit evidence.",
+      "NormalizedContentHash": "bc10ca8ea7c53c111f1edb9ead4e593c6a1402f0c911fad79f7db172f35b950d",
+      "Fingerprint": "897e1e7bbf56c62f3eb570688fc70e3eed3701a477469758680893f143e8ea38",
+      "Rationale": "Retain: the kill-switch console fragments report different activation/rollback outcome states and fields.",
       "Occurrences": [
         {
-          "Path": "scripts/09-SupportBundle.ps1",
-          "StartLine": 160,
-          "EndLine": 165
+          "Path": "scripts/21-EmergencyKillSwitch.ps1",
+          "StartLine": 599,
+          "EndLine": 604
         },
         {
-          "Path": "scripts/17-Sysmon-Rule-Drift-Sensor.ps1",
-          "StartLine": 203,
-          "EndLine": 208
+          "Path": "scripts/21-EmergencyKillSwitch.ps1",
+          "StartLine": 650,
+          "EndLine": 653
+        }
+      ],
+      "Multiplicity": 2
+    },
+    {
+      "SchemaVersion": 1,
+      "Detector": {
+        "Name": "jscpd",
+        "Version": "5.1.2",
+        "Mode": "mild",
+        "MinTokens": 50,
+        "MinLines": 5,
+        "ScanRoot": ".",
+        "Languages": [
+          "powershell"
+        ]
+      },
+      "Language": "PowerShell",
+      "NormalizedContentHash": "dbae504b5a5a8b55b9681de1121a8c27d5c78477dea5b4fa9830e5fea2a281d9",
+      "Fingerprint": "0f7ef044c313df825bfd98a22aa07eeac6dd47bb06ebb572d73b64692a5e6ed9",
+      "Rationale": "Retain: public entrypoint prelude (v2 common parameter block, Bootstrap dot-source, lib imports) that each numbered script must declare itself per the V2Contract tests; the regions shifted when the 2026-11-01 audit fixes added lib imports and parameters.",
+      "Occurrences": [
+        {
+          "Path": "scripts/06-UpdateHealth-SSU-Proof.ps1",
+          "StartLine": 101,
+          "EndLine": 107
+        },
+        {
+          "Path": "scripts/27-Defender-Health-Audit.ps1",
+          "StartLine": 117,
+          "EndLine": 124
         }
       ],
       "Multiplicity": 2
@@ -2052,6 +2052,37 @@
         ]
       },
       "Language": "PowerShell",
+      "NormalizedContentHash": "da1cce07c265d8283993e2d6a997173484f2b4204a1b8c0e440a8b7791fc2a98",
+      "Fingerprint": "2e4f0abad40e7f3fa739e30ef0d3039a6d090f715d4abaf9be1ae78cf1143324",
+      "Rationale": "Retain: 33-AdvancedAuditPolicy-Audit.ps1, 38-SecurityOptions-Drift.ps1 performs capability-specific reporting/export behavior. The matching file plumbing retains different report schemas, field order, and failure handling. Rechecked remapped occurrences: scripts/33-AdvancedAuditPolicy-Audit.ps1:471-479, scripts/38-SecurityOptions-Drift.ps1:456-464.",
+      "Occurrences": [
+        {
+          "Path": "scripts/33-AdvancedAuditPolicy-Audit.ps1",
+          "StartLine": 470,
+          "EndLine": 478
+        },
+        {
+          "Path": "scripts/38-SecurityOptions-Drift.ps1",
+          "StartLine": 484,
+          "EndLine": 492
+        }
+      ],
+      "Multiplicity": 2
+    },
+    {
+      "SchemaVersion": 1,
+      "Detector": {
+        "Name": "jscpd",
+        "Version": "5.1.2",
+        "Mode": "mild",
+        "MinTokens": 50,
+        "MinLines": 5,
+        "ScanRoot": ".",
+        "Languages": [
+          "powershell"
+        ]
+      },
+      "Language": "PowerShell",
       "NormalizedContentHash": "e975fa77524f1a8a906b50866c027da4ad692f8603b55141949e34fd4991f9f9",
       "Fingerprint": "e432283218abfd089dc710fd049707418a969947477963fd5a3435fbfa236401",
       "Rationale": "Retain: public help/parameter blocks are separate operator contracts despite shared standard options.",
@@ -2088,53 +2119,32 @@
         ]
       },
       "Language": "PowerShell",
-      "NormalizedContentHash": "dbae504b5a5a8b55b9681de1121a8c27d5c78477dea5b4fa9830e5fea2a281d9",
-      "Fingerprint": "a940a7becdead3aa42c8eaebe72a3d58b963df0789dbe3ad6f52411a24391804",
+      "NormalizedContentHash": "ead65958a482eda15b746c13230572c8668271aeeedd8d54d661caaaa5c57562",
+      "Fingerprint": "dcd4f1eff0cbb819c432266e56a5583bacbbc3de9dfe664ef964ad28ff747ddf",
       "Rationale": "Retain: public entrypoint prelude (v2 common parameter block, Bootstrap dot-source, lib imports) that each numbered script must declare itself per the V2Contract tests; the regions shifted when the 2026-11-01 audit fixes added lib imports and parameters.",
       "Occurrences": [
         {
-          "Path": "scripts/06-UpdateHealth-SSU-Proof.ps1",
-          "StartLine": 102,
-          "EndLine": 108
+          "Path": "scripts/21-EmergencyKillSwitch.ps1",
+          "StartLine": 161,
+          "EndLine": 167
         },
         {
-          "Path": "scripts/27-Defender-Health-Audit.ps1",
-          "StartLine": 117,
-          "EndLine": 124
-        }
-      ],
-      "Multiplicity": 2
-    },
-    {
-      "SchemaVersion": 1,
-      "Detector": {
-        "Name": "jscpd",
-        "Version": "5.1.2",
-        "Mode": "mild",
-        "MinTokens": 50,
-        "MinLines": 5,
-        "ScanRoot": ".",
-        "Languages": [
-          "powershell"
-        ]
-      },
-      "Language": "PowerShell",
-      "NormalizedContentHash": "ea64aca01cc70399ceb8e46b49ccba35a08f425be0041a0b4ed9ba9c443494a1",
-      "Fingerprint": "63d1eb460228eef2bf9c8b067d92599f8415114848cb7edf1307ecb5661b0369",
-      "Rationale": "Retain: remapped content at scripts/05-WUFB-Proofing.ps1:122-131, scripts/20-MissingPatch-Notification.ps1:137-146 is public entrypoint bootstrap or binding; preserve each script’s parameter surface, module sequence, V2 identity, and audit evidence.",
-      "Occurrences": [
-        {
-          "Path": "scripts/05-WUFB-Proofing.ps1",
-          "StartLine": 122,
-          "EndLine": 131
+          "Path": "scripts/31-PowerShell-Logging-Baseline.ps1",
+          "StartLine": 133,
+          "EndLine": 139
         },
         {
-          "Path": "scripts/20-MissingPatch-Notification.ps1",
-          "StartLine": 137,
-          "EndLine": 146
+          "Path": "scripts/35-Storage-Reliability-Audit.ps1",
+          "StartLine": 85,
+          "EndLine": 90
+        },
+        {
+          "Path": "scripts/41-NTLM-Audit-Client.ps1",
+          "StartLine": 91,
+          "EndLine": 97
         }
       ],
-      "Multiplicity": 2
+      "Multiplicity": 4
     },
     {
       "SchemaVersion": 1,
@@ -2346,37 +2356,6 @@
         ]
       },
       "Language": "PowerShell",
-      "NormalizedContentHash": "f635ba8357355bf21e416f19dd8b28a8385034f8e25b8fc621f8ccebba01ad79",
-      "Fingerprint": "7392877bf82539e0caf141ff2f902116db767cf93c4abb6909b990e5c5aa0ff7",
-      "Rationale": "Retain: certificate and network unsupported-host results have different result storage and surrounding runtime behavior.",
-      "Occurrences": [
-        {
-          "Path": "scripts/24-Cert-AutoEnrollment-Health.ps1",
-          "StartLine": 137,
-          "EndLine": 143
-        },
-        {
-          "Path": "scripts/29-Network-Config-Audit.ps1",
-          "StartLine": 118,
-          "EndLine": 124
-        }
-      ],
-      "Multiplicity": 2
-    },
-    {
-      "SchemaVersion": 1,
-      "Detector": {
-        "Name": "jscpd",
-        "Version": "5.1.2",
-        "Mode": "mild",
-        "MinTokens": 50,
-        "MinLines": 5,
-        "ScanRoot": ".",
-        "Languages": [
-          "powershell"
-        ]
-      },
-      "Language": "PowerShell",
       "NormalizedContentHash": "f854261b2672197e47dea7c38b9946323c67ce264a1f39d50acb10b5b598b6e0",
       "Fingerprint": "0c51c3279ca2a53cfced83c1a4928dd45bbbad283eb6d21a9b5abb9cc21407a2",
       "Rationale": "Retain: Defender and CredentialGuard runtime initialization selects different services and state models.",
@@ -2480,62 +2459,114 @@
         ]
       },
       "Language": "PowerShell",
-      "NormalizedContentHash": "ead65958a482eda15b746c13230572c8668271aeeedd8d54d661caaaa5c57562",
-      "Fingerprint": "dcd4f1eff0cbb819c432266e56a5583bacbbc3de9dfe664ef964ad28ff747ddf",
-      "Rationale": "Retain: public entrypoint prelude (v2 common parameter block, Bootstrap dot-source, lib imports) that each numbered script must declare itself per the V2Contract tests; the regions shifted when the 2026-11-01 audit fixes added lib imports and parameters.",
+      "NormalizedContentHash": "ea64aca01cc70399ceb8e46b49ccba35a08f425be0041a0b4ed9ba9c443494a1",
+      "Fingerprint": "63d1eb460228eef2bf9c8b067d92599f8415114848cb7edf1307ecb5661b0369",
+      "Rationale": "Retain: remapped content at scripts/05-WUFB-Proofing.ps1:122-131, scripts/20-MissingPatch-Notification.ps1:137-146 is public entrypoint bootstrap or binding; preserve each script’s parameter surface, module sequence, V2 identity, and audit evidence.",
       "Occurrences": [
         {
-          "Path": "scripts/21-EmergencyKillSwitch.ps1",
-          "StartLine": 161,
-          "EndLine": 167
+          "Path": "scripts/05-WUFB-Proofing.ps1",
+          "StartLine": 122,
+          "EndLine": 131
         },
         {
-          "Path": "scripts/31-PowerShell-Logging-Baseline.ps1",
-          "StartLine": 133,
-          "EndLine": 139
+          "Path": "scripts/20-MissingPatch-Notification.ps1",
+          "StartLine": 137,
+          "EndLine": 146
+        }
+      ],
+      "Multiplicity": 2
+    },
+    {
+      "SchemaVersion": 1,
+      "Detector": {
+        "Name": "jscpd",
+        "Version": "5.1.2",
+        "Mode": "mild",
+        "MinTokens": 50,
+        "MinLines": 5,
+        "ScanRoot": ".",
+        "Languages": [
+          "powershell"
+        ]
+      },
+      "Language": "PowerShell",
+      "NormalizedContentHash": "7fa3be066ef8947f525e56dee20bf1a0030b57a747e262999d302e944d847ece",
+      "Fingerprint": "825543b96bc7533d33e94869c42bacd269fe3a3c9ebece2108268dec0078f331",
+      "Rationale": "Retain: remapped content at scripts/03-LocalAdmins-Guardrail.ps1:64-79, scripts/04-OfficeBrowser-Hardening-Proof.ps1:44-59 is public entrypoint bootstrap or binding; preserve each script’s parameter surface, module sequence, V2 identity, and audit evidence.",
+      "Occurrences": [
+        {
+          "Path": "scripts/03-LocalAdmins-Guardrail.ps1",
+          "StartLine": 64,
+          "EndLine": 79
         },
+        {
+          "Path": "scripts/04-OfficeBrowser-Hardening-Proof.ps1",
+          "StartLine": 45,
+          "EndLine": 60
+        }
+      ],
+      "Multiplicity": 2
+    },
+    {
+      "SchemaVersion": 1,
+      "Detector": {
+        "Name": "jscpd",
+        "Version": "5.1.2",
+        "Mode": "mild",
+        "MinTokens": 50,
+        "MinLines": 5,
+        "ScanRoot": ".",
+        "Languages": [
+          "powershell"
+        ]
+      },
+      "Language": "PowerShell",
+      "NormalizedContentHash": "da06bc583543bcae89580124990b94e2f2c020abfcb76e6156f00827e5f93e1f",
+      "Fingerprint": "c4a6328c98aef075ea3284662df7f43f19049ac8f84f987ce3d23252b4970844",
+      "Rationale": "Retain: public entrypoint prelude (v2 common parameter block, Bootstrap dot-source, lib imports) that each numbered script must declare itself per the V2Contract tests; the regions became adjacent when the metric-evasion Test-AllConditions/Test-AnyCondition definitions between them were removed. Each script keeps its own parameter surface, module set, and V2 identity.",
+      "Occurrences": [
+        {
+          "Path": "scripts/00-Copy-Local.ps1",
+          "StartLine": 47,
+          "EndLine": 61
+        },
+        {
+          "Path": "scripts/46-SecureBoot-UEFI-Audit.ps1",
+          "StartLine": 57,
+          "EndLine": 81
+        }
+      ],
+      "Multiplicity": 2
+    },
+    {
+      "SchemaVersion": 1,
+      "Detector": {
+        "Name": "jscpd",
+        "Version": "5.1.2",
+        "Mode": "mild",
+        "MinTokens": 50,
+        "MinLines": 5,
+        "ScanRoot": ".",
+        "Languages": [
+          "powershell"
+        ]
+      },
+      "Language": "PowerShell",
+      "NormalizedContentHash": "d961cf08ae2d7698f15e66424a61792e1bebac9ce5f2dd6791750d9b20c4dcee",
+      "Fingerprint": "6b5425115a2247aa94be8a5706b542c42f18996e2c6e450c111f75fd174a65c3",
+      "Rationale": "Retain: Storage and SecurityOptions use different import closures for their endpoint data sources.",
+      "Occurrences": [
         {
           "Path": "scripts/35-Storage-Reliability-Audit.ps1",
           "StartLine": 85,
           "EndLine": 90
         },
         {
-          "Path": "scripts/41-NTLM-Audit-Client.ps1",
+          "Path": "scripts/38-SecurityOptions-Drift.ps1",
           "StartLine": 91,
           "EndLine": 97
         }
       ],
-      "Multiplicity": 4
-    },
-    {
-      "SchemaVersion": 1,
-      "Detector": {
-        "Name": "jscpd",
-        "Version": "5.1.2",
-        "Mode": "mild",
-        "MinTokens": 50,
-        "MinLines": 5,
-        "ScanRoot": ".",
-        "Languages": [
-          "powershell"
-        ]
-      },
-      "Language": "PowerShell",
-      "NormalizedContentHash": "bc10ca8ea7c53c111f1edb9ead4e593c6a1402f0c911fad79f7db172f35b950d",
-      "Fingerprint": "897e1e7bbf56c62f3eb570688fc70e3eed3701a477469758680893f143e8ea38",
-      "Rationale": "Retain: the kill-switch console fragments report different activation/rollback outcome states and fields.",
-      "Occurrences": [
-        {
-          "Path": "scripts/21-EmergencyKillSwitch.ps1",
-          "StartLine": 599,
-          "EndLine": 604
-        },
-        {
-          "Path": "scripts/21-EmergencyKillSwitch.ps1",
-          "StartLine": 650,
-          "EndLine": 653
-        }
-      ],
       "Multiplicity": 2
     },
     {
@@ -2552,50 +2583,19 @@
         ]
       },
       "Language": "PowerShell",
-      "NormalizedContentHash": "da1cce07c265d8283993e2d6a997173484f2b4204a1b8c0e440a8b7791fc2a98",
-      "Fingerprint": "2e4f0abad40e7f3fa739e30ef0d3039a6d090f715d4abaf9be1ae78cf1143324",
-      "Rationale": "Retain: 33-AdvancedAuditPolicy-Audit.ps1, 38-SecurityOptions-Drift.ps1 performs capability-specific reporting/export behavior. The matching file plumbing retains different report schemas, field order, and failure handling. Rechecked remapped occurrences: scripts/33-AdvancedAuditPolicy-Audit.ps1:471-479, scripts/38-SecurityOptions-Drift.ps1:456-464.",
+      "NormalizedContentHash": "beaf06de7859f9080531307d118dc91834d895bbeb8eb703c22fcc08c4d548cc",
+      "Fingerprint": "50ba20addacd51c0e6b744373c0947a5ccd6ebe5ea8691f9df37083b6ba5ca8e",
+      "Rationale": "Retain: remapped content at scripts/09-SupportBundle.ps1:160-165, scripts/17-Sysmon-Rule-Drift-Sensor.ps1:217-222 is public entrypoint bootstrap or binding; preserve each script’s parameter surface, module sequence, V2 identity, and audit evidence.",
       "Occurrences": [
         {
-          "Path": "scripts/33-AdvancedAuditPolicy-Audit.ps1",
-          "StartLine": 470,
-          "EndLine": 478
+          "Path": "scripts/09-SupportBundle.ps1",
+          "StartLine": 160,
+          "EndLine": 165
         },
         {
-          "Path": "scripts/38-SecurityOptions-Drift.ps1",
-          "StartLine": 484,
-          "EndLine": 492
-        }
-      ],
-      "Multiplicity": 2
-    },
-    {
-      "SchemaVersion": 1,
-      "Detector": {
-        "Name": "jscpd",
-        "Version": "5.1.2",
-        "Mode": "mild",
-        "MinTokens": 50,
-        "MinLines": 5,
-        "ScanRoot": ".",
-        "Languages": [
-          "powershell"
-        ]
-      },
-      "Language": "PowerShell",
-      "NormalizedContentHash": "d9a36aba856c388699ce4cabc0157555d47283b98a75a92f51fb6793814c548b",
-      "Fingerprint": "5b2ecff81bd137b3a22a4c84061c49f1220fd457530286f7c6657959f19d7ca4",
-      "Rationale": "Retain: Copy-Local and TimeSync use different entrypoint arguments and native execution policy.",
-      "Occurrences": [
-        {
-          "Path": "scripts/00-Copy-Local.ps1",
-          "StartLine": 46,
-          "EndLine": 59
-        },
-        {
-          "Path": "scripts/34-TimeSync-Health.ps1",
-          "StartLine": 67,
-          "EndLine": 79
+          "Path": "scripts/17-Sysmon-Rule-Drift-Sensor.ps1",
+          "StartLine": 203,
+          "EndLine": 208
         }
       ],
       "Multiplicity": 2
@@ -2898,6 +2898,37 @@
         ]
       },
       "Language": "PowerShell",
+      "NormalizedContentHash": "d9a36aba856c388699ce4cabc0157555d47283b98a75a92f51fb6793814c548b",
+      "Fingerprint": "5b2ecff81bd137b3a22a4c84061c49f1220fd457530286f7c6657959f19d7ca4",
+      "Rationale": "Retain: Copy-Local and TimeSync use different entrypoint arguments and native execution policy.",
+      "Occurrences": [
+        {
+          "Path": "scripts/00-Copy-Local.ps1",
+          "StartLine": 46,
+          "EndLine": 59
+        },
+        {
+          "Path": "scripts/34-TimeSync-Health.ps1",
+          "StartLine": 67,
+          "EndLine": 79
+        }
+      ],
+      "Multiplicity": 2
+    },
+    {
+      "SchemaVersion": 1,
+      "Detector": {
+        "Name": "jscpd",
+        "Version": "5.1.2",
+        "Mode": "mild",
+        "MinTokens": 50,
+        "MinLines": 5,
+        "ScanRoot": ".",
+        "Languages": [
+          "powershell"
+        ]
+      },
+      "Language": "PowerShell",
       "NormalizedContentHash": "c8b53a9a781411bdeeccd1d1a2cf2451f902f95243bada200c3e9373cfb7027a",
       "Fingerprint": "90dbc83f141f273d3f1ca11804b3cb39aeff49297916ce0314cb758919385b57",
       "Rationale": "Retain: 46-SecureBoot-UEFI-Audit.ps1, 47-WDAG-Readiness-Audit.ps1, 52-DoH-Audit.ps1 is public entry-point binding/bootstrap text. Each numbered script must retain its documented parameter surface, module sequence, V2 context, and capability identity. Rechecked remapped occurrences: scripts/46-SecureBoot-UEFI-Audit.ps1:52-85, scripts/47-WDAG-Readiness-Audit.ps1:54-87, scripts/52-DoH-Audit.ps1:53-86.",
@@ -2934,83 +2965,22 @@
         ]
       },
       "Language": "PowerShell",
-      "NormalizedContentHash": "da06bc583543bcae89580124990b94e2f2c020abfcb76e6156f00827e5f93e1f",
-      "Fingerprint": "c4a6328c98aef075ea3284662df7f43f19049ac8f84f987ce3d23252b4970844",
-      "Rationale": "Retain: public entrypoint prelude (v2 common parameter block, Bootstrap dot-source, lib imports) that each numbered script must declare itself per the V2Contract tests; the regions became adjacent when the metric-evasion Test-AllConditions/Test-AnyCondition definitions between them were removed. Each script keeps its own parameter surface, module set, and V2 identity.",
+      "NormalizedContentHash": "c9c5ab81c49abb5fd3c9cc11d02301959369725cdbe24c0b28c46d983194c5d6",
+      "Fingerprint": "fabefc8ed0970285ba537b81a50bb36d24ddb2334a999d4e933ae44b0d43eddc",
+      "Rationale": "Retain: 33-AdvancedAuditPolicy-Audit.ps1, 44-Defender-Ransomware-NetworkProtection-AuditRemediate.ps1 is public entry-point binding/bootstrap text. Each numbered script must retain its documented parameter surface, module sequence, V2 context, and capability identity. Rechecked remapped occurrences: scripts/33-AdvancedAuditPolicy-Audit.ps1:62-77, scripts/44-Defender-Ransomware-NetworkProtection-AuditRemediate.ps1:86-101.",
       "Occurrences": [
         {
-          "Path": "scripts/00-Copy-Local.ps1",
-          "StartLine": 47,
-          "EndLine": 61
+          "Path": "scripts/33-AdvancedAuditPolicy-Audit.ps1",
+          "StartLine": 62,
+          "EndLine": 77
         },
         {
-          "Path": "scripts/46-SecureBoot-UEFI-Audit.ps1",
-          "StartLine": 57,
-          "EndLine": 81
+          "Path": "scripts/44-Defender-Ransomware-NetworkProtection-AuditRemediate.ps1",
+          "StartLine": 86,
+          "EndLine": 101
         }
       ],
       "Multiplicity": 2
-    },
-    {
-      "SchemaVersion": 1,
-      "Detector": {
-        "Name": "jscpd",
-        "Version": "5.1.2",
-        "Mode": "mild",
-        "MinTokens": 50,
-        "MinLines": 5,
-        "ScanRoot": ".",
-        "Languages": [
-          "powershell"
-        ]
-      },
-      "Language": "PowerShell",
-      "NormalizedContentHash": "c9548b11569a53225eef01766607de02fc37174a6246fc38096c7d5605a0a0e6",
-      "Fingerprint": "beee89508a195532c60e6b6a9d5391b740bcd6271a6f2d6e30e566986f372060",
-      "Rationale": "Retain: remapped content at scripts/01-ASR-Defender-Allowlist.ps1:180-186, scripts/19-Software-Audit.ps1:166-172, scripts/34-TimeSync-Health.ps1:114-120, scripts/35-Storage-Reliability-Audit.ps1:106-112, scripts/38-SecurityOptions-Drift.ps1:124-130, scripts/40-AddedLSAProtection-RunAsPPL-AuditRemediate.ps1:143-149, scripts/42-Client-SecurityBaseline-Report-IntuneRef.ps1:101-107, scripts/46-SecureBoot-UEFI-Audit.ps1:101-107 publishes or classifies a public result; script identity, summary fields, output ordering, and exit behavior remain local contracts.",
-      "Occurrences": [
-        {
-          "Path": "scripts/01-ASR-Defender-Allowlist.ps1",
-          "StartLine": 184,
-          "EndLine": 190
-        },
-        {
-          "Path": "scripts/19-Software-Audit.ps1",
-          "StartLine": 166,
-          "EndLine": 172
-        },
-        {
-          "Path": "scripts/34-TimeSync-Health.ps1",
-          "StartLine": 114,
-          "EndLine": 120
-        },
-        {
-          "Path": "scripts/35-Storage-Reliability-Audit.ps1",
-          "StartLine": 106,
-          "EndLine": 112
-        },
-        {
-          "Path": "scripts/38-SecurityOptions-Drift.ps1",
-          "StartLine": 117,
-          "EndLine": 123
-        },
-        {
-          "Path": "scripts/40-AddedLSAProtection-RunAsPPL-AuditRemediate.ps1",
-          "StartLine": 144,
-          "EndLine": 150
-        },
-        {
-          "Path": "scripts/42-Client-SecurityBaseline-Report-IntuneRef.ps1",
-          "StartLine": 101,
-          "EndLine": 107
-        },
-        {
-          "Path": "scripts/46-SecureBoot-UEFI-Audit.ps1",
-          "StartLine": 101,
-          "EndLine": 107
-        }
-      ],
-      "Multiplicity": 8
     },
     {
       "SchemaVersion": 1,
@@ -3254,18 +3224,18 @@
       },
       "Language": "PowerShell",
       "NormalizedContentHash": "d73ff56056935a4a87382512b27538698bd9340fc08b2548a31a9d7337ac3a4b",
-      "Fingerprint": "b7f490453044d27657dfb06581c3efcd6a759a3dbba1d025ad34f16bbb046588",
+      "Fingerprint": "faa7e9105ec18ba3609e2b8704deeaab198639948b34f0fca814675b2232b5ee",
       "Rationale": "Retain: both RDP enforcement functions initialize collections, but firewall and group-membership policy have different prerequisites, side effects, and ShouldProcess scopes.",
       "Occurrences": [
         {
           "Path": "scripts/14-SecureRemoteAccessGuardrails.ps1",
-          "StartLine": 419,
-          "EndLine": 424
+          "StartLine": 415,
+          "EndLine": 420
         },
         {
           "Path": "scripts/14-SecureRemoteAccessGuardrails.ps1",
-          "StartLine": 444,
-          "EndLine": 449
+          "StartLine": 440,
+          "EndLine": 445
         }
       ],
       "Multiplicity": 2
@@ -3320,84 +3290,47 @@
         ]
       },
       "Language": "PowerShell",
-      "NormalizedContentHash": "d961cf08ae2d7698f15e66424a61792e1bebac9ce5f2dd6791750d9b20c4dcee",
-      "Fingerprint": "6b5425115a2247aa94be8a5706b542c42f18996e2c6e450c111f75fd174a65c3",
-      "Rationale": "Retain: Storage and SecurityOptions use different import closures for their endpoint data sources.",
+      "NormalizedContentHash": "c9548b11569a53225eef01766607de02fc37174a6246fc38096c7d5605a0a0e6",
+      "Fingerprint": "12677f2d4f5665bdf69e311cc257fca5faca01bffa6d64f25a1056ed798cdcff",
+      "Rationale": "Retain: remapped content at scripts/01-ASR-Defender-Allowlist.ps1:180-186, scripts/19-Software-Audit.ps1:166-172, scripts/34-TimeSync-Health.ps1:114-120, scripts/35-Storage-Reliability-Audit.ps1:106-112, scripts/38-SecurityOptions-Drift.ps1:124-130, scripts/40-AddedLSAProtection-RunAsPPL-AuditRemediate.ps1:143-149, scripts/42-Client-SecurityBaseline-Report-IntuneRef.ps1:101-107, scripts/46-SecureBoot-UEFI-Audit.ps1:101-107 publishes or classifies a public result; script identity, summary fields, output ordering, and exit behavior remain local contracts.",
       "Occurrences": [
         {
+          "Path": "scripts/01-ASR-Defender-Allowlist.ps1",
+          "StartLine": 184,
+          "EndLine": 190
+        },
+        {
+          "Path": "scripts/19-Software-Audit.ps1",
+          "StartLine": 166,
+          "EndLine": 172
+        },
+        {
+          "Path": "scripts/34-TimeSync-Health.ps1",
+          "StartLine": 114,
+          "EndLine": 120
+        },
+        {
           "Path": "scripts/35-Storage-Reliability-Audit.ps1",
-          "StartLine": 85,
-          "EndLine": 90
+          "StartLine": 106,
+          "EndLine": 112
         },
         {
           "Path": "scripts/38-SecurityOptions-Drift.ps1",
-          "StartLine": 91,
-          "EndLine": 97
-        }
-      ],
-      "Multiplicity": 2
-    },
-    {
-      "SchemaVersion": 1,
-      "Detector": {
-        "Name": "jscpd",
-        "Version": "5.1.2",
-        "Mode": "mild",
-        "MinTokens": 50,
-        "MinLines": 5,
-        "ScanRoot": ".",
-        "Languages": [
-          "powershell"
-        ]
-      },
-      "Language": "PowerShell",
-      "NormalizedContentHash": "c9c5ab81c49abb5fd3c9cc11d02301959369725cdbe24c0b28c46d983194c5d6",
-      "Fingerprint": "fabefc8ed0970285ba537b81a50bb36d24ddb2334a999d4e933ae44b0d43eddc",
-      "Rationale": "Retain: 33-AdvancedAuditPolicy-Audit.ps1, 44-Defender-Ransomware-NetworkProtection-AuditRemediate.ps1 is public entry-point binding/bootstrap text. Each numbered script must retain its documented parameter surface, module sequence, V2 context, and capability identity. Rechecked remapped occurrences: scripts/33-AdvancedAuditPolicy-Audit.ps1:62-77, scripts/44-Defender-Ransomware-NetworkProtection-AuditRemediate.ps1:86-101.",
-      "Occurrences": [
-        {
-          "Path": "scripts/33-AdvancedAuditPolicy-Audit.ps1",
-          "StartLine": 62,
-          "EndLine": 77
+          "StartLine": 117,
+          "EndLine": 123
         },
         {
-          "Path": "scripts/44-Defender-Ransomware-NetworkProtection-AuditRemediate.ps1",
-          "StartLine": 86,
-          "EndLine": 101
-        }
-      ],
-      "Multiplicity": 2
-    },
-    {
-      "SchemaVersion": 1,
-      "Detector": {
-        "Name": "jscpd",
-        "Version": "5.1.2",
-        "Mode": "mild",
-        "MinTokens": 50,
-        "MinLines": 5,
-        "ScanRoot": ".",
-        "Languages": [
-          "powershell"
-        ]
-      },
-      "Language": "PowerShell",
-      "NormalizedContentHash": "fc14b7f87c7b6345d9d39335e359ac4fdbb5e09922cc92fa1340b2e19bde9a42",
-      "Fingerprint": "a459c57851f927f5697a766c680e0e0392fd5dd8e648cee6a52d22503c34453d",
-      "Rationale": "Retain: Finding creation and Add-Finding both expose the same validated severity vocabulary through separate public signatures. Keeping parameter validation at each binding boundary preserves aliases, mandatory checks, and error timing. Rechecked remapped occurrences: lib/Results.psm1:40-46, lib/Results.psm1:129-135.",
-      "Occurrences": [
-        {
-          "Path": "lib/Results.psm1",
-          "StartLine": 40,
-          "EndLine": 46
+          "Path": "scripts/40-AddedLSAProtection-RunAsPPL-AuditRemediate.ps1",
+          "StartLine": 144,
+          "EndLine": 150
         },
         {
-          "Path": "lib/Results.psm1",
-          "StartLine": 129,
-          "EndLine": 135
+          "Path": "scripts/46-SecureBoot-UEFI-Audit.ps1",
+          "StartLine": 101,
+          "EndLine": 107
         }
       ],
-      "Multiplicity": 2
+      "Multiplicity": 7
     },
     {
       "SchemaVersion": 1,
@@ -3434,6 +3367,37 @@
         }
       ],
       "Multiplicity": 3
+    },
+    {
+      "SchemaVersion": 1,
+      "Detector": {
+        "Name": "jscpd",
+        "Version": "5.1.2",
+        "Mode": "mild",
+        "MinTokens": 50,
+        "MinLines": 5,
+        "ScanRoot": ".",
+        "Languages": [
+          "powershell"
+        ]
+      },
+      "Language": "PowerShell",
+      "NormalizedContentHash": "7b737b2297fdb80b71f8ac377fae863a91283ea336ea3beaa6c262cf7211d878",
+      "Fingerprint": "6a32996505f53e9bcb3128bb68584ad178f83d5260d9a3f0228b59e8aa42edcf",
+      "Rationale": "Retain: remapped content at scripts/12-Suspicious-Artifact-Grabber.ps1:58-83, scripts/23-BitLocker-Operations-Audit.ps1:54-84 is public entrypoint bootstrap or binding; preserve each script’s parameter surface, module sequence, V2 identity, and audit evidence.",
+      "Occurrences": [
+        {
+          "Path": "scripts/12-Suspicious-Artifact-Grabber.ps1",
+          "StartLine": 58,
+          "EndLine": 83
+        },
+        {
+          "Path": "scripts/23-BitLocker-Operations-Audit.ps1",
+          "StartLine": 56,
+          "EndLine": 86
+        }
+      ],
+      "Multiplicity": 2
     },
     {
       "SchemaVersion": 1,
@@ -3486,7 +3450,7 @@
       },
       "Language": "PowerShell",
       "NormalizedContentHash": "25f7bf5328d7ab1c325ba50eed3f6807389c9d14ef382a486a6c8c2a438966db",
-      "Fingerprint": "51f17c5273cc40b53806b8c4d949a01f35f87120573950607f1e4749ec9e69b0",
+      "Fingerprint": "ded0f582798f3026388e70a6335628f568ea5469d4df024487d8d0d2d814a5c5",
       "Rationale": "Retain: public help and entrypoint parameter blocks are independently documented contracts.",
       "Occurrences": [
         {
@@ -3496,8 +3460,8 @@
         },
         {
           "Path": "scripts/06-UpdateHealth-SSU-Proof.ps1",
-          "StartLine": 85,
-          "EndLine": 99
+          "StartLine": 84,
+          "EndLine": 98
         }
       ],
       "Multiplicity": 2
@@ -3847,49 +3811,18 @@
       },
       "Language": "PowerShell",
       "NormalizedContentHash": "32fd7e51ef99006f9540751dbbbd3a80ab61d39296e02f4e56d8fcd596b0d1cc",
-      "Fingerprint": "db83e8514789a6da8854d46255209aa5dbbbd28361cb383b5a00c415fdca5e19",
+      "Fingerprint": "d6be80f5f20e8d9121fd062c24fb8473b8f9faebf2c3ffc9b47f71c87f130cd9",
       "Rationale": "Retain: terminal-token rules must remain beside each public result because findings collection and strict-mode interpretation are capability-specific.",
       "Occurrences": [
         {
           "Path": "scripts/23-BitLocker-Operations-Audit.ps1",
-          "StartLine": 646,
-          "EndLine": 651
+          "StartLine": 644,
+          "EndLine": 649
         },
         {
           "Path": "scripts/41-NTLM-Audit-Client.ps1",
-          "StartLine": 348,
-          "EndLine": 353
-        }
-      ],
-      "Multiplicity": 2
-    },
-    {
-      "SchemaVersion": 1,
-      "Detector": {
-        "Name": "jscpd",
-        "Version": "5.1.2",
-        "Mode": "mild",
-        "MinTokens": 50,
-        "MinLines": 5,
-        "ScanRoot": ".",
-        "Languages": [
-          "powershell"
-        ]
-      },
-      "Language": "PowerShell",
-      "NormalizedContentHash": "33ed9e55bb571efd968786decd827e3379138f0ab7429e6114c13cac5be6ed38",
-      "Fingerprint": "b03aed2a36e4703badac35d763f0ddfff165ed51013c1879a8105055f28a88e1",
-      "Rationale": "Retain: remapped content at scripts/35-Storage-Reliability-Audit.ps1:396-401, scripts/42-Client-SecurityBaseline-Report-IntuneRef.ps1:472-477 is public entrypoint bootstrap or binding; preserve each script’s parameter surface, module sequence, V2 identity, and audit evidence.",
-      "Occurrences": [
-        {
-          "Path": "scripts/35-Storage-Reliability-Audit.ps1",
-          "StartLine": 382,
-          "EndLine": 387
-        },
-        {
-          "Path": "scripts/42-Client-SecurityBaseline-Report-IntuneRef.ps1",
-          "StartLine": 472,
-          "EndLine": 477
+          "StartLine": 346,
+          "EndLine": 351
         }
       ],
       "Multiplicity": 2
@@ -4033,18 +3966,18 @@
       },
       "Language": "PowerShell",
       "NormalizedContentHash": "38cd0771ff3fb5d30588827503c4fa957175da5254ff86cc990e18fdee21764f",
-      "Fingerprint": "ee0f20f7938f3c0e660779343b9d8391fee39c9f261c813aa5ca58dcd5afc5db",
+      "Fingerprint": "35c3a37081f1a181bc58f4bb8a798f06f42c93346e6ad1ffc445896ed3a6e8c9",
       "Rationale": "Retain: matching advanced-function syntax surrounds different proof-observation and registry-mutation contracts.",
       "Occurrences": [
         {
           "Path": "scripts/internal/04-OfficeBrowser-Hardening-Proof.helpers.ps1",
-          "StartLine": 102,
-          "EndLine": 107
+          "StartLine": 100,
+          "EndLine": 105
         },
         {
           "Path": "scripts/internal/04-OfficeBrowser-Hardening-Proof.helpers.ps1",
-          "StartLine": 352,
-          "EndLine": 357
+          "StartLine": 350,
+          "EndLine": 355
         }
       ],
       "Multiplicity": 2
@@ -4192,19 +4125,19 @@
         ]
       },
       "Language": "PowerShell",
-      "NormalizedContentHash": "330a9df510c9a7b14d2436162c51b335a876543f8a6b56b07851e2c617b78789",
-      "Fingerprint": "6b6b5728e883fa5abe7cb3077cdfe0816b80efc44137943ff471487d696645f3",
-      "Rationale": "Retain: remapped content at scripts/05-WUFB-Proofing.ps1:150-158, scripts/10-SupportBundle-Parser.ps1:168-175 publishes or classifies a public result; script identity, summary fields, output ordering, and exit behavior remain local contracts.",
+      "NormalizedContentHash": "400824eb98b5b07e20e2854fae80df033ec583cb7c0c839600b89375c03e2c89",
+      "Fingerprint": "f0bf15a051325fbe7e02b1580f94e90012bf51b18bbb35c8aaba6afbb0d38717",
+      "Rationale": "Retain: 24-Cert-AutoEnrollment-Health.ps1, 42-Client-SecurityBaseline-Report-IntuneRef.ps1 is public entry-point binding/bootstrap text. Each numbered script must retain its documented parameter surface, module sequence, V2 context, and capability identity. Rechecked remapped occurrences: scripts/24-Cert-AutoEnrollment-Health.ps1:91-99, scripts/42-Client-SecurityBaseline-Report-IntuneRef.ps1:65-73.",
       "Occurrences": [
         {
-          "Path": "scripts/05-WUFB-Proofing.ps1",
-          "StartLine": 150,
-          "EndLine": 158
+          "Path": "scripts/24-Cert-AutoEnrollment-Health.ps1",
+          "StartLine": 92,
+          "EndLine": 100
         },
         {
-          "Path": "scripts/10-SupportBundle-Parser.ps1",
-          "StartLine": 168,
-          "EndLine": 175
+          "Path": "scripts/42-Client-SecurityBaseline-Report-IntuneRef.ps1",
+          "StartLine": 65,
+          "EndLine": 73
         }
       ],
       "Multiplicity": 2
@@ -4223,19 +4156,50 @@
         ]
       },
       "Language": "PowerShell",
-      "NormalizedContentHash": "400824eb98b5b07e20e2854fae80df033ec583cb7c0c839600b89375c03e2c89",
-      "Fingerprint": "f0bf15a051325fbe7e02b1580f94e90012bf51b18bbb35c8aaba6afbb0d38717",
-      "Rationale": "Retain: 24-Cert-AutoEnrollment-Health.ps1, 42-Client-SecurityBaseline-Report-IntuneRef.ps1 is public entry-point binding/bootstrap text. Each numbered script must retain its documented parameter surface, module sequence, V2 context, and capability identity. Rechecked remapped occurrences: scripts/24-Cert-AutoEnrollment-Health.ps1:91-99, scripts/42-Client-SecurityBaseline-Report-IntuneRef.ps1:65-73.",
+      "NormalizedContentHash": "33ed9e55bb571efd968786decd827e3379138f0ab7429e6114c13cac5be6ed38",
+      "Fingerprint": "0b7197c53fe4bf47dbb0d65c8543f9de583ff347571e66f37458bef6abed4283",
+      "Rationale": "Retain: remapped content at scripts/35-Storage-Reliability-Audit.ps1:396-401, scripts/42-Client-SecurityBaseline-Report-IntuneRef.ps1:472-477 is public entrypoint bootstrap or binding; preserve each script’s parameter surface, module sequence, V2 identity, and audit evidence.",
       "Occurrences": [
         {
-          "Path": "scripts/24-Cert-AutoEnrollment-Health.ps1",
-          "StartLine": 92,
-          "EndLine": 100
+          "Path": "scripts/35-Storage-Reliability-Audit.ps1",
+          "StartLine": 380,
+          "EndLine": 385
         },
         {
           "Path": "scripts/42-Client-SecurityBaseline-Report-IntuneRef.ps1",
-          "StartLine": 65,
-          "EndLine": 73
+          "StartLine": 456,
+          "EndLine": 461
+        }
+      ],
+      "Multiplicity": 2
+    },
+    {
+      "SchemaVersion": 1,
+      "Detector": {
+        "Name": "jscpd",
+        "Version": "5.1.2",
+        "Mode": "mild",
+        "MinTokens": 50,
+        "MinLines": 5,
+        "ScanRoot": ".",
+        "Languages": [
+          "powershell"
+        ]
+      },
+      "Language": "PowerShell",
+      "NormalizedContentHash": "4014d52c74a656f8bc4c029c96577368cea185310dc26e53eb3ecb21b0970575",
+      "Fingerprint": "b9b4aa7275e5564986af8b6520f33123a395402691561b21f21204d5d7d7aeff",
+      "Rationale": "Retain: public entrypoint prelude (v2 common parameter block, Bootstrap dot-source, lib imports) that each numbered script must declare itself per the V2Contract tests; the regions became adjacent when the metric-evasion Test-AllConditions/Test-AnyCondition definitions between them were removed. Each script keeps its own parameter surface, module set, and V2 identity.",
+      "Occurrences": [
+        {
+          "Path": "scripts/01-ASR-Defender-Allowlist.ps1",
+          "StartLine": 145,
+          "EndLine": 155
+        },
+        {
+          "Path": "scripts/20-MissingPatch-Notification.ps1",
+          "StartLine": 139,
+          "EndLine": 149
         }
       ],
       "Multiplicity": 2
@@ -4472,13 +4436,13 @@
       },
       "Language": "PowerShell",
       "NormalizedContentHash": "03e8e8bd596b7d549a4df4d35eb00a05d221b29e2c0145accc19e3e83919b9ef",
-      "Fingerprint": "dd3ec71ecc8e294cfe889758385dd71625f2efbb836b4321d09f527ca5b2348a",
+      "Fingerprint": "da76cf113428146e34c7da1386f7aa961a20ced5050570c029b2b97ded89a35c",
       "Rationale": "Retain: the bootstrap/import sequence is capability-local because the module set establishes its own command and trust surface.",
       "Occurrences": [
         {
           "Path": "scripts/06-UpdateHealth-SSU-Proof.ps1",
-          "StartLine": 99,
-          "EndLine": 104
+          "StartLine": 98,
+          "EndLine": 103
         },
         {
           "Path": "scripts/11-IOC-Sweep-Defender.ps1",
@@ -4636,18 +4600,18 @@
       },
       "Language": "PowerShell",
       "NormalizedContentHash": "094a5979a91e35598062ac176f215ccec5eedc2594453e31f027836542b83ff0",
-      "Fingerprint": "a3bdfcd7b8a2d589d866d10195871d6fb731c733692cff9715685f39bb18255c",
+      "Fingerprint": "b1d93985c6203d461465074bc3515fc8ee2c1a1a4bf19a6c300f83e5cf182669",
       "Rationale": "Retain: the repeated export setup feeds different result shapes and error behavior; a shared writer would change each capability’s output contract.",
       "Occurrences": [
         {
           "Path": "scripts/32-Firewall-Logging-Audit.ps1",
-          "StartLine": 606,
-          "EndLine": 613
+          "StartLine": 604,
+          "EndLine": 611
         },
         {
           "Path": "scripts/36-Backup-Readiness-Audit.ps1",
-          "StartLine": 324,
-          "EndLine": 334
+          "StartLine": 322,
+          "EndLine": 332
         },
         {
           "Path": "scripts/internal/43-AppControlForBusiness-Audit.helpers.ps1",
@@ -4858,7 +4822,7 @@
       },
       "Language": "PowerShell",
       "NormalizedContentHash": "106f45dc6dc0fa7d0a4762da1f2ba89e9d01e1591eb7fcf2bc16ea8d64cc6854",
-      "Fingerprint": "676c1d45b3b94c0125adbd4341f145a83dfa45f2d7b936fdc640888c4bf44845",
+      "Fingerprint": "cdeb0db8b550a11c984bd6aedd25f594ff5cd9d609d2cdcc886a39f4f9f26267",
       "Rationale": "Retain: 30-Service-Process-Audit.ps1, 32-Firewall-Logging-Audit.ps1 performs capability-specific reporting/export behavior. The matching file plumbing retains different report schemas, field order, and failure handling. Rechecked remapped occurrences: scripts/30-Service-Process-Audit.ps1:285-291, scripts/32-Firewall-Logging-Audit.ps1:580-583.",
       "Occurrences": [
         {
@@ -4868,8 +4832,8 @@
         },
         {
           "Path": "scripts/32-Firewall-Logging-Audit.ps1",
-          "StartLine": 608,
-          "EndLine": 611
+          "StartLine": 606,
+          "EndLine": 609
         }
       ],
       "Multiplicity": 2
@@ -5074,19 +5038,19 @@
         ]
       },
       "Language": "PowerShell",
-      "NormalizedContentHash": "7b737b2297fdb80b71f8ac377fae863a91283ea336ea3beaa6c262cf7211d878",
-      "Fingerprint": "6a32996505f53e9bcb3128bb68584ad178f83d5260d9a3f0228b59e8aa42edcf",
-      "Rationale": "Retain: remapped content at scripts/12-Suspicious-Artifact-Grabber.ps1:58-83, scripts/23-BitLocker-Operations-Audit.ps1:54-84 is public entrypoint bootstrap or binding; preserve each script’s parameter surface, module sequence, V2 identity, and audit evidence.",
+      "NormalizedContentHash": "fc14b7f87c7b6345d9d39335e359ac4fdbb5e09922cc92fa1340b2e19bde9a42",
+      "Fingerprint": "a459c57851f927f5697a766c680e0e0392fd5dd8e648cee6a52d22503c34453d",
+      "Rationale": "Retain: Finding creation and Add-Finding both expose the same validated severity vocabulary through separate public signatures. Keeping parameter validation at each binding boundary preserves aliases, mandatory checks, and error timing. Rechecked remapped occurrences: lib/Results.psm1:40-46, lib/Results.psm1:129-135.",
       "Occurrences": [
         {
-          "Path": "scripts/12-Suspicious-Artifact-Grabber.ps1",
-          "StartLine": 58,
-          "EndLine": 83
+          "Path": "lib/Results.psm1",
+          "StartLine": 40,
+          "EndLine": 46
         },
         {
-          "Path": "scripts/23-BitLocker-Operations-Audit.ps1",
-          "StartLine": 56,
-          "EndLine": 86
+          "Path": "lib/Results.psm1",
+          "StartLine": 129,
+          "EndLine": 135
         }
       ],
       "Multiplicity": 2
@@ -5105,19 +5069,19 @@
         ]
       },
       "Language": "PowerShell",
-      "NormalizedContentHash": "4014d52c74a656f8bc4c029c96577368cea185310dc26e53eb3ecb21b0970575",
-      "Fingerprint": "b9b4aa7275e5564986af8b6520f33123a395402691561b21f21204d5d7d7aeff",
-      "Rationale": "Retain: public entrypoint prelude (v2 common parameter block, Bootstrap dot-source, lib imports) that each numbered script must declare itself per the V2Contract tests; the regions became adjacent when the metric-evasion Test-AllConditions/Test-AnyCondition definitions between them were removed. Each script keeps its own parameter surface, module set, and V2 identity.",
+      "NormalizedContentHash": "41e47b9e9e10424d528d2be6c9832a1d0281262f521c4a0b4434ddd27082f504",
+      "Fingerprint": "c089f6386fbc45c36db0212563cf45a34173a96ef53bd4e281089cc19dd6b49d",
+      "Rationale": "Retain: public entrypoint prelude (v2 common parameter block, Bootstrap dot-source, lib imports) that each numbered script must declare itself per the V2Contract tests; the regions shifted when the 2026-11-01 audit fixes added lib imports and parameters.",
       "Occurrences": [
         {
-          "Path": "scripts/01-ASR-Defender-Allowlist.ps1",
-          "StartLine": 145,
-          "EndLine": 155
+          "Path": "scripts/06-UpdateHealth-SSU-Proof.ps1",
+          "StartLine": 102,
+          "EndLine": 107
         },
         {
-          "Path": "scripts/20-MissingPatch-Notification.ps1",
-          "StartLine": 139,
-          "EndLine": 149
+          "Path": "scripts/32-Firewall-Logging-Audit.ps1",
+          "StartLine": 118,
+          "EndLine": 124
         }
       ],
       "Multiplicity": 2
@@ -5136,19 +5100,19 @@
         ]
       },
       "Language": "PowerShell",
-      "NormalizedContentHash": "42f5f7a38da2d463e680a2a0cee8c17904da344885cf5315a0c751086cc679dc",
-      "Fingerprint": "57eaffb9df39adf99cb08884d89e8e966585c475b9902cb9646e53db0355c8ef",
-      "Rationale": "Retain: V2 context initialization has capability-specific value maps and remediation derivation.",
+      "NormalizedContentHash": "4486d42d4a2c626de229733cdad28b1809b459b38379f22f620dab6f5bd2cf39",
+      "Fingerprint": "c31d8c591a967c6e586cebd23da4148be80abd96a56c3a0a50c1beb7e0ea3b02",
+      "Rationale": "Retain: public entrypoint prelude (v2 common parameter block, Bootstrap dot-source, lib imports) that each numbered script must declare itself per the V2Contract tests; the regions shifted when the 2026-11-01 audit fixes added lib imports and parameters.",
       "Occurrences": [
         {
-          "Path": "scripts/18-Firewall-Baseline.ps1",
-          "StartLine": 139,
-          "EndLine": 147
+          "Path": "scripts/02-LAPS-Hygiene.ps1",
+          "StartLine": 103,
+          "EndLine": 115
         },
         {
-          "Path": "scripts/22-SMB-Encryption-Enforcer.ps1",
-          "StartLine": 203,
-          "EndLine": 211
+          "Path": "scripts/28-Join-Identity-Audit.ps1",
+          "StartLine": 61,
+          "EndLine": 73
         }
       ],
       "Multiplicity": 2
@@ -5230,18 +5194,18 @@
       },
       "Language": "PowerShell",
       "NormalizedContentHash": "64f019f1f198df39371f6d41115c89c9be2941c836f908d96c9a4bb47b59c3e7",
-      "Fingerprint": "d6180f234872330d287893bf68db67555aec750ba81c746889a486956ab23139",
+      "Fingerprint": "9d06cca2d267509e1184dc907f3f6838176dcbfa832e14c561ac6cb02021d8de",
       "Rationale": "Retain: capability 22 already centralizes failure result construction in New-SmbUnsupportedFeatureFailure; the remaining branches must retain their distinct availability predicates and messages before publishing the shared failure.",
       "Occurrences": [
         {
           "Path": "scripts/22-SMB-Encryption-Enforcer.ps1",
-          "StartLine": 447,
-          "EndLine": 452
+          "StartLine": 445,
+          "EndLine": 450
         },
         {
           "Path": "scripts/22-SMB-Encryption-Enforcer.ps1",
-          "StartLine": 457,
-          "EndLine": 463
+          "StartLine": 455,
+          "EndLine": 461
         }
       ],
       "Multiplicity": 2
@@ -5540,13 +5504,13 @@
       },
       "Language": "PowerShell",
       "NormalizedContentHash": "6c38059948bad0cbab86b11f3e2cb4ed945af39c2e2fdea876d55450ac3d248e",
-      "Fingerprint": "c5d2f5181f8fab2c0aac93511e433ce7ffe69758162090be7c17bea9bc0fe10f",
+      "Fingerprint": "b5573c72a0e5bd65bbf77fe207927fed33aeef605de9292a6d9f4467e33bb6c9",
       "Rationale": "Retain: unsupported-host handling carries different capability summaries and output state ownership.",
       "Occurrences": [
         {
           "Path": "scripts/31-PowerShell-Logging-Baseline.ps1",
-          "StartLine": 363,
-          "EndLine": 369
+          "StartLine": 357,
+          "EndLine": 363
         },
         {
           "Path": "scripts/44-Defender-Ransomware-NetworkProtection-AuditRemediate.ps1",
@@ -5772,13 +5736,13 @@
       },
       "Language": "PowerShell",
       "NormalizedContentHash": "782657773edd3bfc8b51d1bfc1bf8ad24a9d794715b2d57b52ba8da8d816370f",
-      "Fingerprint": "275750415213b1fcbbe36b405ad78972c1918f0897ba37a555c504b4098c443b",
+      "Fingerprint": "854be20d1a15764887b8246db42f3c18c999c9e4ab6fe6367aa8766b58341184",
       "Rationale": "Retain: similar console presentation is driven by different result schemas and output wording.",
       "Occurrences": [
         {
           "Path": "scripts/39-CredentialGuard-VBS-AuditRemediate.ps1",
-          "StartLine": 304,
-          "EndLine": 309
+          "StartLine": 300,
+          "EndLine": 305
         },
         {
           "Path": "scripts/internal/40-AddedLSAProtection-RunAsPPL-AuditRemediate.helpers.ps1",
@@ -5910,19 +5874,50 @@
         ]
       },
       "Language": "PowerShell",
-      "NormalizedContentHash": "41e47b9e9e10424d528d2be6c9832a1d0281262f521c4a0b4434ddd27082f504",
-      "Fingerprint": "db11d5b86c292cedfccc67b605eb63ffc9b3db837af5c2e21fef9b1171f49913",
-      "Rationale": "Retain: public entrypoint prelude (v2 common parameter block, Bootstrap dot-source, lib imports) that each numbered script must declare itself per the V2Contract tests; the regions shifted when the 2026-11-01 audit fixes added lib imports and parameters.",
+      "NormalizedContentHash": "42f5f7a38da2d463e680a2a0cee8c17904da344885cf5315a0c751086cc679dc",
+      "Fingerprint": "57eaffb9df39adf99cb08884d89e8e966585c475b9902cb9646e53db0355c8ef",
+      "Rationale": "Retain: V2 context initialization has capability-specific value maps and remediation derivation.",
       "Occurrences": [
         {
-          "Path": "scripts/06-UpdateHealth-SSU-Proof.ps1",
-          "StartLine": 103,
-          "EndLine": 108
+          "Path": "scripts/18-Firewall-Baseline.ps1",
+          "StartLine": 139,
+          "EndLine": 147
         },
         {
-          "Path": "scripts/32-Firewall-Logging-Audit.ps1",
+          "Path": "scripts/22-SMB-Encryption-Enforcer.ps1",
+          "StartLine": 203,
+          "EndLine": 211
+        }
+      ],
+      "Multiplicity": 2
+    },
+    {
+      "SchemaVersion": 1,
+      "Detector": {
+        "Name": "jscpd",
+        "Version": "5.1.2",
+        "Mode": "mild",
+        "MinTokens": 50,
+        "MinLines": 5,
+        "ScanRoot": ".",
+        "Languages": [
+          "powershell"
+        ]
+      },
+      "Language": "PowerShell",
+      "NormalizedContentHash": "5d5787abc9e51f4429f4403cbeb4b910a343c4eadb6b9f38150fec924661c586",
+      "Fingerprint": "3da8552a4827d7a24cf633afc092b07dbb6fb1f0b521fe95562cb1f0a4d8203e",
+      "Rationale": "Retain: certificate and network unsupported-host results have different result storage and surrounding runtime behavior.",
+      "Occurrences": [
+        {
+          "Path": "scripts/24-Cert-AutoEnrollment-Health.ps1",
+          "StartLine": 137,
+          "EndLine": 145
+        },
+        {
+          "Path": "scripts/29-Network-Config-Audit.ps1",
           "StartLine": 118,
-          "EndLine": 124
+          "EndLine": 126
         }
       ],
       "Multiplicity": 2
@@ -5941,81 +5936,19 @@
         ]
       },
       "Language": "PowerShell",
-      "NormalizedContentHash": "5c843833c92b7ca324b3135ab6b2a8b9a646be1367b9363d66b6156630d2c7a4",
-      "Fingerprint": "14c9abcbef701d47372f7a476ccbc9ec7dd1472eec1fdf9f43674c640fefc129",
-      "Rationale": "Retain: 28-Join-Identity-Audit.ps1, 37-Remote-Surface-Audit.ps1 is public entry-point binding/bootstrap text. Each numbered script must retain its documented parameter surface, module sequence, V2 context, and capability identity. Rechecked remapped occurrences: scripts/28-Join-Identity-Audit.ps1:57-72, scripts/37-Remote-Surface-Audit.ps1:56-71.",
+      "NormalizedContentHash": "5be29650e8c829794deb3486f660bb52525424b250dfad8b6bfe899efea8d845",
+      "Fingerprint": "c00b4e84ca9e8526e4de3dfada9ec129a10d84fc802a97efcef2e7b2830a42d0",
+      "Rationale": "Retain: reparse-point traversal is security policy for different Sysmon state artifacts and roots; equivalent-looking traversal must not become generalized authority.",
       "Occurrences": [
         {
-          "Path": "scripts/28-Join-Identity-Audit.ps1",
-          "StartLine": 57,
-          "EndLine": 72
+          "Path": "scripts/internal/16-Sysmon-Config-Updater.helpers.ps1",
+          "StartLine": 99,
+          "EndLine": 105
         },
         {
-          "Path": "scripts/37-Remote-Surface-Audit.ps1",
-          "StartLine": 56,
-          "EndLine": 71
-        }
-      ],
-      "Multiplicity": 2
-    },
-    {
-      "SchemaVersion": 1,
-      "Detector": {
-        "Name": "jscpd",
-        "Version": "5.1.2",
-        "Mode": "mild",
-        "MinTokens": 50,
-        "MinLines": 5,
-        "ScanRoot": ".",
-        "Languages": [
-          "powershell"
-        ]
-      },
-      "Language": "PowerShell",
-      "NormalizedContentHash": "5bb29d7a62c62a1f5fea2f2b00cf8b31ac41fd819abbd3fe35a77354e03bef24",
-      "Fingerprint": "4afef207a128aef8ae3569e633d705abd8c465c5cda3a98d9f1909fe1c81909c",
-      "Rationale": "Retain: the repeated note-rendering lines occur in separate UpdateHealth presentation sections with different headings and item sources; extraction would only hide local formatting flow.",
-      "Occurrences": [
-        {
-          "Path": "scripts/internal/06-UpdateHealth-SSU-Proof.runtime.ps1",
-          "StartLine": 202,
-          "EndLine": 207
-        },
-        {
-          "Path": "scripts/internal/06-UpdateHealth-SSU-Proof.runtime.ps1",
-          "StartLine": 224,
-          "EndLine": 229
-        }
-      ],
-      "Multiplicity": 2
-    },
-    {
-      "SchemaVersion": 1,
-      "Detector": {
-        "Name": "jscpd",
-        "Version": "5.1.2",
-        "Mode": "mild",
-        "MinTokens": 50,
-        "MinLines": 5,
-        "ScanRoot": ".",
-        "Languages": [
-          "powershell"
-        ]
-      },
-      "Language": "PowerShell",
-      "NormalizedContentHash": "4486d42d4a2c626de229733cdad28b1809b459b38379f22f620dab6f5bd2cf39",
-      "Fingerprint": "c31d8c591a967c6e586cebd23da4148be80abd96a56c3a0a50c1beb7e0ea3b02",
-      "Rationale": "Retain: public entrypoint prelude (v2 common parameter block, Bootstrap dot-source, lib imports) that each numbered script must declare itself per the V2Contract tests; the regions shifted when the 2026-11-01 audit fixes added lib imports and parameters.",
-      "Occurrences": [
-        {
-          "Path": "scripts/02-LAPS-Hygiene.ps1",
-          "StartLine": 103,
-          "EndLine": 115
-        },
-        {
-          "Path": "scripts/28-Join-Identity-Audit.ps1",
-          "StartLine": 61,
-          "EndLine": 73
+          "Path": "scripts/internal/16-Sysmon-Config-Updater.trust.ps1",
+          "StartLine": 23,
+          "EndLine": 29
         }
       ],
       "Multiplicity": 2
@@ -6318,37 +6251,6 @@
         ]
       },
       "Language": "PowerShell",
-      "NormalizedContentHash": "5be29650e8c829794deb3486f660bb52525424b250dfad8b6bfe899efea8d845",
-      "Fingerprint": "c00b4e84ca9e8526e4de3dfada9ec129a10d84fc802a97efcef2e7b2830a42d0",
-      "Rationale": "Retain: reparse-point traversal is security policy for different Sysmon state artifacts and roots; equivalent-looking traversal must not become generalized authority.",
-      "Occurrences": [
-        {
-          "Path": "scripts/internal/16-Sysmon-Config-Updater.helpers.ps1",
-          "StartLine": 99,
-          "EndLine": 105
-        },
-        {
-          "Path": "scripts/internal/16-Sysmon-Config-Updater.trust.ps1",
-          "StartLine": 23,
-          "EndLine": 29
-        }
-      ],
-      "Multiplicity": 2
-    },
-    {
-      "SchemaVersion": 1,
-      "Detector": {
-        "Name": "jscpd",
-        "Version": "5.1.2",
-        "Mode": "mild",
-        "MinTokens": 50,
-        "MinLines": 5,
-        "ScanRoot": ".",
-        "Languages": [
-          "powershell"
-        ]
-      },
-      "Language": "PowerShell",
       "NormalizedContentHash": "4df522f370f642f38d60594a2989161c9f5f01a5f2f59225746e01184f382d49",
       "Fingerprint": "4ddbb15922d149dc1c180c480c6feb6681e7fadcfc9de40f346afc42d1b05930",
       "Rationale": "Retain: 00-Report-Aggregate.ps1, 01-ASR-Defender-Allowlist.ps1 is public entry-point binding/bootstrap text. Each numbered script must retain its documented parameter surface, module sequence, V2 context, and capability identity. Prior rationale remains valid: This is public-script contract/bootstrap text. Keeping it adjacent to each entry point preserves self-contained parameter and audit evidence. Rechecked remapped occurrences: scripts/00-Report-Aggregate.ps1:19-27, scripts/01-ASR-Defender-Allowlist.ps1:140-148.",
@@ -6380,22 +6282,58 @@
         ]
       },
       "Language": "PowerShell",
-      "NormalizedContentHash": "50ac3443e8a8a32620073b5872b9ebab6588971b59ebca9abc372d94f3781d46",
-      "Fingerprint": "ebfb5a2bc186cee42e1744bfe3e607921ba117e5f7810f1b1a08a5864fc4015d",
-      "Rationale": "Retain: public entrypoint prelude (v2 common parameter block, Bootstrap dot-source, lib imports) that each numbered script must declare itself per the V2Contract tests; the regions shifted when the 2026-11-01 audit fixes added lib imports and parameters.",
+      "NormalizedContentHash": "5c843833c92b7ca324b3135ab6b2a8b9a646be1367b9363d66b6156630d2c7a4",
+      "Fingerprint": "14c9abcbef701d47372f7a476ccbc9ec7dd1472eec1fdf9f43674c640fefc129",
+      "Rationale": "Retain: 28-Join-Identity-Audit.ps1, 37-Remote-Surface-Audit.ps1 is public entry-point binding/bootstrap text. Each numbered script must retain its documented parameter surface, module sequence, V2 context, and capability identity. Rechecked remapped occurrences: scripts/28-Join-Identity-Audit.ps1:57-72, scripts/37-Remote-Surface-Audit.ps1:56-71.",
       "Occurrences": [
         {
-          "Path": "scripts/22-SMB-Encryption-Enforcer.ps1",
-          "StartLine": 190,
-          "EndLine": 195
+          "Path": "scripts/28-Join-Identity-Audit.ps1",
+          "StartLine": 57,
+          "EndLine": 72
         },
         {
-          "Path": "scripts/32-Firewall-Logging-Audit.ps1",
-          "StartLine": 115,
-          "EndLine": 120
+          "Path": "scripts/37-Remote-Surface-Audit.ps1",
+          "StartLine": 56,
+          "EndLine": 71
         }
       ],
       "Multiplicity": 2
+    },
+    {
+      "SchemaVersion": 1,
+      "Detector": {
+        "Name": "jscpd",
+        "Version": "5.1.2",
+        "Mode": "mild",
+        "MinTokens": 50,
+        "MinLines": 5,
+        "ScanRoot": ".",
+        "Languages": [
+          "powershell"
+        ]
+      },
+      "Language": "PowerShell",
+      "NormalizedContentHash": "4f0ac9df64b4c1b134267578865621d34b3e3c62f8bce726d46f445fd011fda4",
+      "Fingerprint": "cd65341330d5bb4b6ccb7cdc1ae6d40a0b388ab3a8a36113e835b68196c864b7",
+      "Rationale": "Retain: final V2 result and exit-token logic must remain local to each public capability’s finding severity rules.",
+      "Occurrences": [
+        {
+          "Path": "scripts/50-AMSI-Audit.ps1",
+          "StartLine": 289,
+          "EndLine": 297
+        },
+        {
+          "Path": "scripts/51-AppLocker-Audit.ps1",
+          "StartLine": 299,
+          "EndLine": 307
+        },
+        {
+          "Path": "scripts/52-DoH-Audit.ps1",
+          "StartLine": 295,
+          "EndLine": 303
+        }
+      ],
+      "Multiplicity": 3
     },
     {
       "SchemaVersion": 1,
@@ -6474,7 +6412,7 @@
       },
       "Language": "PowerShell",
       "NormalizedContentHash": "5284c5471e433b468ac3be2d7f0d1e2a1d6193e60c5d76f37f02312504e2c2f6",
-      "Fingerprint": "c3709b08ce86139c7e7f9d31db27299777c49a5060796be4ef2cc2efc29ad53a",
+      "Fingerprint": "87b25522b3424a22eed70b7ff521e95f6b5bf188213a0d84e3b2877be2ffe490",
       "Rationale": "Retain: remapped content at scripts/01-ASR-Defender-Allowlist.ps1:180-188, scripts/06-UpdateHealth-SSU-Proof.ps1:117-123, scripts/47-WDAG-Readiness-Audit.ps1:103-113, scripts/48-ExploitProtection-Audit.ps1:100-110, scripts/49-DriverSigning-Integrity-Audit.ps1:104-114 publishes or classifies a public result; script identity, summary fields, output ordering, and exit behavior remain local contracts.",
       "Occurrences": [
         {
@@ -6484,8 +6422,13 @@
         },
         {
           "Path": "scripts/06-UpdateHealth-SSU-Proof.ps1",
-          "StartLine": 117,
-          "EndLine": 123
+          "StartLine": 116,
+          "EndLine": 122
+        },
+        {
+          "Path": "scripts/42-Client-SecurityBaseline-Report-IntuneRef.ps1",
+          "StartLine": 101,
+          "EndLine": 109
         },
         {
           "Path": "scripts/47-WDAG-Readiness-Audit.ps1",
@@ -6503,7 +6446,7 @@
           "EndLine": 114
         }
       ],
-      "Multiplicity": 5
+      "Multiplicity": 6
     },
     {
       "SchemaVersion": 1,
@@ -6775,27 +6718,53 @@
         ]
       },
       "Language": "PowerShell",
-      "NormalizedContentHash": "4f0ac9df64b4c1b134267578865621d34b3e3c62f8bce726d46f445fd011fda4",
-      "Fingerprint": "cd65341330d5bb4b6ccb7cdc1ae6d40a0b388ab3a8a36113e835b68196c864b7",
-      "Rationale": "Retain: final V2 result and exit-token logic must remain local to each public capability’s finding severity rules.",
+      "NormalizedContentHash": "5bb29d7a62c62a1f5fea2f2b00cf8b31ac41fd819abbd3fe35a77354e03bef24",
+      "Fingerprint": "4afef207a128aef8ae3569e633d705abd8c465c5cda3a98d9f1909fe1c81909c",
+      "Rationale": "Retain: the repeated note-rendering lines occur in separate UpdateHealth presentation sections with different headings and item sources; extraction would only hide local formatting flow.",
       "Occurrences": [
         {
-          "Path": "scripts/50-AMSI-Audit.ps1",
-          "StartLine": 289,
-          "EndLine": 297
+          "Path": "scripts/internal/06-UpdateHealth-SSU-Proof.runtime.ps1",
+          "StartLine": 202,
+          "EndLine": 207
         },
         {
-          "Path": "scripts/51-AppLocker-Audit.ps1",
-          "StartLine": 299,
-          "EndLine": 307
-        },
-        {
-          "Path": "scripts/52-DoH-Audit.ps1",
-          "StartLine": 295,
-          "EndLine": 303
+          "Path": "scripts/internal/06-UpdateHealth-SSU-Proof.runtime.ps1",
+          "StartLine": 224,
+          "EndLine": 229
         }
       ],
-      "Multiplicity": 3
+      "Multiplicity": 2
+    },
+    {
+      "SchemaVersion": 1,
+      "Detector": {
+        "Name": "jscpd",
+        "Version": "5.1.2",
+        "Mode": "mild",
+        "MinTokens": 50,
+        "MinLines": 5,
+        "ScanRoot": ".",
+        "Languages": [
+          "powershell"
+        ]
+      },
+      "Language": "PowerShell",
+      "NormalizedContentHash": "50ac3443e8a8a32620073b5872b9ebab6588971b59ebca9abc372d94f3781d46",
+      "Fingerprint": "ebfb5a2bc186cee42e1744bfe3e607921ba117e5f7810f1b1a08a5864fc4015d",
+      "Rationale": "Retain: public entrypoint prelude (v2 common parameter block, Bootstrap dot-source, lib imports) that each numbered script must declare itself per the V2Contract tests; the regions shifted when the 2026-11-01 audit fixes added lib imports and parameters.",
+      "Occurrences": [
+        {
+          "Path": "scripts/22-SMB-Encryption-Enforcer.ps1",
+          "StartLine": 190,
+          "EndLine": 195
+        },
+        {
+          "Path": "scripts/32-Firewall-Logging-Audit.ps1",
+          "StartLine": 115,
+          "EndLine": 120
+        }
+      ],
+      "Multiplicity": 2
     },
     {
       "SchemaVersion": 1,

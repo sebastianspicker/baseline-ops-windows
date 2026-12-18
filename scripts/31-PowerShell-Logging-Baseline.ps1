@@ -151,9 +151,6 @@ $ErrorActionPreference = 'Stop'
 # ---------------------------
 
 
-# Ensure-Key replaced by Ensure-RegistryKey from lib/Registry.psm1
-# Set-RegString replaced by lib/Registry.psm1::Set-RegString (has full error handling and validation)
-
 # Get-ItemProperty also returns the PS* provider properties; only real registry values are module names.
 function Get-ModuleNameValueNames {
   param($Item)
@@ -342,9 +339,6 @@ function Format-PolicyValue {
   return [string]$Value
 }
 
-
-# Severity-ToColor replaced by Get-SeverityColor from lib/Console.psm1
-# Write-ConsoleSummary imported from lib/Console.psm1
 
 # ---------------------------
 # Main

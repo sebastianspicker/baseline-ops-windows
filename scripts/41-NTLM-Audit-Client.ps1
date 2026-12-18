@@ -217,8 +217,6 @@ function Import-JsonConfigOrDefault {
 }
 
 
-# Write-ConsoleSummary imported from lib/Console.psm1
-
 #endregion Helpers
 
 #region Config
