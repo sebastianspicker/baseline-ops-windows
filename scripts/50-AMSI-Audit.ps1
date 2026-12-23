@@ -4,13 +4,15 @@
 Audit AMSI (Antimalware Scan Interface) provider registration and bypass indicators.
 
 .DESCRIPTION
-Verifies that AMSI providers are registered and not tampered with, checks for known
+Verifies that AMSI providers are registered and load a signed local DLL, checks for known
 AMSI bypass artifacts in the registry, and validates AMSI integration with PowerShell
 and Windows Script Host scripting engines.
 
 Findings:
 - FAIL if the Windows Defender AMSI provider CLSID is missing or deregistered.
 - FAIL if known AMSI bypass registry artifacts are detected.
+- FAIL if the Defender provider DLL is missing, not local, or not validly signed by Microsoft (WARN for others).
+- FAIL if AMSI is switched off for Windows Script Host (HKCU AmsiEnable=0).
 - WARN if additional unexpected AMSI providers are registered (potential injection).
 - WARN if Windows Script Host is disabled user-wide (suppresses AMSI scanning).
 - INFO findings for each registered provider.
@@ -82,6 +84,7 @@ Import-Module (Join-Path $script:LibPath 'Console.psm1')      -Force
 Import-Module (Join-Path $script:LibPath 'Results.psm1')      -Force
 Import-Module (Join-Path $script:LibPath 'Registry.psm1') -Force -DisableNameChecking
 Import-Module (Join-Path $script:LibPath 'Serialization.psm1') -Force
+Import-Module (Join-Path $script:LibPath 'JsonCatalog.psm1') -Force
 
 Set-StrictMode -Version Latest
 $script:__V2Context = Initialize-V2Context -ScriptName '50-AMSI-Audit.ps1' -BoundParameters $PSBoundParameters `
@@ -127,6 +130,10 @@ function Invoke-Capability50MainPhase01 {
   # ----------------------------
 
   $script:Findings = Get-FindingsList
+  if ($ConfigPath) {
+    Add-Finding -FindingList $script:Findings -Code 'AMSI-ConfigPathIgnored' -Severity 'Medium' `
+      -Message 'This audit reads no configuration file; -ConfigPath was ignored.'
+  }
 
   $RunState.registeredProviders   = @()
   $RunState.defenderPresent       = $false
@@ -162,18 +169,69 @@ function Invoke-Capability50MainPhase02 {
 }
 function Add-AmsiProviderFinding {
   param([string]$Clsid, [hashtable]$RunState)
-  if ($Clsid -eq $script:DefenderAmsiClsid) {
+  $isDefender = ($Clsid -eq $script:DefenderAmsiClsid)
+  if ($isDefender) {
     $RunState.defenderPresent = $true
-    Add-Finding -FindingList $script:Findings -Code 'AMSI-DefenderRegistered' -Severity 'Low' `
+    Add-Finding -FindingList $script:Findings -Code 'AMSI-DefenderRegistered' -Severity 'Info' `
       -Message ("Windows Defender AMSI provider is registered ({0})." -f $Clsid)
-    return
+  } else {
+    $providerName = try {
+      (Get-ItemProperty -Path "HKLM:\SOFTWARE\Classes\CLSID\$Clsid" -ErrorAction SilentlyContinue).'(default)'
+    } catch { $null }
+    $nameStr = if ($providerName) { " ($providerName)" } else { '' }
+    Add-Finding -FindingList $script:Findings -Code 'AMSI-UnknownProvider' -Severity 'Medium' `
+      -Message ("Unknown AMSI provider registered: {0}{1}. Verify this is an authorized security product." -f $Clsid, $nameStr)
   }
-  $providerName = try {
-    (Get-ItemProperty -Path "HKLM:\SOFTWARE\Classes\CLSID\$Clsid" -ErrorAction SilentlyContinue).'(default)'
-  } catch { $null }
-  $nameStr = if ($providerName) { " ($providerName)" } else { '' }
-  Add-Finding -FindingList $script:Findings -Code 'AMSI-UnknownProvider' -Severity 'Medium' `
-    -Message ("Unknown AMSI provider registered: {0}{1}. Verify this is an authorized security product." -f $Clsid, $nameStr)
+  Add-AmsiProviderDllFinding -Clsid $Clsid -IsDefender $isDefender
+}
+function Add-AmsiProviderDllFinding {
+  # The key name alone proves nothing: the DLL behind it is what gets loaded.
+  param([string]$Clsid, [bool]$IsDefender)
+  $severity = if ($IsDefender) { 'High' } else { 'Medium' }
+  $server = [string](Get-RegValue -Path "HKLM:\SOFTWARE\Classes\CLSID\$Clsid\InprocServer32" -Name '(default)')
+  $path = [Environment]::ExpandEnvironmentVariables($server).Trim().Trim('"')
+  if (-not $path) {
+    Add-Finding -FindingList $script:Findings -Code 'AMSI-ProviderDllMissing' -Severity $severity `
+      -Message ("AMSI provider {0} has no readable InprocServer32 DLL." -f $Clsid)
+  } elseif (-not (Test-LocalCatalogPath -Path $path)) {
+    Add-Finding -FindingList $script:Findings -Code 'AMSI-ProviderDllNotLocal' -Severity $severity `
+      -Message ("AMSI provider {0} loads a DLL that is not a full path on a local drive: {1}" -f $Clsid, $path)
+  } else {
+    $problem = Get-AmsiSignatureProblem -Path $path -IsDefender $IsDefender
+    if ($problem) {
+      Add-Finding -FindingList $script:Findings -Code 'AMSI-ProviderDllUntrusted' -Severity $severity `
+        -Message ("AMSI provider {0} DLL {1}: {2}." -f $Clsid, $path, $problem)
+    }
+  }
+}
+function Get-AmsiSignatureProblem {
+  param([string]$Path, [bool]$IsDefender)
+  try { $signature = Get-AuthenticodeSignature -LiteralPath $Path -ErrorAction Stop }
+  catch { return ("signature could not be checked ({0})" -f $_.Exception.Message) }
+  if ([string]$signature.Status -ne 'Valid') { return "signature status is $($signature.Status)" }
+  $subject = [string](Get-OptionalProperty -Object $signature.SignerCertificate -Name 'Subject')
+  if ($IsDefender -and $subject -notmatch 'O=Microsoft Corporation') { return 'it is not signed by Microsoft' }
+  return $null
+}
+function Test-AmsiKeyReadable {
+  # A refused read must not look like a clean machine.
+  param([string]$Path)
+  if (Test-RegKeyReadable -Path $Path) { return $true }
+  Add-Finding -FindingList $script:Findings -Code 'AMSI-RegistryUnreadable' -Severity 'Medium' `
+    -Message "The registry key '$Path' could not be read, so its AMSI settings were not checked."
+  return $false
+}
+function Add-AmsiScriptHostFinding {
+  param([hashtable]$RunState)
+  # Per-user switch that turns AMSI off for Windows Script Host.
+  $key = 'HKCU:\SOFTWARE\Microsoft\Windows Script\Settings'
+  if (-not (Test-AmsiKeyReadable -Path $key)) { return }
+  $amsiEnable = Get-RegDwordOrNull -Path $key -Name 'AmsiEnable'
+  if ($amsiEnable -eq 0) {
+    $RunState.bypassArtifactsFound += 'AMSI-ScriptHostAmsiDisabled'
+    Add-Finding -FindingList $script:Findings -Code 'AMSI-ScriptHostAmsiDisabled' -Severity 'High' `
+      -Message 'AMSI is switched off for Windows Script Host for the current user (HKCU AmsiEnable=0).'
+  }
 }
 function Invoke-Capability50MainPhase03 {
   param([hashtable]$RunState)
@@ -192,29 +250,26 @@ function Invoke-Capability50MainPhase03 {
     }
   )
 
+  Add-AmsiScriptHostFinding -RunState $RunState
   foreach ($check in $bypassChecks) {
-    try {
-      $val = Get-RegValue -Path $check.Path -Name $check.Name -ErrorAction SilentlyContinue
-      if ($null -ne $val) {
-        $RunState.bypassArtifactsFound += $check.Code
-        Add-Finding -FindingList $script:Findings -Code $check.Code -Severity 'High' `
-          -Message $check.Message
+    if (-not (Test-AmsiKeyReadable -Path $check.Path)) { continue }
+    if ($null -ne (Get-RegValue -Path $check.Path -Name $check.Name)) {
+      $RunState.bypassArtifactsFound += $check.Code
+      Add-Finding -FindingList $script:Findings -Code $check.Code -Severity 'High' `
+        -Message $check.Message
     }
-  } catch {
-    Write-Verbose ("AMSI bypass registry artifact query failed for '{0}\\{1}': {2}" -f $check.Path,$check.Name,$_.Exception.Message)
-  }
   }
 }
 function Invoke-Capability50MainPhase04 {
   param([hashtable]$RunState)
   try {
-    $sbEnabled = Get-RegValue -Path $script:PsLoggingPath -Name 'EnableScriptBlockLogging' -ErrorAction SilentlyContinue
-    $RunState.scriptBlockLogging = ($null -ne $sbEnabled -and [int]$sbEnabled -eq 1)
+    $sbEnabled = Get-RegDwordOrNull -Path $script:PsLoggingPath -Name 'EnableScriptBlockLogging'
+    $RunState.scriptBlockLogging = ($sbEnabled -eq 1)
     if (-not $RunState.scriptBlockLogging) {
       Add-Finding -FindingList $script:Findings -Code 'AMSI-PSLoggingOff' -Severity 'Medium' `
         -Message 'PowerShell Script Block Logging is not enabled. AMSI detections from PS scripts will not be logged in the event log.'
     } else {
-      Add-Finding -FindingList $script:Findings -Code 'AMSI-PSLoggingOn' -Severity 'Low' `
+      Add-Finding -FindingList $script:Findings -Code 'AMSI-PSLoggingOn' -Severity 'Info' `
         -Message 'PowerShell Script Block Logging is enabled.'
     }
   } catch {
@@ -268,8 +323,6 @@ function Invoke-Capability50MainPhase06 {
     Write-KeyValue -Key 'PSScriptBlockLogging' -Value ([string]$RunState.scriptBlockLogging)
     Write-KeyValue -Key 'Findings'             -Value ([string]$findingsCount)
   }
-
-  $RunState.highFindings = @($Findings | Where-Object { $_.Severity -eq 'High' })
 }
 function Invoke-Capability50Main {
   param()
@@ -286,17 +339,8 @@ function Invoke-Capability50Main {
 }
 
 . Invoke-Capability50Main
-function Get-Capability50ResultToken {
-  param([hashtable]$RunState)
-  $resultToken  = if ($Strict -and $findingsCount -gt 0) { 'FAIL' }
-    elseif ($RunState.highFindings.Count -gt 0) { 'FAIL' }
-    elseif ($findingsCount -gt 0) { 'WARN' }
-    else { 'OK' }
-  return $resultToken
-}
-$resultToken = Get-Capability50ResultToken -RunState $RunState
-$v2Result = Get-V2ResultObject -ScriptName '50-AMSI-Audit.ps1' -Mode $Mode `
-  -Result $resultToken -Findings $Findings -Summary $RunState.summary `
+$resultToken = Get-OpenFindingResultToken -Findings $Findings -Strict:$Strict -Failed:([bool]($Findings | Where-Object { $_.Severity -eq 'High' }))
+$v2Result = Get-V2ResultObject -ScriptName '50-AMSI-Audit.ps1' -Mode $Mode -Result $resultToken -Findings $Findings -Summary $RunState.summary `
   -Metadata @{ BypassArtifactCodes = $RunState.bypassArtifactsFound }
 
 Write-ResultObject -ResultObject $v2Result -OutputFormat $OutputFormat -OutputPath $OutputPath

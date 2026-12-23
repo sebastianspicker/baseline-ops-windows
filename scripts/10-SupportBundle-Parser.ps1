@@ -11,8 +11,8 @@ High-level workflow:
 2) Safely extract the ZIP to a fresh directory below -ExtractRoot.
 3) Load 'Summary.json' only from that validated extraction.  Sidecar summaries
    are deliberately not trusted because they can outlive or differ from a ZIP.
-4) Load an optional config JSON from -ConfigPath to determine which proof files are expected.
-   If the config is missing or invalid, built-in defaults are used.
+4) Determine which proof files are expected: from a -ConfigPath that was given (unusable: FAIL), otherwise from
+   the list in the bundle's Summary.json, otherwise from the default config or the built-in list.
 5) Determine proof presence for each expected proof file name:
    - Match by legacy text markers found in Summary.Outputs (if present)
    - Match by file existence (directly in SearchDir and recursively below it)
@@ -23,10 +23,10 @@ High-level workflow:
 .PARAMETER SupportDir
 Folder that contains SupportBundle ZIP files.
 The script searches this directory for 'SupportBundle-*.zip' and selects the newest file by LastWriteTime.
-Default: %ProgramData%\BaselineOpsForWindows\SupportBundles
+Default: %ProgramData%\BaselineOpsForWindows\SupportBundles\support (where 09-SupportBundle.ps1 writes)
 .PARAMETER ConfigPath
 Path to an optional configuration JSON that can define expected proof outputs.
-If the file cannot be loaded or is invalid JSON, the script falls back to built-in defaults.
+A path that is given but cannot be used ends the run with FAIL.
 Default: <script directory>\support-bundle.json
 Expected config shape (optional):
 - ProofOutFiles.SysmonState
@@ -109,7 +109,7 @@ contains these parser properties:
 - KbStatus (PSCustomObject)
   - KbStatusPath (String)  Path that was searched/used
   - Present (Boolean)      True if KBStatus.json was found and parsed
-  - Installed (Object[])   Raw array from KBStatus.json (if present)
+  - Installed (Object[])   Installed hotfix IDs from KBStatus.json (if present)
   - MissingZeroDay (Object[])
   - MissingCritical (Object[])
   - Summary (Object)
@@ -182,7 +182,7 @@ if (-not $pathState.ExtractRootAllowed) {
 }
 $script:ConsoleMode = $ConsoleMode
 $state = New-SupportBundleParserState
-Invoke-SupportBundleParserRun -State $state -SupportDir $SupportDir -ConfigPath $ConfigPath -ExtractRoot $ExtractRoot -ForceExtract ([bool]$ForceExtract)
+Invoke-SupportBundleParserRun -State $state -SupportDir $SupportDir -ConfigPath $ConfigPath -ExtractRoot $ExtractRoot -ForceExtract ([bool]$ForceExtract) -ConfigNamed $PSBoundParameters.ContainsKey('ConfigPath')
 $result = $state.Result
 
 # V2 output contract

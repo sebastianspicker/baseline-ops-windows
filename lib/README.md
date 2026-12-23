@@ -16,6 +16,7 @@ imports only the modules it needs.
 | `Evidence.psm1` | Environment expansion, SHA-256 calculation, and evidence copies |
 | `Execution.psm1` | Argument-token parsing for the runner path |
 | `External.psm1` | Stable facade for native command execution and Windows command-line tools |
+| `Firewall.psm1` | Comparison, creation, and repair of local firewall rules |
 | `JsonInput.psm1` | Private bounded UTF-8 JSON read and parse primitive for shared adapters |
 | `JsonCatalog.psm1` | JSON catalog reads with status or data-only return values |
 | `Output.psm1` | Capture-friendly sections, key/value lines, warnings, and status output |

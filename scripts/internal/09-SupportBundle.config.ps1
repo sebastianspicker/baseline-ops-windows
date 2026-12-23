@@ -48,7 +48,7 @@ function SB_ReadJsonConfig {
 function SB_AssertConfigRoot {
   param($Config)
   SB_AssertConfigObject -Value $Config -Name 'Config root'
-  $rootNames = @($Config.PSObject.Properties | ForEach-Object Name)
+  $rootNames = @($Config.PSObject.Properties | ForEach-Object { $_.Name })
   foreach ($name in $rootNames) {
     if ($name -notin @('Paths', 'ProofOutFiles')) { throw "Config contains unsupported property '$name'." }
   }
@@ -62,7 +62,7 @@ function SB_AssertConfigRoot {
 
 function SB_AssertConfigPaths {
   param($Config)
-  $pathNames = @($Config.Paths.PSObject.Properties | ForEach-Object Name)
+  $pathNames = @($Config.Paths.PSObject.Properties | ForEach-Object { $_.Name })
   if ($pathNames.Count -ne 1 -or $pathNames -notcontains 'ProofDir' -or
       $Config.Paths.ProofDir -isnot [string] -or [string]::IsNullOrWhiteSpace($Config.Paths.ProofDir)) {
     throw 'Config.Paths must contain only a non-empty string ProofDir.'
@@ -72,7 +72,7 @@ function SB_AssertConfigPaths {
 function SB_CompleteProofConfig {
   param($Config)
   $expectedNames = @('SysmonState', 'SysmonDriftState', 'SoftwareInventory', 'FirewallAudit', 'HardwareAudit')
-  $proofNames = @($Config.ProofOutFiles.PSObject.Properties | ForEach-Object Name)
+  $proofNames = @($Config.ProofOutFiles.PSObject.Properties | ForEach-Object { $_.Name })
   foreach ($name in $proofNames) {
     if ($name -notin $expectedNames) { throw "Config.ProofOutFiles contains unsupported property '$name'." }
     $value = $Config.ProofOutFiles.$name
@@ -102,80 +102,16 @@ function SB_LoadJsonConfig {
   }
 }
 
-function SB_EnsureTrustedOutputComponent {
-  param([Parameter(Mandatory)][string]$Path)
-  if (Test-Path -LiteralPath $Path) {
-    $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
-    if (-not $item.PSIsContainer -or ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
-      throw "Trusted output root component must be a non-reparse directory: $Path"
-    }
-  }
-  else {
-    New-Item -ItemType Directory -Path ([System.Management.Automation.WildcardPattern]::Escape($Path)) -ErrorAction Stop | Out-Null
-  }
-  SB_SetRestrictedDirectoryAcl -Path $Path
-}
-
 function SB_AssertTrustedOutputRoot {
   param([Parameter(Mandatory)][string]$Path)
 
-  $fullPath = [System.IO.Path]::GetFullPath($Path)
   $expectedPath = SB_GetDefaultTrustedOutputRoot
   $comparison = if (SB_IsWindowsPlatform) { [System.StringComparison]::OrdinalIgnoreCase } else { [System.StringComparison]::Ordinal }
-  if (-not $fullPath.Equals($expectedPath, $comparison)) {
+  if (-not [System.IO.Path]::GetFullPath($Path).Equals($expectedPath, $comparison)) {
     throw 'Trusted output root must equal the fixed CommonApplicationData support-bundle root.'
   }
-
   $commonData = Split-Path -Parent (Split-Path -Parent $expectedPath)
-  if (-not (Test-Path -LiteralPath $commonData -PathType Container)) {
-    throw "Trusted output parent does not exist: $commonData"
-  }
-  $current = $commonData
-  foreach ($segment in @('BaselineOpsForWindows', 'SupportBundles')) {
-    $current = Join-Path $current $segment
-    SB_EnsureTrustedOutputComponent -Path $current
-  }
-
-  $resolved = (Resolve-Path -LiteralPath $fullPath -ErrorAction Stop).Path
-  if (Test-PathContainsReparsePoint -Path $resolved -Root $commonData) { throw "Trusted output root traverses a reparse point: $resolved" }
-  return $resolved
-}
-
-function SB_EnsureTrustedChildDirectory {
-  param([Parameter(Mandatory)][string]$Path)
-  if (Test-Path -LiteralPath $Path) {
-    $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
-    if (-not $item.PSIsContainer -or ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
-      throw "Support-bundle path must be a non-reparse directory: $Path"
-    }
-  }
-  else {
-    New-Item -ItemType Directory -Path ([System.Management.Automation.WildcardPattern]::Escape($Path)) -ErrorAction Stop | Out-Null
-  }
-}
-
-function SB_AssertTrustedChildDirectory {
-  param(
-    [Parameter(Mandatory)][string]$Path,
-    [Parameter(Mandatory)][string]$TrustedRoot
-  )
-
-  $root = (Resolve-Path -LiteralPath $TrustedRoot -ErrorAction Stop).Path
-  $fullPath = [System.IO.Path]::GetFullPath($Path)
-  if (-not (Test-PathUnderRoot -Path $fullPath -Root $root) -or $fullPath -eq $root) {
-    throw "Support-bundle directory is outside the trusted root: $fullPath"
-  }
-  $parent = Split-Path -Parent $fullPath
-  if (-not (Test-Path -LiteralPath $parent -PathType Container) -or (Test-PathContainsReparsePoint -Path $parent -Root $root)) {
-    throw "Support-bundle directory parent is not trusted: $parent"
-  }
-  SB_EnsureTrustedChildDirectory -Path $fullPath
-  $resolved = (Resolve-Path -LiteralPath $fullPath -ErrorAction Stop).Path
-  if (Test-PathContainsReparsePoint -Path $resolved -Root $root) {
-    throw "Support-bundle directory traverses a reparse point: $resolved"
-  }
-  SB_SetRestrictedDirectoryAcl -Path $resolved
-  return $resolved
+  return (Initialize-ProtectedDirectory -Path $expectedPath -Base $commonData)
 }
 
 function SB_GetConfiguredProofCandidate {

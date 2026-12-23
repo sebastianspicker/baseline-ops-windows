@@ -36,3 +36,5 @@ jobs:
           persist-credentials: false
       - name: Audit browser tooling without lifecycle scripts
         run: npm audit --prefix dev/demo --audit-level low
+      - name: Audit the duplicate checker without lifecycle scripts
+        run: npm audit --prefix dev/quality/jscpd --audit-level low

@@ -1,11 +1,32 @@
 //! Pure validation for authenticated worker replies.
 
-use anyhow::{Result, bail};
-use baselineops_domain::{ActionId, ExitCode, PlanId, RunId, Sha256Digest, WorkerResultV3};
+use crate::error::ApprovalConsumed;
+use anyhow::{Context, Result, bail};
+use baselineops_domain::{
+    ActionId, ExitCode, PlanId, RESULT_DELIVERY_GRACE, RunId, Sha256Digest, WorkerResultV3,
+};
+use baselineops_windows::ipc::ApprovalControl;
 use baselineops_windows::{
     BrokerBinding, BrokerMessage, ElevatedLaunchResult, ElevatedLaunchStatus, FrameCodec,
     PROTOCOL_VERSION, PlatformError,
 };
+use std::time::{Duration, Instant};
+
+const CONTROL_LIFETIME: Duration = Duration::from_mins(2);
+
+/// The control session and its deadline. The command line starts both the grace period later
+/// than the worker, so a result delivered within it is still accepted.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn result_control(
+    approval: &BrokerMessage,
+    started: Instant,
+) -> Result<(ApprovalControl, Instant)> {
+    let started = started + RESULT_DELIVERY_GRACE;
+    Ok((
+        ApprovalControl::new(approval, started)?,
+        started + CONTROL_LIFETIME,
+    ))
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ApprovalSend {
@@ -21,11 +42,11 @@ pub(crate) fn send_approval_with_cancellation(
     if is_cancelled() {
         return Err(PlatformError::ElevationCancelled.into());
     }
-    send(ApprovalSend::Approval)?;
+    send(ApprovalSend::Approval).context(ApprovalConsumed)?;
     if !is_cancelled() {
         return Ok(false);
     }
-    send(ApprovalSend::Cancellation)?;
+    send(ApprovalSend::Cancellation).context(ApprovalConsumed)?;
     Ok(true)
 }
 
@@ -63,7 +84,6 @@ pub(crate) fn early_worker_completion_error(
 
 fn early_launch_status_error(status: &ElevatedLaunchStatus) -> anyhow::Error {
     match status {
-        ElevatedLaunchStatus::Cancelled => PlatformError::ElevationCancelled.into(),
         ElevatedLaunchStatus::TimedOut => {
             anyhow::anyhow!("elevated worker timed out before authenticated pipe connection")
         }
@@ -94,7 +114,6 @@ pub(crate) const fn map_worker_exit_status(status: &ElevatedLaunchStatus) -> Exi
         ElevatedLaunchStatus::Exited(_) | ElevatedLaunchStatus::TimedOut => {
             ExitCode::ExecutionFailure
         }
-        ElevatedLaunchStatus::Cancelled => ExitCode::Cancelled,
     }
 }
 
@@ -210,22 +229,51 @@ mod tests {
         let (message, plan_id, run_id, digest) = fixture();
         parse_worker_result(&message, plan_id, run_id, digest).expect("valid result");
 
-        for field in ["kind", "plan", "run", "digest", "extra"] {
+        let unbound = "not bound to the approved plan and run";
+        for (field, expected) in [
+            ("kind", "plan.result reply kind"),
+            ("planId", unbound),
+            ("runId", unbound),
+            ("planDigest", unbound),
+            ("unexpected", "unknown field"),
+        ] {
             let (mut altered, plan_id, run_id, digest) = fixture();
             match field {
                 "kind" => altered.kind = "plan.proposal".into(),
-                "plan" => altered.payload["plan_id"] = serde_json::json!(PlanId::new()),
-                "run" => altered.payload["run_id"] = serde_json::json!(RunId::new()),
-                "digest" => {
-                    altered.payload["plan_digest"] =
-                        serde_json::json!(Sha256Digest::of_bytes(b"other"));
+                "planId" => altered.payload[field] = serde_json::json!(PlanId::new()),
+                "runId" => altered.payload[field] = serde_json::json!(RunId::new()),
+                "planDigest" => {
+                    altered.payload[field] = serde_json::json!(Sha256Digest::of_bytes(b"other"));
                 }
-                "extra" => altered.payload["unexpected"] = serde_json::json!(true),
-                _ => unreachable!(),
+                _ => altered.payload[field] = serde_json::json!(true),
             }
-            assert!(
-                parse_worker_result(&altered, plan_id, run_id, digest).is_err(),
-                "{field}"
+            let error = parse_worker_result(&altered, plan_id, run_id, digest).expect_err(field);
+            assert!(error.to_string().contains(expected), "{field}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_result_just_after_the_deadline_is_still_accepted() {
+        let (mut reply, ..) = fixture();
+        let approval = BrokerMessage {
+            binding: BrokerBinding {
+                reply_to: None,
+                ..reply.binding.clone()
+            },
+            nonce: "22222222222222222222222222222222".into(),
+            kind: "plan.approve".into(),
+            payload: serde_json::json!({}),
+            ..reply.clone()
+        };
+        reply.binding.reply_to = Some(approval.nonce.clone());
+        let started = Instant::now();
+        for (seconds, accepted) in [(125, true), (131, false)] {
+            let (mut control, deadline) = result_control(&approval, started).expect("control");
+            let arrival = started + Duration::from_secs(seconds);
+            assert_eq!(arrival < deadline, accepted);
+            assert_eq!(
+                control.accept_worker_message(&reply, arrival).is_ok(),
+                accepted
             );
         }
     }
@@ -260,10 +308,6 @@ mod tests {
         assert_eq!(
             map_worker_exit_status(&ElevatedLaunchStatus::TimedOut),
             ExitCode::ExecutionFailure
-        );
-        assert_eq!(
-            map_worker_exit_status(&ElevatedLaunchStatus::Cancelled),
-            ExitCode::Cancelled
         );
     }
 
@@ -314,6 +358,16 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_approval_write_is_not_a_rejection() {
+        let error = send_approval_with_cancellation(
+            || false,
+            |_| Err(PlatformError::ProtocolRejected("pipe broke".into()).into()),
+        )
+        .expect_err("write failed");
+        assert_eq!(crate::classify_error(&error), ExitCode::ExecutionFailure);
+    }
+
+    #[test]
     fn connected_pipe_wins_without_consuming_the_launcher() {
         let selected = select_startup_poll::<_, &str>(Ok(7_u8), true, false);
         assert!(matches!(selected, StartupPoll::Connected(7)));
@@ -341,16 +395,8 @@ mod tests {
 
     #[test]
     fn early_cancel_timeout_error_and_panic_are_distinct() {
-        for completion in [
-            Ok(Err(PlatformError::ElevationCancelled)),
-            Ok(Ok(ElevatedLaunchResult {
-                executable: "worker.exe".into(),
-                status: ElevatedLaunchStatus::Cancelled,
-            })),
-        ] {
-            let error = early_worker_completion_error(completion);
-            assert_eq!(crate::classify_error(&error), ExitCode::Cancelled);
-        }
+        let cancelled = early_worker_completion_error(Ok(Err(PlatformError::ElevationCancelled)));
+        assert_eq!(crate::classify_error(&cancelled), ExitCode::Cancelled);
         let timeout = early_worker_completion_error(Ok(Ok(ElevatedLaunchResult {
             executable: "worker.exe".into(),
             status: ElevatedLaunchStatus::TimedOut,

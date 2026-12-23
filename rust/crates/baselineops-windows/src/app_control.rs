@@ -12,7 +12,8 @@ use baselineops_capabilities::{
 #[cfg(any(windows, test))]
 const CODE_INTEGRITY_CHANNEL: &str = "Microsoft-Windows-CodeIntegrity/Operational";
 #[cfg(any(windows, test))]
-const CODE_INTEGRITY_XPATH: &str = "*[System[(EventID=3076 or EventID=3077 or EventID=3089)]]";
+// The last 24 hours: an older block must not be a finding on every later run.
+const CODE_INTEGRITY_XPATH: &str = "*[System[(EventID=3076 or EventID=3077 or EventID=3089) and TimeCreated[timediff(@SystemTime) <= 86400000]]]";
 
 /// Observe a fixed legacy policy-file indicator and bounded local Code Integrity events.
 ///
@@ -126,6 +127,11 @@ mod tests {
         let parameters = fixed_event_query();
         assert_eq!(parameters.channel, CODE_INTEGRITY_CHANNEL);
         assert_eq!(parameters.max_records, MAX_APP_CONTROL_EVENTS);
+        assert!(
+            parameters
+                .xpath
+                .contains("timediff(@SystemTime) <= 86400000")
+        );
         assert_eq!(parameters.max_message_bytes, 0);
     }
 

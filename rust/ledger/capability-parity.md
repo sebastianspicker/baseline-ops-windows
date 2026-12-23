@@ -2,15 +2,15 @@
 
 This table shows the Rust implementation status of the 52 numbered PowerShell capabilities. It excludes the `00-*` orchestration helpers and is generated from [`capability-parity.json`](capability-parity.json), which records the status and evidence for each capability.
 
-A capability marked `code_complete` can run Audit and Plan. Production Apply also requires reviewed Windows evidence, an `implemented` status, and permission compiled into the application.
+A capability marked `code_complete` runs Audit; `operation_status` in the ledger says whether it also has a Plan. Production Apply also requires reviewed Windows evidence, an `implemented` status, and permission compiled into the application.
 
 ## Totals
 
 - `legacy_capabilities_expected`: 52
 - `registry_descriptors`: 52
-- `native_code_complete`: 48
+- `native_code_complete`: 44
 - `native_implemented`: 0
-- `in_development`: 4
+- `in_development`: 8
 - `legacy_only`: 0
 
 ## Capabilities
@@ -22,8 +22,8 @@ A capability marked `code_complete` can run Audit and Plan. Production Apply als
 | 03 | `v3.local-admins.guardrail` | `03-LocalAdmins-Guardrail.ps1` | `code_complete` | `evidence_required` | `v3.local-admins.guardrail.neutral` |
 | 04 | `v3.office-browser.hardening` | `04-OfficeBrowser-Hardening-Proof.ps1` | `code_complete` | `evidence_required` | `v3.office-browser.hardening.neutral` |
 | 05 | `v3.windows-update.policy` | `05-WUFB-Proofing.ps1` | `code_complete` | `evidence_required` | `v3.windows-update.policy.neutral` |
-| 06 | `v3.update-health.ssu` | `06-UpdateHealth-SSU-Proof.ps1` | `code_complete` | `evidence_required` | `v3.update-health.ssu.neutral` |
-| 07 | `v3.scheduled-tasks.hygiene` | `07-ScheduledTasks-Hygiene.ps1` | `code_complete` | `evidence_required` | `v3.scheduled-tasks.hygiene.neutral` |
+| 06 | `v3.update-health.ssu` | `06-UpdateHealth-SSU-Proof.ps1` | `in_development` | `evidence_required` | `v3.update-health.ssu.neutral` |
+| 07 | `v3.scheduled-tasks.hygiene` | `07-ScheduledTasks-Hygiene.ps1` | `in_development` | `evidence_required` | `v3.scheduled-tasks.hygiene.neutral` |
 | 08 | `v3.winget.self-heal` | `08-WinGet-SelfHeal.ps1` | `code_complete` | `evidence_required` | `v3.winget.self-heal.neutral` |
 | 09 | `v3.support-bundle.collect` | `09-SupportBundle.ps1` | `in_development` | `evidence_required` | `v3.support-bundle.collect.neutral` |
 | 10 | `v3.support-bundle.parse` | `10-SupportBundle-Parser.ps1` | `code_complete` | `evidence_required` | `v3.support-bundle.parse.neutral` |
@@ -31,11 +31,11 @@ A capability marked `code_complete` can run Audit and Plan. Production Apply als
 | 12 | `v3.ir.artifact-grabber` | `12-Suspicious-Artifact-Grabber.ps1` | `in_development` | `evidence_required` | `v3.ir.artifact-grabber.neutral` |
 | 13 | `v3.lsass.vbs-hardening` | `13-LSASS-CG-HVCI-VBS.ps1` | `code_complete` | `evidence_required` | `v3.lsass.vbs-hardening.neutral` |
 | 14 | `v3.remote-access.guardrails` | `14-SecureRemoteAccessGuardrails.ps1` | `code_complete` | `evidence_required` | `v3.remote-access.guardrails.neutral` |
-| 15 | `v3.hardware.tpm-posture` | `15-HardwareTPM-Audit.ps1` | `code_complete` | `evidence_required` | `v3.hardware.tpm-posture.neutral` |
+| 15 | `v3.hardware.tpm-posture` | `15-HardwareTPM-Audit.ps1` | `in_development` | `evidence_required` | `v3.hardware.tpm-posture.neutral` |
 | 16 | `v3.sysmon.config` | `16-Sysmon-Config-Updater.ps1` | `code_complete` | `evidence_required` | `v3.sysmon.config.neutral` |
 | 17 | `v3.sysmon.rule-drift` | `17-Sysmon-Rule-Drift-Sensor.ps1` | `code_complete` | `evidence_required` | `v3.sysmon.rule-drift.neutral` |
 | 18 | `v3.firewall.baseline` | `18-Firewall-Baseline.ps1` | `code_complete` | `evidence_required` | `v3.firewall.baseline.neutral` |
-| 19 | `v3.software.inventory` | `19-Software-Audit.ps1` | `code_complete` | `evidence_required` | `v3.software.inventory.neutral` |
+| 19 | `v3.software.inventory` | `19-Software-Audit.ps1` | `in_development` | `evidence_required` | `v3.software.inventory.neutral` |
 | 20 | `v3.patch.missing` | `20-MissingPatch-Notification.ps1` | `code_complete` | `evidence_required` | `v3.patch.missing.neutral` |
 | 21 | `v3.network.emergency-isolation` | `21-EmergencyKillSwitch.ps1` | `in_development` | `evidence_required` | `v3.network.emergency-isolation.neutral` |
 | 22 | `v3.smb.encryption` | `22-SMB-Encryption-Enforcer.ps1` | `code_complete` | `evidence_required` | `v3.smb.encryption.neutral` |

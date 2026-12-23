@@ -55,6 +55,8 @@ pub struct VssWriter {
     pub name: String,
     /// Whether the exact supported writer state is `Stable`.
     pub stable: bool,
+    /// Whether the writer state is `Failed`; waiting states are not failures.
+    pub failed: bool,
     /// Whether the exact supported last-error string is `No error`.
     pub no_error: bool,
 }
@@ -137,16 +139,17 @@ fn evaluate_vss_writers(
 fn evaluate_unhealthy_vss_writers(writers: &[VssWriter], findings: &mut Vec<PolicyFinding>) {
     for writer in writers
         .iter()
-        .filter(|writer| !writer.stable || !writer.no_error)
+        .filter(|writer| writer.failed || !writer.no_error)
     {
         findings.push(finding(
             "BKP-VssWriterFailed",
             FindingStatus::Fail,
-            Severity::High,
-            format!(
-                "VSS writer {} is not stable or reports an error.",
-                writer.name
-            ),
+            if writer.no_error {
+                Severity::Medium
+            } else {
+                Severity::High
+            },
+            format!("VSS writer {} failed or reports an error.", writer.name),
         ));
     }
 }
@@ -158,7 +161,7 @@ fn evaluate_file_history(observation: &Observation<bool>, findings: &mut Vec<Pol
             "BKP-NoNativeBackupIndicator",
             FindingStatus::Warning,
             Severity::Low,
-            "File History is not configured; confirm another backup product and restore test."
+            "File History is not configured and Windows Server Backup is not checked; confirm a backup and restore test."
                 .into(),
         )),
         value => incomplete(
@@ -199,6 +202,7 @@ fn parse_writer_block(block: &str) -> Option<VssWriter> {
     Some(VssWriter {
         name: name.into(),
         stable: state == "Stable",
+        failed: state == "Failed",
         no_error: error == "No error",
     })
 }
@@ -260,6 +264,14 @@ mod tests {
         ));
     }
     #[test]
+    fn a_writer_waiting_for_completion_is_not_a_failure() {
+        let output = "Writer name: 'System Writer'\n   State: [5] Waiting for completion\n   Last error: No error\n";
+        let mut findings = Vec::new();
+        evaluate_vss_writers(&parse_vss_writers(output), &mut findings);
+        assert!(findings.is_empty());
+    }
+
+    #[test]
     fn mixed_vss_writers_preserve_failed_writer_and_audit_finding_order() {
         let audit = evaluate_backup_readiness(
             mixed_writers_observation(),
@@ -272,24 +284,22 @@ mod tests {
                 PolicyFinding {
                     code: "BKP-VssWriterFailed",
                     status: FindingStatus::Fail,
-                    severity: Severity::High,
-                    message: "VSS writer SqlServerWriter is not stable or reports an error."
-                        .into(),
+                    severity: Severity::Medium,
+                    message: "VSS writer SqlServerWriter failed or reports an error.".into(),
                     evidence: JsonMap::from([("read_only".into(), json!(true))]),
                 },
                 PolicyFinding {
                     code: "BKP-VssWriterFailed",
                     status: FindingStatus::Fail,
                     severity: Severity::High,
-                    message: "VSS writer Registry Writer is not stable or reports an error."
-                        .into(),
+                    message: "VSS writer Registry Writer failed or reports an error.".into(),
                     evidence: JsonMap::from([("read_only".into(), json!(true))]),
                 },
                 PolicyFinding {
                     code: "BKP-NoNativeBackupIndicator",
                     status: FindingStatus::Warning,
                     severity: Severity::Low,
-                    message: "File History is not configured; confirm another backup product and restore test."
+                    message: "File History is not configured and Windows Server Backup is not checked; confirm a backup and restore test."
                         .into(),
                     evidence: JsonMap::from([("read_only".into(), json!(true))]),
                 },
@@ -308,16 +318,19 @@ mod tests {
                 VssWriter {
                     name: "System Writer".into(),
                     stable: true,
+                    failed: false,
                     no_error: true,
                 },
                 VssWriter {
                     name: "SqlServerWriter".into(),
                     stable: false,
+                    failed: true,
                     no_error: true,
                 },
                 VssWriter {
                     name: "Registry Writer".into(),
                     stable: true,
+                    failed: false,
                     no_error: false,
                 },
             ]),

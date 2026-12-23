@@ -1,7 +1,8 @@
 mod session;
+use super::recovery::after_approval;
 use super::responses::ResultBinding;
 use super::{Arguments, ProposalRequest, parse_approval_request, parse_proposal_request, trust};
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context as _, Result, anyhow, bail};
 use baselineops_domain::{
     ExecutionIntent, ExitCode, InputIdentityV3, JsonLoadLimits, PlanValidationContext, ProfileV3,
     ResultStatus, Sha256Digest, SourceIdentityV3, SourceKind, ToolIdentityV3, WorkerResultV3,
@@ -22,6 +23,7 @@ use uuid::Uuid;
 
 pub(super) fn run_windows(
     arguments: &Arguments,
+    started: Instant,
     trust: &TrustedInstallation,
     signer: &trust::ReleaseSignerIdentity,
 ) -> Result<ExitCode> {
@@ -31,11 +33,28 @@ pub(super) fn run_windows(
         receive_proposal_request(&mut client, &mut replays, &pipe_name)?;
     let prepared = prepare_proposal(&request, trust, signer, &pipe_name, &request_message)?;
     let approval = exchange_proposal(&mut client, &mut replays, &pipe_name, &prepared.message)?;
-    let deadline = Instant::now() + Duration::from_mins(2);
+    let deadline = baselineops_domain::worker_session_end(started, Instant::now())
+        .context("the approval came too late to begin; nothing was changed")?;
+    after_approval(|| {
+        apply_approved(
+            client, &request, prepared, approval, trust, signer, deadline,
+        )
+    })
+}
+
+fn apply_approved(
+    mut client: NamedPipeClient,
+    request: &ProposalRequest,
+    prepared: PreparedProposal,
+    approval: BrokerMessage,
+    trust: &TrustedInstallation,
+    signer: &trust::ReleaseSignerIdentity,
+    deadline: Instant,
+) -> Result<ExitCode> {
     let (result, delivery_deadline) = execute_session(
         &mut client,
         prepared.authority,
-        &request,
+        request,
         &approval,
         trust,
         signer,

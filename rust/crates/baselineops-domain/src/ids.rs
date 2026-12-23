@@ -77,6 +77,7 @@ uuid_id!(
 /// A bounded, non-empty capability key (for example `defender.health`).
 #[derive(Clone, Debug, Eq, Hash, JsonSchema, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(transparent)]
+#[schemars(extend("minLength" = 1, "maxLength" = 128, "pattern" = "^[A-Za-z0-9._-]+$"))]
 pub struct CapabilityId(String);
 
 impl CapabilityId {
@@ -141,6 +142,7 @@ impl fmt::Display for CapabilityId {
 /// A bounded logical resource key that never contains a filesystem locator.
 #[derive(Clone, Debug, Eq, Hash, JsonSchema, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(transparent)]
+#[schemars(extend("minLength" = 1, "maxLength" = 64, "pattern" = "^[a-z0-9._-]+$"))]
 pub struct LogicalResourceId(String);
 
 impl LogicalResourceId {

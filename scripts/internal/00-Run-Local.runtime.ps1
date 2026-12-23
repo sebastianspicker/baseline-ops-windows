@@ -103,7 +103,7 @@ function Test-RunLocalTerminal {
 
   return [bool](
     $null -ne $Value -and
-    $Value.PSObject.Properties.Name -contains 'IsRunLocalTerminal' -and
+    $null -ne $Value.PSObject.Properties['IsRunLocalTerminal'] -and
     $Value.IsRunLocalTerminal
   )
 }
@@ -227,7 +227,7 @@ function Test-RunLocalTargetIntegrity {
   )
 
   if ($Options.RequireSigned) {
-    $signature = Get-AuthenticodeSignature -FilePath $Path
+    $signature = Get-AuthenticodeSignature -LiteralPath $Path
     if ($signature.Status -ne 'Valid') {
       return New-RunLocalFailureTerminal `
         -Code 'RunLocal-SignatureInvalid' `
@@ -236,10 +236,14 @@ function Test-RunLocalTargetIntegrity {
     }
     Write-UiLine "Signature verified: $($signature.SignerCertificate.Subject)" -Style 'Success'
   }
-  if (-not [string]::IsNullOrWhiteSpace($Options.ExpectedHash)) {
-    return Test-RunLocalTargetHash $Options $Path $Stream
+  if (-not $Options.BoundParameters.ContainsKey('ExpectedHash')) { return $null }
+  if ([string]::IsNullOrWhiteSpace($Options.ExpectedHash)) {
+    return New-RunLocalFailureTerminal `
+      -Code 'RunLocal-ExpectedHashEmpty' `
+      -Message "ExpectedHash was given without a value, so $Path cannot be verified." `
+      -TargetPath $Path
   }
-  return $null
+  return Test-RunLocalTargetHash $Options $Path $Stream
 }
 
 function Test-RunLocalTargetHash {
@@ -287,7 +291,7 @@ function Invoke-RunLocalTarget {
     $output = @(Invoke-TargetScript `
       -Path $Path `
       -Arguments $Options.ScriptArgs `
-      -CaptureV2Result:$Options.PassThru `
+      -CaptureV2Result `
       -RunnerBoundParameters $Options.BoundParameters)
     $exitCode = if ($null -eq $LASTEXITCODE) { 0 } else { [int]$LASTEXITCODE }
   } catch {
@@ -296,10 +300,7 @@ function Invoke-RunLocalTarget {
       -Message "Target script invocation failed: $($_.Exception.Message)" `
       -TargetPath $Path
   }
-  if ($Options.PassThru) {
-    return Complete-RunLocalV2Target $Options $Path $output $exitCode
-  }
-  return New-RunLocalTerminal -ExitCode $exitCode
+  return Complete-RunLocalV2Target $Options $Path $output $exitCode
 }
 
 function New-RunLocalSkipTerminal {
@@ -340,8 +341,9 @@ function Complete-RunLocalV2Target {
   )
 
   $results = @($Output | Where-Object { Test-RunLocalV2ResultObject -InputObject $_ })
-  if ($results.Count -eq 1 -and $Output.Count -eq 1) {
-    return Complete-SingleRunLocalV2Result $Options $results[0] $ExitCode
+  if ($results.Count -eq 1) {
+    $extra = @($Output | Where-Object { -not [object]::ReferenceEquals($_, $results[0]) })
+    return Complete-SingleRunLocalV2Result $Options $results[0] $ExitCode $extra
   }
   $failure = Get-RunLocalOutputFailure $results $Output
   Write-Warning $failure.Message
@@ -355,7 +357,8 @@ function Complete-SingleRunLocalV2Result {
   param(
     $Options,
     $Result,
-    [int]$ExitCode
+    [int]$ExitCode,
+    [object[]]$ExtraOutput = @()
   )
 
   $expected = switch ([string]$Result.Result) {
@@ -366,10 +369,37 @@ function Complete-SingleRunLocalV2Result {
   if ($ExitCode -ne $expected) {
     Set-RunLocalExitMismatch $Result $ExitCode $expected
   }
+  Add-RunLocalExtraneousOutputFinding $Result $ExtraOutput
   Set-RunLocalStrictResult $Options $Result
+  Save-RunLocalResult $Options $Result
   return New-RunLocalTerminal `
     -ExitCode (Get-V2ExitCode -Result ([string]$Result.Result)) `
-    -Output @($Result)
+    -Output @(if ($Options.PassThru) { $Result })
+}
+
+function Add-RunLocalExtraneousOutputFinding {
+  param($Result, [object[]]$ExtraOutput)
+
+  if ($ExtraOutput.Count -eq 0) { return }
+  # The target may already have changed the machine, so its own result must stay available.
+  $types = @($ExtraOutput | ForEach-Object { if ($null -eq $_) { 'null' } else { $_.GetType().Name } } | Sort-Object -Unique) -join ', '
+  $message = "Target script emitted $($ExtraOutput.Count) item(s) besides its V2 result ($types). Its result is kept."
+  Write-Warning $message
+  $Result.Findings = @($Result.Findings) + @([pscustomobject]@{ Code = 'RunLocal-ExtraneousOutput'; Severity = 'Medium'; Message = $message })
+  if ($Result.Result -eq 'OK') { $Result.Result = 'WARN' }
+}
+
+function Save-RunLocalResult {
+  param($Options, $Result)
+
+  try {
+    Write-ResultObject -ResultObject $Result -OutputFormat $Options.OutputFormat -OutputPath $Options.OutputPath
+  } catch {
+    $message = "The target ran, but its result could not be written to '$($Options.OutputPath)': $($_.Exception.Message)"
+    Write-Warning $message
+    $Result.Findings = @($Result.Findings) + @([pscustomobject]@{ Code = 'RunLocal-OutputWriteFailed'; Severity = 'High'; Message = $message })
+    $Result.Result = 'FAIL'
+  }
 }
 
 function Set-RunLocalStrictResult {
@@ -423,12 +453,6 @@ function Get-RunLocalOutputFailure {
     return [pscustomobject]@{
       Code = 'RunLocal-MultipleV2Results'
       Message = "Target script emitted $($Results.Count) V2 result objects; exactly one is required."
-    }
-  }
-  if ($Results.Count -eq 1 -and $Output.Count -gt 1) {
-    return [pscustomobject]@{
-      Code = 'RunLocal-ExtraneousOutput'
-      Message = "Target script emitted one V2 result plus $($Output.Count - 1) additional success-stream item(s); exactly one total object is required."
     }
   }
   if ($Output.Count -gt 0) {

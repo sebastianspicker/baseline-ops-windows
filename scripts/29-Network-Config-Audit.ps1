@@ -6,7 +6,10 @@ Audits Windows network configuration per interface (IP, gateways, DNS) and print
 .DESCRIPTION
 Uses Get-NetIPConfiguration (NetTCPIP) for structured per-interface data.
 Optionally exports CSV files (summary + interfaces).
-Optionally loads a JSON config from $JsonPath; if missing or invalid, built-in defaults are used.
+Optionally loads a JSON config from $JsonPath. A file that is given but cannot be used (missing, empty,
+invalid, wrong type) gives the result FAIL.
+No connected interface and a failed query are findings.
+This script only audits. -Mode Remediate changes nothing and adds the finding NET-ModeDowngradeToAudit.
 
 .DESIGN GOALS
 - Pipeline: structured objects only (safe for Export-Csv / ConvertTo-Json / Where-Object).
@@ -14,13 +17,14 @@ Optionally loads a JSON config from $JsonPath; if missing or invalid, built-in d
 
 .PARAMETER ExportPath
 Optional base file path for CSV exports. Creates:
-<base>_summary.csv and <base>_interfaces.csv in the target folder.
+<base>_summary.csv and <base>_interfaces.csv in the target folder (UTF-8, comma-separated).
 
 .PARAMETER IncludeHidden
 If set, includes ALL interfaces (virtual/loopback/disconnected) via Get-NetIPConfiguration -All.
 
 .PARAMETER JsonPath
-Optional path to a JSON config file supplied with $JsonPath.
+Optional path to a JSON config file supplied with $JsonPath. -ConfigPath means the same file; naming two
+different files gives FAIL.
 
 .PARAMETER Quiet
 Suppress console output.
@@ -31,10 +35,10 @@ If not set, no pipeline output is emitted (interactive-friendly).
 
 
 .PARAMETER Mode
-  Execution mode. 'Audit' reports only; 'Remediate' applies changes.
+  'Audit' or 'Remediate'. This script only audits.
 
 .PARAMETER ConfigPath
-  Path to JSON configuration file.
+  Same as -JsonPath.
 
 .PARAMETER OutputFormat
   Output format: Console, Json, Csv, or None.
@@ -91,6 +95,8 @@ Import-Module (Join-Path $script:LibPath 'Console.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'Common.psm1') -Force -DisableNameChecking
 Import-Module (Join-Path $script:LibPath 'External.psm1') -Force -DisableNameChecking
 Import-Module (Join-Path $script:LibPath 'Results.psm1') -Force
+Import-Module (Join-Path $script:LibPath 'Validation.psm1') -Force
+Import-Module (Join-Path $script:LibPath 'JsonCatalog.psm1') -Force
 Import-Module (Join-Path $script:LibPath Serialization.psm1) -Force
 
 
@@ -121,24 +127,6 @@ if (-not $RunState.isWindowsHost) {
   exit (Get-V2ExitCode -Result $unsupportedResult)
 }
 
-$script:Findings = Get-FindingsList
-
-function Get-OptionalPropertyValue {
-  [CmdletBinding()]
-  param(
-    [Parameter(Mandatory)]
-    [object]$InputObject,
-
-    [Parameter(Mandatory)]
-    [ValidateNotNullOrEmpty()]
-    [string]$PropertyName
-  )
-
-  $p = $InputObject.PSObject.Properties[$PropertyName]
-  if ($null -ne $p) { return $p.Value }
-  return $null
-}
-
 function Resolve-ExportFolderAndBase {
   [CmdletBinding()]
   param(
@@ -165,8 +153,6 @@ function Get-DefaultConfig {
 
   [pscustomobject]@{
     FilterWhenNotIncludeHidden = $true
-    CsvEncoding               = 'UTF8'
-    CsvUseCultureDelimiter    = $true  # More Excel-friendly in many locales.
     ConsoleSummary            = $true
     ConsoleShowInterfaces     = $true
     ConsoleShowIssuesTable    = $true
@@ -175,49 +161,38 @@ function Get-DefaultConfig {
   }
 }
 
-function Test-NonBlankConfigValue {
-  param($Value)
-  return [bool](($null -ne $Value) -and (-not [string]::IsNullOrWhiteSpace([string]$Value)))
+function Set-NetworkConfigValue {
+  param([Parameter(Mandatory)]$Config, [Parameter(Mandatory)]$Json)
+
+  foreach ($name in @('FilterWhenNotIncludeHidden', 'ConsoleSummary', 'ConsoleShowInterfaces', 'ConsoleShowIssuesTable', 'ConsoleUseInformation')) {
+    $value = Get-OptionalProperty -Object $Json -Name $name
+    if ($null -eq $value) { continue }
+    if ($value -isnot [bool]) { throw "$name in the configuration file must be true or false." }
+    $Config.$name = $value
+  }
+  Set-NetworkConfigWidth -Config $Config -Json $Json
 }
 
-function Import-JsonConfigOrDefault {
-  [CmdletBinding()]
-  param(
-    [string]$JsonPath
-  )
+function Set-NetworkConfigWidth {
+  param([Parameter(Mandatory)]$Config, [Parameter(Mandatory)]$Json)
 
-  $cfg = Get-DefaultConfig
-
-  if ([string]::IsNullOrWhiteSpace($JsonPath)) { return $cfg }
-  if (-not (Test-Path -Path $JsonPath)) { return $cfg }
-
-  try {
-    $raw = Get-BoundedUtf8FileContent -Path $JsonPath -MaximumBytes 1048576
-    if ([string]::IsNullOrWhiteSpace($raw)) { return $cfg }
-
-    $json = $raw | ConvertFrom-Json
-
-    Set-NetworkBooleanConfig -Config $cfg -Json $json
-    $v = Get-OptionalPropertyValue -InputObject $json -PropertyName 'CsvEncoding'
-    if (Test-NonBlankConfigValue -Value $v) { $cfg.CsvEncoding = [string]$v }
-
-    $v = Get-OptionalPropertyValue -InputObject $json -PropertyName 'ConsoleWidthHint'
-    if ($null -ne $v) { $cfg.ConsoleWidthHint = [int]$v }
-
-    return $cfg
-  }
-  catch {
-    return $cfg
-  }
-}
-function Set-NetworkBooleanConfig {
-  param($Config, $Json)
-  foreach ($name in @('FilterWhenNotIncludeHidden','CsvUseCultureDelimiter','ConsoleSummary','ConsoleShowInterfaces','ConsoleShowIssuesTable','ConsoleUseInformation')) {
-    $value = Get-OptionalPropertyValue -InputObject $Json -PropertyName $name
-    if ($null -ne $value) { $Config.$name = [bool]$value }
-  }
+  $width = Get-OptionalProperty -Object $Json -Name 'ConsoleWidthHint'
+  if ($null -eq $width) { return }
+  if (-not ($width -is [int] -or $width -is [long]) -or $width -lt 1 -or $width -gt 10000) { throw 'ConsoleWidthHint in the configuration file must be a whole number from 1 to 10000.' }
+  $Config.ConsoleWidthHint = [int]$width
 }
 
+# Throws when a file is named that cannot be used.
+function Import-NetworkConfig {
+  param([AllowNull()][AllowEmptyString()][string]$Path, [AllowNull()][AllowEmptyString()][string]$CommonPath)
+
+  if ($Path -and $CommonPath -and $Path -ne $CommonPath) { throw '-JsonPath and -ConfigPath name different files.' }
+  if (-not $Path) { $Path = $CommonPath }
+  $config = Get-DefaultConfig
+  $json = Read-RequiredJsonFile -Path $Path
+  if ($null -ne $json) { Set-NetworkConfigValue -Config $config -Json $json }
+  return $config
+}
 
 function To-ConsoleTableText {
   [CmdletBinding()]
@@ -237,6 +212,7 @@ function Write-ConsoleInterfaces {
   [CmdletBinding()]
   param(
     [Parameter(Mandatory)]
+    [AllowEmptyCollection()]
     [object[]]$Interfaces,
 
     [Parameter(Mandatory)]
@@ -261,174 +237,180 @@ function Write-ConsoleInterfaces {
   else { Write-UiLine $text }
 }
 
-# --- Main ---
-function Invoke-Capability29MainPhase01 {
-  param([hashtable]$RunState)
-  Ensure-Cmdlet -Name 'Get-NetIPConfiguration'
+function Get-NetworkConfiguration {
+  param([switch]$IncludeHidden, [Parameter(Mandatory)]$Config)
 
-  $RunState.config = Import-JsonConfigOrDefault -JsonPath $JsonPath
-
+  $null = Ensure-Cmdlet -Name 'Get-NetIPConfiguration'
   # Get-NetIPConfiguration without parameters returns non-virtual connected interfaces;
   # -All returns all interfaces (including virtual/loopback/disconnected).
-  $RunState.netCfg = if ($IncludeHidden) { Get-NetIPConfiguration -All } else { Get-NetIPConfiguration }
-}
-function Invoke-Capability29MainPhase02 {
-  param([hashtable]$RunState)
-  if (-not $IncludeHidden -and $RunState.config.FilterWhenNotIncludeHidden) {
-    $RunState.netCfg = $RunState.netCfg | Where-Object {
-      $_.IPv4Address -or $_.IPv6Address -or $_.IPv4DefaultGateway -or $_.IPv6DefaultGateway -or $_.DNSServer
-    }
-  }
-}
-function Test-NetConfigHasDnsServers {
-  param($DnsServer)
-  return [bool](($DnsServer) -and ($DnsServer.ServerAddresses))
+  if ($IncludeHidden) { return Get-NetIPConfiguration -All -ErrorAction Stop }
+  $all = Get-NetIPConfiguration -ErrorAction Stop
+  if (-not $Config.FilterWhenNotIncludeHidden) { return $all }
+  return $all | Where-Object { $_.IPv4Address -or $_.IPv6Address -or $_.IPv4DefaultGateway -or $_.IPv6DefaultGateway -or $_.DNSServer }
 }
 
-function Invoke-Capability29MainPhase03 {
-  param([hashtable]$RunState)
-  $RunState.interfaces = $RunState.netCfg | ForEach-Object {
-    $ipv4 = if ($_.IPv4Address) { ($_.IPv4Address | ForEach-Object { $_.IPAddress }) -join ', ' } else { $null }
-    $ipv6 = if ($_.IPv6Address) { ($_.IPv6Address | ForEach-Object { $_.IPAddress }) -join ', ' } else { $null }
+function ConvertTo-NetworkInterfaceRow {
+  param([Parameter(Mandatory)]$Interface)
 
-    $gw4 = if ($_.IPv4DefaultGateway) { $_.IPv4DefaultGateway.NextHop } else { $null }
-    $gw6 = if ($_.IPv6DefaultGateway) { $_.IPv6DefaultGateway.NextHop } else { $null }
-
-    $dns = if (Test-NetConfigHasDnsServers -DnsServer $_.DNSServer) { ($_.DNSServer.ServerAddresses -join ', ') } else { $null }
-
-    $profileName = if ($_.NetProfile) { $_.NetProfile.Name } else { $null }
-
+  $dnsServer = $Interface.DNSServer
+  $netProfile = $Interface.NetProfile
+  [pscustomobject]@{
+    InterfaceAlias        = $Interface.InterfaceAlias
+    InterfaceIndex        = $Interface.InterfaceIndex
+    InterfaceDescription  = $Interface.InterfaceDescription
+    NetProfileName        = if ($netProfile) { $netProfile.Name } else { $null }
+    IPv4Address           = Join-NetworkValue -InputObject $Interface.IPv4Address -Name 'IPAddress'
+    IPv6Address           = Join-NetworkValue -InputObject $Interface.IPv6Address -Name 'IPAddress'
+    IPv4Gateway           = Join-NetworkValue -InputObject $Interface.IPv4DefaultGateway -Name 'NextHop'
+    IPv6Gateway           = Join-NetworkValue -InputObject $Interface.IPv6DefaultGateway -Name 'NextHop'
+    DnsServers            = Join-NetworkValue -InputObject $dnsServer -Name 'ServerAddresses'
     # DnsSuffix is not guaranteed on all objects -> safe lookup.
-    $dnsSuffix = Get-OptionalPropertyValue -InputObject $_ -PropertyName 'DnsSuffix'
-
-    [pscustomobject]@{
-      InterfaceAlias        = $_.InterfaceAlias
-      InterfaceIndex        = $_.InterfaceIndex
-      InterfaceDescription  = $_.InterfaceDescription
-      NetProfileName        = $profileName
-      IPv4Address           = $ipv4
-      IPv6Address           = $ipv6
-      IPv4Gateway           = $gw4
-      IPv6Gateway           = $gw6
-      DnsServers            = $dns
-      DnsSuffix             = $dnsSuffix
-    }
+    DnsSuffix             = Get-OptionalProperty -Object $Interface -Name 'DnsSuffix'
   }
 }
-function Invoke-Capability29MainPhase04 {
-  param([hashtable]$RunState)
-  $summary = [pscustomobject]@{
-    ComputerName          = $env:COMPUTERNAME
-    InterfacesCount       = @($RunState.interfaces).Count
-    InterfacesWithGateway = @($RunState.interfaces | Where-Object { $_.IPv4Gateway -or $_.IPv6Gateway }).Count
-    InterfacesWithDNS     = @($RunState.interfaces | Where-Object { $_.DnsServers }).Count
-    Timestamp             = Get-Date
-  }
 
-  if ($ExportPath) {
-    $target = Resolve-ExportFolderAndBase -ExportPath $ExportPath
+# $null instead of an empty text when there is nothing to join.
+function Join-NetworkValue {
+  param([AllowNull()]$InputObject, [Parameter(Mandatory)][string]$Name)
 
-    if (-not (Test-Path -Path $target.Folder)) {
-      New-Item -Path $target.Folder -ItemType Directory -Force | Out-Null
-    }
+  $values = @(foreach ($item in $InputObject) { Get-OptionalProperty -Object $item -Name $Name })
+  if ($values.Count -eq 0) { return $null }
+  return $values -join ', '
+}
 
-    # Do not format objects before Export-Csv; select properties instead.
-    if ($RunState.config.CsvUseCultureDelimiter) {
-      $summary    | Export-Csv -Path (Join-Path $target.Folder ($target.Base + "_summary.csv"))    -NoTypeInformation -Encoding $RunState.config.CsvEncoding -UseCulture
-      $RunState.interfaces | Export-Csv -Path (Join-Path $target.Folder ($target.Base + "_interfaces.csv")) -NoTypeInformation -Encoding $RunState.config.CsvEncoding -UseCulture
-    }
-    else {
-      $summary    | Export-Csv -Path (Join-Path $target.Folder ($target.Base + "_summary.csv"))    -NoTypeInformation -Encoding $RunState.config.CsvEncoding
-      $RunState.interfaces | Export-Csv -Path (Join-Path $target.Folder ($target.Base + "_interfaces.csv")) -NoTypeInformation -Encoding $RunState.config.CsvEncoding
-    }
+function Get-NetworkInterfaceRow {
+  param([switch]$IncludeHidden, [Parameter(Mandatory)]$Config, [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.List[object]]$Findings)
+
+  try {
+    return @(foreach ($item in (Get-NetworkConfiguration -IncludeHidden:$IncludeHidden -Config $Config)) { ConvertTo-NetworkInterfaceRow -Interface $item })
+  } catch {
+    Add-Finding -FindingList $Findings -Code 'NET-QueryFailed' -Severity 'High' -Message ("Network configuration could not be checked: {0}" -f $_.Exception.Message)
   }
 }
-function Invoke-Capability29MainPhase05Step01 {
-  param([hashtable]$RunState)
-$findingsAL = ConvertTo-ArrayList -InputObject $script:Findings
-    Write-ConsoleSummary -Summary $summary -Findings $findingsAL `
-      -CustomFields ([ordered]@{
-        InterfacesTotal       = $summary.InterfacesCount
-        InterfacesWithGateway = $summary.InterfacesWithGateway
-        InterfacesWithDNS     = $summary.InterfacesWithDNS
-      })
-    # Interfaces table
-    if ($RunState.config.ConsoleShowInterfaces) {
-      Write-ConsoleInterfaces -Interfaces $RunState.interfaces -Config $RunState.config
-      Write-ConsoleLine -Text "" -Config $RunState.config
-    }
+
+function Test-NetworkInterfaceIssue {
+  param([Parameter(Mandatory)]$Interface)
+  return [bool]((-not $Interface.DnsServers) -or ((-not $Interface.IPv4Gateway) -and (-not $Interface.IPv6Gateway)))
 }
 
-function Invoke-Capability29MainPhase05Step02 {
-  param([hashtable]$RunState)
-if ($RunState.config.ConsoleShowIssuesTable) {
-      $issues = @(
-        $RunState.interfaces | Where-Object {
-          (-not $_.DnsServers) -or
-          ((-not $_.IPv4Gateway) -and (-not $_.IPv6Gateway))
-        }
-      )
-      if ($issues.Count -eq 0) {
-        Write-ConsoleLine -Text "No obvious issues detected (missing DNS and/or gateway)." -Color Green -Config $RunState.config
-      } else {
-        Write-ConsoleLine -Text ("Potential issues: {0} interface(s) missing DNS and/or gateway" -f $issues.Count) -Color Yellow -Config $RunState.config
-        $issueRows = @($issues | Select-Object InterfaceAlias, InterfaceIndex, IPv4Address, IPv6Address, IPv4Gateway, IPv6Gateway, DnsServers)
-        $issuesText = To-ConsoleTableText -InputObjects $issueRows -Width $RunState.config.ConsoleWidthHint
-        if ($RunState.config.ConsoleUseInformation) { Write-Information -InformationAction Continue -MessageData $issuesText }
-        else { Write-UiLine $issuesText }
-      }
-    }
-}
+function Add-NetworkInterfaceFinding {
+  param([Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Interfaces, [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.List[object]]$Findings)
 
-function Invoke-Capability29MainPhase05 {
-  param([hashtable]$RunState)
-  if (-not $Quiet -and $RunState.config.ConsoleSummary) {
-    . Invoke-Capability29MainPhase05Step01 -RunState $RunState
-. Invoke-Capability29MainPhase05Step02 -RunState $RunState
-  }
-}
-function Invoke-Capability29MainPhase06 {
-  param([hashtable]$RunState)
-  $RunState.result = [pscustomobject]@{
-    Summary    = $summary
-    Interfaces = $RunState.interfaces
-  }
-
-  $RunState.issueInterfaces = @($RunState.interfaces | Where-Object {
-    (-not $_.DnsServers) -or ((-not $_.IPv4Gateway) -and (-not $_.IPv6Gateway))
-  })
-}
-function Invoke-Capability29MainPhase07 {
-  param([hashtable]$RunState)
-  foreach ($iface in $RunState.issueInterfaces) {
+  foreach ($iface in $Interfaces) {
+    if (-not (Test-NetworkInterfaceIssue -Interface $iface)) { continue }
     $issueType = @()
     if (-not $iface.DnsServers) { $issueType += 'missing DNS' }
     if (-not $iface.IPv4Gateway -and -not $iface.IPv6Gateway) { $issueType += 'missing gateway' }
-    Add-Finding -FindingList $script:Findings -Code 'NET-InterfaceIssue' -Severity 'Medium' `
+    Add-Finding -FindingList $Findings -Code 'NET-InterfaceIssue' -Severity 'Medium' `
       -Message ("Interface '{0}' has {1}" -f $iface.InterfaceAlias, ($issueType -join ' and ')) `
       -Extra @{ InterfaceAlias = $iface.InterfaceAlias; InterfaceIndex = $iface.InterfaceIndex; IPv4Address = $iface.IPv4Address; DnsServers = $iface.DnsServers }
   }
 }
-function Invoke-Capability29Main {
-  param([hashtable]$RunState)
-  . Invoke-Capability29MainPhase01 -RunState $RunState
-  . Invoke-Capability29MainPhase02 -RunState $RunState
-  . Invoke-Capability29MainPhase03 -RunState $RunState
-  . Invoke-Capability29MainPhase04 -RunState $RunState
-  . Invoke-Capability29MainPhase05 -RunState $RunState
-  . Invoke-Capability29MainPhase06 -RunState $RunState
-  . Invoke-Capability29MainPhase07 -RunState $RunState
-}
-. Invoke-Capability29Main -RunState $RunState
 
-# V2 output contract
-function Get-Capability29ResultToken {
-  $resultToken = if ($script:Findings.Count -gt 0) { 'WARN' } else { 'OK' }
-  if ($Strict -and $resultToken -eq 'WARN') { $resultToken = 'FAIL' }
-  return $resultToken
+function Export-NetworkReport {
+  param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)]$Summary, [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Interfaces)
+
+  $target = Resolve-ExportFolderAndBase -ExportPath $Path
+  Save-Csv -InputObject $Summary -Path (Join-Path $target.Folder ($target.Base + '_summary.csv'))
+  Save-Csv -InputObject $Interfaces -Path (Join-Path $target.Folder ($target.Base + '_interfaces.csv'))
 }
-$resultToken = Get-Capability29ResultToken
-$v2Result = Get-V2ResultObject -ScriptName '29-Network-Config-Audit.ps1' -Mode $Mode -Result $resultToken -Findings (ConvertTo-ObjectArray -InputObject $script:Findings) -Summary $RunState.result.Summary -Metadata @{ Interfaces = $RunState.result.Interfaces }
+
+function Write-NetworkIssueTable {
+  param([Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Interfaces, [Parameter(Mandatory)]$Config)
+
+  if ($Interfaces.Count -eq 0) { return }
+  $issues = @($Interfaces | Where-Object { Test-NetworkInterfaceIssue -Interface $_ })
+  if ($issues.Count -eq 0) {
+    Write-ConsoleLine -Text "No obvious issues detected (missing DNS and/or gateway)." -Color Green -Config $Config
+    return
+  }
+  Write-ConsoleLine -Text ("Potential issues: {0} interface(s) missing DNS and/or gateway" -f $issues.Count) -Color Yellow -Config $Config
+  $issueRows = @($issues | Select-Object InterfaceAlias, InterfaceIndex, IPv4Address, IPv6Address, IPv4Gateway, IPv6Gateway, DnsServers)
+  $issuesText = To-ConsoleTableText -InputObjects $issueRows -Width $Config.ConsoleWidthHint
+  if ($Config.ConsoleUseInformation) { Write-Information -InformationAction Continue -MessageData $issuesText }
+  else { Write-UiLine $issuesText }
+}
+
+function Write-NetworkReport {
+  param(
+    [Parameter(Mandatory)]$Summary,
+    [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Interfaces,
+    [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.List[object]]$Findings,
+    [Parameter(Mandatory)]$Config
+  )
+
+  Write-ConsoleSummary -Summary $Summary -Findings (ConvertTo-ArrayList -InputObject $Findings) `
+    -CustomFields ([ordered]@{
+      InterfacesTotal       = $Summary.InterfacesCount
+      InterfacesWithGateway = $Summary.InterfacesWithGateway
+      InterfacesWithDNS     = $Summary.InterfacesWithDNS
+    })
+  if ($Config.ConsoleShowInterfaces) {
+    Write-ConsoleInterfaces -Interfaces $Interfaces -Config $Config
+    Write-ConsoleLine -Text "" -Config $Config
+  }
+  if ($Config.ConsoleShowIssuesTable) { Write-NetworkIssueTable -Interfaces $Interfaces -Config $Config }
+}
+
+# --- Main ---
+# Falls back to the defaults for the report, with a finding, when the named file cannot be used.
+function Get-NetworkAuditConfig {
+  param([Parameter(Mandatory)][System.Collections.IDictionary]$Bound, [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.List[object]]$Findings)
+
+  try {
+    return [pscustomobject]@{ Config = Import-NetworkConfig -Path ([string]$Bound['JsonPath']) -CommonPath ([string]$Bound['ConfigPath']); Usable = $true }
+  } catch {
+    Add-Finding -FindingList $Findings -Code 'NET-ConfigUnusable' -Severity 'High' -Message $_.Exception.Message
+    return [pscustomobject]@{ Config = Get-DefaultConfig; Usable = $false }
+  }
+}
+
+# Returns $false when the query failed; an empty answer is a finding of its own.
+function Test-NetworkQueryAnswered {
+  param([Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Interfaces, [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.List[object]]$Findings)
+
+  if (@($Findings | Where-Object { $_.Code -eq 'NET-QueryFailed' }).Count -gt 0) { return $false }
+  if ($Interfaces.Count -eq 0) {
+    Add-Finding -FindingList $Findings -Code 'NET-NoInterface' -Severity 'High' -Message 'No connected network interface was found.'
+  }
+  return $true
+}
+
+function Get-NetworkSummary {
+  param([Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Interfaces)
+
+  [pscustomobject]@{
+    ComputerName          = $env:COMPUTERNAME
+    InterfacesCount       = $Interfaces.Count
+    InterfacesWithGateway = @($Interfaces | Where-Object { $_.IPv4Gateway -or $_.IPv6Gateway }).Count
+    InterfacesWithDNS     = @($Interfaces | Where-Object { $_.DnsServers }).Count
+    Timestamp             = Get-Date
+  }
+}
+
+function Invoke-NetworkConfigAudit {
+  param([Parameter(Mandatory)][System.Collections.IDictionary]$Bound, [Parameter(Mandatory)][string]$Mode, [switch]$Strict)
+
+  $findings = Get-FindingsList
+  if ($Mode -eq 'Remediate') {
+    Add-Finding -FindingList $findings -Code 'NET-ModeDowngradeToAudit' -Severity 'Medium' -Message 'Remediate mode is not supported by this script; nothing was changed.'
+  }
+  $settings = Get-NetworkAuditConfig -Bound $Bound -Findings $findings
+  $interfaces = @(Get-NetworkInterfaceRow -IncludeHidden:([bool]$Bound['IncludeHidden']) -Config $settings.Config -Findings $findings)
+  $answered = Test-NetworkQueryAnswered -Interfaces $interfaces -Findings $findings
+  Add-NetworkInterfaceFinding -Interfaces $interfaces -Findings $findings
+
+  $summary = Get-NetworkSummary -Interfaces $interfaces
+  if ($Bound['ExportPath']) { Invoke-ReportExport -FindingList $findings -Export { Export-NetworkReport -Path $Bound['ExportPath'] -Summary $summary -Interfaces $interfaces } }
+  if (-not $Bound['Quiet'] -and $settings.Config.ConsoleSummary) { Write-NetworkReport -Summary $summary -Interfaces $interfaces -Findings $findings -Config $settings.Config }
+
+  # V2 output contract
+  $resultToken = Get-OpenFindingResultToken -Findings $findings -Strict:$Strict -Failed:(-not ($settings.Usable -and $answered))
+  return Get-V2ResultObject -ScriptName '29-Network-Config-Audit.ps1' -Mode $Mode -Result $resultToken -Findings (ConvertTo-ObjectArray -InputObject $findings) -Summary $summary -Metadata @{ Interfaces = $interfaces }
+}
+
+$v2Result = Invoke-NetworkConfigAudit -Bound $PSBoundParameters -Mode $Mode -Strict:$Strict
 Write-ResultObject -ResultObject $v2Result -OutputFormat $OutputFormat -OutputPath $OutputPath
 if ($PassThru) { $v2Result }
+$resultToken = $v2Result.Result
 exit (Get-V2ExitCode -Result $resultToken)

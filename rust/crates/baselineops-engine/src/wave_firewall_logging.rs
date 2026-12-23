@@ -2,7 +2,7 @@
 
 use baselineops_capabilities::{
     CapabilityDescriptor, CapabilityExecutor, CapabilityOutcome, CapabilityRequest,
-    FirewallLoggingParameters, Operation, build_firewall_logging_plan,
+    FirewallLoggingParameters, Operation, build_firewall_logging_plan, evaluate_firewall_logging,
     resolve_firewall_logging_desired_state,
 };
 use baselineops_windows::{PlatformError, observe_firewall};
@@ -43,8 +43,9 @@ fn parse_parameters(value: &serde_json::Value) -> Result<FirewallLoggingParamete
 }
 
 fn audit(request: CapabilityRequest<'_>) -> Result<serde_json::Value, PlatformError> {
-    let _ = parse_parameters(request.parameters)?;
-    json(observe_firewall()?)
+    let desired = resolve_firewall_logging_desired_state(&parse_parameters(request.parameters)?)
+        .map_err(PlatformError::TrustFailure)?;
+    json(evaluate_firewall_logging(observe_firewall()?, &desired))
 }
 
 fn plan(request: CapabilityRequest<'_>) -> Result<serde_json::Value, PlatformError> {

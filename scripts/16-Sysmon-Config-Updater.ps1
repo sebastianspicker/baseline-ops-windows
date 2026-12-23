@@ -19,9 +19,14 @@
   - If -Mode Remediate is set and Sysmon is not installed, the script installs Sysmon using the selected XML.
   - If -Mode Remediate is set and drift is detected, the script updates Sysmon to use the selected XML.
   - If -Mode Audit is used, the script runs in audit mode and returns a non-OK status when drift/non-compliance is detected.
+  - A missing or stopped Sysmon service, or an executable that cannot be resolved, is a finding in both modes.
+  - Before an update, what Sysmon reports as its current configuration ("-c") is saved as previous-config-<time>.txt
+    next to the state file. It is a record, not an XML file that can be applied again. When it cannot be saved, the
+    update does not run.
   Optional logging channel management:
   - If -EnsureChannel is set, the script checks whether the Sysmon Operational channel is enabled and whether its maximum size meets the requested value.
   - If -EnsureChannel is set together with -Mode Remediate, the script attempts to enable/resize the channel to become compliant.
+    A larger log is never made smaller.
   State and output:
   - Writes a state JSON that records what was applied/observed (host, time, sysmon engine details, desired config SHA256, source, runtime dump hash).
   - Emits a structured summary object to the pipeline (suitable for Export-Csv / ConvertTo-Json / Where-Object).
@@ -58,7 +63,8 @@
   Optional minimum Sysmon engine version requirement (for example: "15.0").
   If not provided, the script may use MinEngine from the manifest.
 .PARAMETER ConfigNameHint
-  Optional regex hint used to filter XML files in -SourceDir (for example: "prod|server" or "v15").
+  Optional text that the name of an XML file in -SourceDir must contain (for example "prod"). It is compared as
+  plain text, not as a regular expression, and must match exactly one file.
 .PARAMETER NoConsoleSummary
   If set, disables the human-readable console summary.
   The structured pipeline output is still produced.
@@ -76,7 +82,7 @@
 .PARAMETER PassThru
   Emit structured v2 result object to pipeline.
 .PARAMETER Strict
-  Treat warnings as failures.
+  Treat every open finding as a failure.
 .PARAMETER Quiet
   Suppress console output.
 .OUTPUTS
@@ -85,7 +91,7 @@
   - Ok, DriftDetected, Remediate, EnsureChannel, IsAdmin
   - ConfigFile, DesiredSha256, PrevDesiredSha256
   - SysmonService, SysmonExe, EngineVersion, MinEngineRequired
-  - CurrentDumpSha256, InstalledNow, StateWritten
+  - CurrentDumpSha256, InstalledNow, StateWritten, PreviousConfigFile
   - Actions (string[]), Warnings (string[])
 .EXAMPLE
   # Audit a specific config file (no changes)

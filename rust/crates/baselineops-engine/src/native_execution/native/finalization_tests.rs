@@ -7,9 +7,7 @@ use std::fs;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum FailureStage {
     ArtifactWrite,
-    JournalWrite,
-    JournalFlush,
-    JournalSync,
+    Commit,
 }
 
 struct MockPort {
@@ -59,12 +57,7 @@ impl FinalizationPort for MockPort {
         result_id: ResultId,
         digest: Sha256Digest,
     ) -> Result<(), NativeExecutionError> {
-        if matches!(
-            self.fail_at,
-            Some(
-                FailureStage::JournalWrite | FailureStage::JournalFlush | FailureStage::JournalSync
-            )
-        ) {
+        if self.fail_at == Some(FailureStage::Commit) {
             return Err(injected_failure());
         }
         self.committed = Some((result_id, digest));
@@ -105,13 +98,8 @@ fn success_returns_only_the_artifact_bound_by_the_terminal_digest() {
 }
 
 #[test]
-fn write_flush_and_sync_failures_never_return_an_advertisable_artifact() {
-    for stage in [
-        FailureStage::ArtifactWrite,
-        FailureStage::JournalWrite,
-        FailureStage::JournalFlush,
-        FailureStage::JournalSync,
-    ] {
+fn write_and_commit_failures_never_return_an_advertisable_artifact() {
+    for stage in [FailureStage::ArtifactWrite, FailureStage::Commit] {
         let mut port = MockPort::new(Some(stage));
         let mut manifest = Vec::new();
         if let Ok(retained) = finalize_result(&mut port, ResultId::new(), b"result") {
@@ -172,4 +160,28 @@ fn actual_journal_quota_failure_keeps_written_result_pending() {
     assert!(finalize_result(&mut port, ResultId::new(), b"result").is_err());
     assert_eq!(fs::read(result_path).unwrap(), b"result");
     assert_eq!(Journal::read(journal_path).unwrap().records.len(), 1);
+}
+
+#[test]
+fn a_finalization_failure_keeps_the_action_reason_and_reboot_notice() {
+    let action = "Mutation failed: denied. Changes may have occurred. Review recovery.json. A reboot may be required.";
+    for reason in [Some(action.to_owned()), None] {
+        let mut result = WorkerResultV3 {
+            schema_version: baselineops_domain::SchemaVersion::V3,
+            plan_id: PlanId::new(),
+            run_id: baselineops_domain::RunId::new(),
+            plan_digest: Sha256Digest::of_bytes(b"plan"),
+            journal_terminal_hash: None,
+            receipts: Vec::new(),
+            artifact_manifest: Vec::new(),
+            final_status: ResultStatus::Completed,
+            reason: reason.clone(),
+            exit_code: 0,
+        };
+        mark_finalization_failed(&mut result, &injected_failure());
+        let combined = result.reason.expect("reason");
+        assert!(combined.starts_with(reason.as_deref().unwrap_or("Result finalization failed")));
+        assert!(combined.contains("injected finalization failure"));
+        assert_eq!(result.final_status, ResultStatus::ExecutionFailed);
+    }
 }

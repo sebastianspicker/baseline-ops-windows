@@ -9,7 +9,7 @@ are implementation details; do not invoke them directly.
 
 | Script | Function |
 | --- | --- |
-| `00-Copy-Local.ps1` | Copies an authenticated, explicitly pinned repository commit into a destination root. |
+| `00-Copy-Local.ps1` | With `-Mode Remediate`, copies an authenticated, explicitly pinned repository commit into a destination root. Audit installs nothing. |
 | `00-Report-Aggregate.ps1` | Reads v2 JSON results from a directory and writes a combined report. |
 | `00-Run-Batch.ps1` | Builds a temporary profile for a curated category and delegates to the profile runner. |
 | `00-Run-Local.ps1` | Resolves and runs one numbered script with optional signature or hash verification. |
@@ -62,7 +62,7 @@ script. A script may offer additional behavior when invoked directly.
 | `21-EmergencyKillSwitch.ps1` | Audit or apply host network isolation with optional break-glass and rollback settings. |
 | `22-SMB-Encryption-Enforcer.ps1` | Audit or require SMB encryption globally, per share, or for client connections. |
 | `23-BitLocker-Operations-Audit.ps1` | Report BitLocker state for a volume. |
-| `24-Cert-AutoEnrollment-Health.ps1` | Trigger autoenrollment and report related events and certificate expiry. |
+| `24-Cert-AutoEnrollment-Health.ps1` | Report autoenrollment errors and certificate expiry; `-Mode Remediate` triggers autoenrollment. |
 | `25-WinGet-Config-Baseline-Runner.ps1` | Run WinGet Configuration validate, test, and optional apply operations. |
 | `26-Get-WinEvent-FastTriage.ps1` | Query Windows event logs with bounded filters and optional export. |
 | `27-Defender-Health-Audit.ps1` | Report Defender service, protection, signature, and scan state. |
@@ -103,11 +103,11 @@ Most numbered scripts expose some of these common parameters:
 | Parameter | Meaning |
 | --- | --- |
 | `-Mode` | `Audit` or `Remediate`, subject to the script's accepted values and implementation. |
-| `-ConfigPath` | Script-specific wrapper configuration. |
+| `-ConfigPath` | Script-specific wrapper configuration. A given file that cannot be used ends the run with `FAIL`. |
 | `-OutputFormat` | `Console`, `Json`, `Csv`, or `None`. |
 | `-OutputPath` | Path for shared JSON or CSV result output. |
 | `-PassThru` | Emit the structured result object. |
-| `-Strict` | Apply stricter warning or drift handling where implemented. |
+| `-Strict` | Report `FAIL` instead of `WARN` for open findings. |
 | `-Quiet` | Reduce informational console output. |
 | `-NoColor` | Disable colored console rendering. |
 | `-WhatIf` | Skip state-changing operations guarded by `ShouldProcess`. |

@@ -109,10 +109,10 @@ function Invoke-LauncherWorker {
     Wait-LauncherStartGate -Name ([string]$env:BASELINEOPS_LAUNCHER_START_GATE)
     $locks = Open-LauncherBootstrapLocks
     Import-Module (Join-Path $PSScriptRoot 'Launcher.Core.psm1') -Force; Import-Module (Join-Path $PSScriptRoot '../lib/Validation.psm1')
-    $manifest = (Get-LauncherWorkerManifestJson -Base64 $WorkerManifestBase64 -Path $WorkerManifestPath) | ConvertFrom-Json -ErrorAction Stop
+    $manifest = ConvertFrom-LauncherManifestJson -Json (Get-LauncherWorkerManifestJson -Base64 $WorkerManifestBase64 -Path $WorkerManifestPath)
     Assert-LauncherManifest -Manifest $manifest | Out-Null
     $selected = Get-LauncherSelectedExecutionPath -Manifest $manifest
-    $closure = Enter-LauncherTrustedClosure -RootPath ([string]$manifest.root) -AdditionalPaths @($PSCommandPath, (Join-Path $PSScriptRoot 'Launcher.Core.psm1'), (Join-Path $PSScriptRoot '../lib/Validation.psm1'), $(if ($manifest.operation -in @('validate-profile', 'run-profile')) { [string]$manifest.target })) -Operation ([string]$manifest.operation) -SelectedExecutionPath $selected
+    $closure = Enter-LauncherTrustedClosure -RootPath ([string]$manifest.root) -AdditionalPaths @($PSCommandPath, (Join-Path $PSScriptRoot 'Launcher.Core.psm1'), (Join-Path $PSScriptRoot '../lib/Validation.psm1'), $(if ($manifest.operation -in @('validate-profile', 'run-profile')) { [string]$manifest.target })) -Operation ([string]$manifest.operation) -SelectedExecutionPath $selected -ArgumentTokens @($manifest.argumentTokens)
     $command = Get-LauncherWorkerCommand -Manifest $manifest
     if (-not (Test-Path -LiteralPath $command.Path -PathType Leaf)) { throw "Launcher entry point not found: $($command.Path)" }
     Invoke-LauncherEntryPoint -Command $command

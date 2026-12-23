@@ -31,6 +31,7 @@ pub fn audit_remote_guardrails() -> Result<RemoteGuardrailsObservation, Platform
 
 #[cfg(windows)]
 mod platform {
+    use crate::remote_surface::effective::effective_value;
     use crate::{PlatformError, audit_remote_surface, policy_registry};
     use baselineops_capabilities::{Observation, PolicyValueSnapshot, RemoteGuardrailsObservation};
 
@@ -38,13 +39,16 @@ mod platform {
     const LSA: &str = r"SYSTEM\CurrentControlSet\Control\Lsa";
     const TERMINAL_SERVICES_POLICY: &str =
         r"SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services";
+    const REMOTE_ASSISTANCE: &str = r"SYSTEM\CurrentControlSet\Control\Remote Assistance";
 
     pub(super) fn audit() -> Result<RemoteGuardrailsObservation, PlatformError> {
         Ok(RemoteGuardrailsObservation {
             remote_surface: audit_remote_surface()?,
-            network_level_authentication: dword(RDP_TCP, "UserAuthentication", |value| value <= 1),
-            security_layer: dword(RDP_TCP, "SecurityLayer", |value| value <= 2),
-            minimum_encryption: dword(RDP_TCP, "MinEncryptionLevel", |value| {
+            network_level_authentication: overridden(RDP_TCP, "UserAuthentication", |value| {
+                value <= 1
+            }),
+            security_layer: overridden(RDP_TCP, "SecurityLayer", |value| value <= 2),
+            minimum_encryption: overridden(RDP_TCP, "MinEncryptionLevel", |value| {
                 (2..=4).contains(&value)
             }),
             disable_restricted_admin: dword(LSA, "DisableRestrictedAdmin", |value| value <= 1),
@@ -53,8 +57,8 @@ mod platform {
                 "DisablePasswordSaving",
                 |value| value <= 1,
             ),
-            allow_solicited_remote_assistance: dword(
-                TERMINAL_SERVICES_POLICY,
+            allow_solicited_remote_assistance: overridden(
+                REMOTE_ASSISTANCE,
                 "fAllowToGetHelp",
                 |value| value <= 1,
             ),
@@ -66,8 +70,19 @@ mod platform {
             remote_assistance_ticket_lifetime: dword(
                 TERMINAL_SERVICES_POLICY,
                 "MaxTicketExpiry",
-                |value| matches!(value, 60 | 120),
+                |value| value >= 1,
             ),
+        })
+    }
+
+    /// The Terminal Services policy value decides; the local one applies without it.
+    fn overridden(
+        local: &'static str,
+        name: &'static str,
+        valid: fn(u32) -> bool,
+    ) -> Observation<u32> {
+        effective_value(dword(TERMINAL_SERVICES_POLICY, name, valid), || {
+            dword(local, name, valid)
         })
     }
 

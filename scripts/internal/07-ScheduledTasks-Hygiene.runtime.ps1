@@ -27,6 +27,8 @@ function New-ScheduledTaskHygieneState {
     EnumerationSucceeded = $true
     EnumerationError = $null
     ErrorMessage = $null
+    Actions = New-Object System.Collections.Generic.List[object]
+    NotAssessed = New-Object System.Collections.Generic.List[string]
   }
 }
 
@@ -43,7 +45,7 @@ function New-ScheduledTaskHygieneInputs {
     Remediate = $Remediate
     Strict = $Strict
     EventSource = 'TasksHygiene'
-    DefaultQuarantineDir = Join-Path ([System.IO.Path]::GetTempPath()) 'TasksHygiene-Quarantine'
+    DefaultQuarantineDir = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)) 'BaselineOpsForWindows\TaskQuarantine'
     DefaultProofOutFile = Join-Path ([System.IO.Path]::GetTempPath()) 'TasksHygiene-proof.json'
   }
 }
@@ -75,9 +77,7 @@ function Initialize-ScheduledTaskHygiene {
   $RunState.Catalog = Load-Catalog -CatalogPath $RunState.Inputs.CatalogPath `
     -ConfigPath $RunState.Inputs.ConfigPath -DefaultCatalog $fallback
   Initialize-TaskCatalogRegex -Catalog $RunState.Catalog
-  if (-not (Ensure-EventSource -Source $RunState.Inputs.EventSource)) {
-    Write-Warning 'EventSource could not be registered. EventLog tracing will be unavailable.'
-  }
+  $null = Ensure-EventSource -Source $RunState.Inputs.EventSource -Mode $Mode -WhatIf:$WhatIfPreference
   $RunState.Catalog.QuarantineDir = Resolve-OperatorControlledOutputPath `
     -DefaultPath $RunState.Inputs.DefaultQuarantineDir `
     -ConfiguredPath (Get-PropValue $RunState.Catalog 'QuarantineDir' $null) `
@@ -94,18 +94,26 @@ function Initialize-ScheduledTaskHygiene {
   Read-ScheduledTaskInventory -RunState $RunState
 }
 
+function Add-ScheduledTaskAction {
+  param([hashtable]$RunState, [string]$Task, [string]$Operation, [string]$Status, [string]$Message)
+  $RunState.Actions.Add([pscustomobject]([ordered]@{ Task = $Task; Operation = $Operation; Status = $Status; Message = $Message }))
+  $RunState.Proof.Actions += $Message
+}
+
 function Add-CriticalTaskRecord {
   param([hashtable]$RunState, $TaskInfo, $Records)
+  # A disabled task is judged as if it ran: a suspicious one is not switched on because of its name.
+  $risk = Evaluate-TaskRisk -TaskInfo $TaskInfo -Catalog $RunState.Catalog -AsEnabled
+  $suspicious = $risk.Risky -and -not $risk.IsAllowed
   $result = Enable-TaskIfPresent -TaskName $TaskInfo.Name -TaskPath $TaskInfo.TaskPath `
-    -Remediate:$RunState.Inputs.Remediate
-  if (-not $result.Ok -and $result.Message) {
+    -Remediate:($RunState.Inputs.Remediate -and -not $suspicious)
+  if ($result.Status) { Add-ScheduledTaskAction -RunState $RunState -Task $TaskInfo.FullPath -Operation Enable -Status $result.Status -Message $result.Message }
+  if (-not $result.Ok) {
     $RunState.Ok = $false
     $RunState.Drifts.Add($result.Message)
+    if ($suspicious) { $RunState.Drifts.Add("Suspicious critical task is not enabled: $($TaskInfo.FullPath) ($($risk.Reasons -join '; '))") }
   }
-  elseif ($result.Message) {
-    $RunState.Changes.Add($result.Message)
-    $RunState.Proof.Actions += $result.Message
-  }
+  elseif ($result.Message) { $RunState.Changes.Add($result.Message) }
   $Records.Add([pscustomobject]([ordered]@{
     FullPath = $TaskInfo.FullPath
     Enabled = $TaskInfo.Enabled
@@ -117,10 +125,12 @@ function Add-CriticalTaskRecord {
 function Test-CriticalScheduledTasks {
   param([hashtable]$RunState)
   $records = New-Object System.Collections.Generic.List[object]
+  # Without an inventory nothing is known to be missing.
+  if (-not $RunState.EnumerationSucceeded) { $RunState.Proof.Critical = $records.ToArray(); return }
   foreach ($pattern in @($RunState.Catalog.CriticalTasks)) {
     $taskMatches = @($RunState.TaskInfos | Where-Object { $pattern.IsMatch($_.FullPath) })
     if ($taskMatches.Count -eq 0) {
-      $RunState.Drifts.Add("Critical missing: $pattern")
+      $RunState.Drifts.Add("Critical missing: $($pattern.ToString() -replace '^\^\(\?:|\)\$$')")
       $RunState.Ok = $false
       continue
     }
@@ -135,15 +145,13 @@ function Add-ScheduledTaskQuarantineResult {
   param([hashtable]$RunState, $TaskInfo)
   $result = Quarantine-Task -TaskName $TaskInfo.Name -TaskPath $TaskInfo.TaskPath `
     -QuarantineDir $RunState.Catalog.QuarantineDir -Remediate:$RunState.Inputs.Remediate
-  if ($result.Ok -and @($result.Actions).Count -gt 0) {
-    foreach ($action in @($result.Actions)) {
-      $RunState.Changes.Add($action)
-      $RunState.Proof.Actions += $action
-    }
+  foreach ($action in @($result.Actions)) {
+    Add-ScheduledTaskAction -RunState $RunState -Task $TaskInfo.FullPath -Operation Quarantine -Status $result.Status -Message $action
+    if ($result.Status -eq 'Done') { $RunState.Changes.Add($action) }
   }
-  elseif ($result.Error) {
+  if ($result.Status -eq 'Failed') {
     $RunState.Ok = $false
-    $RunState.Drifts.Add($result.Error)
+    $RunState.Drifts.Add("Quarantine failed: $($result.Error)")
   }
 }
 
@@ -167,9 +175,19 @@ function Add-RiskyScheduledTaskRecord {
   if ([string]::IsNullOrWhiteSpace($reason)) { $reason = 'risk rule matched' }
   $RunState.Ok = $false
   $RunState.Drifts.Add(("Suspicious scheduled task: {0} ({1})" -f $TaskInfo.FullPath, $reason))
-  if ([bool]$RunState.Catalog.PurgeUnapproved) {
+  # A critical task is reported but never disabled; a disabled one needs nothing.
+  if ($RunState.Catalog.PurgeUnapproved -and -not $Risk.IsCritical -and $TaskInfo.Enabled -ne $false) {
     Add-ScheduledTaskQuarantineResult -RunState $RunState -TaskInfo $TaskInfo
   }
+}
+
+function Add-UnassessedScheduledTask {
+  param([hashtable]$RunState, $TaskInfo)
+  if ($TaskInfo.Unreadable) {
+    $RunState.Ok = $false
+    $RunState.Drifts.Add("Scheduled task could not be assessed, its definition is not readable: $($TaskInfo.FullPath)")
+  }
+  elseif (@($TaskInfo.Actions | Where-Object { $_.ActionType -ne 'Exec' }).Count -gt 0) { $RunState.NotAssessed.Add($TaskInfo.FullPath) }
 }
 
 function Find-RiskyScheduledTasks {
@@ -177,7 +195,9 @@ function Find-RiskyScheduledTasks {
   $records = New-Object System.Collections.Generic.List[object]
   foreach ($taskInfo in $RunState.TaskInfos) {
     $risk = Evaluate-TaskRisk -TaskInfo $taskInfo -Catalog $RunState.Catalog
-    if ($risk.IsCritical -or $risk.IsAllowed -or -not $risk.Risky) { continue }
+    if ($risk.IsAllowed) { continue }
+    Add-UnassessedScheduledTask -RunState $RunState -TaskInfo $taskInfo
+    if (-not $risk.Risky) { continue }
     Add-RiskyScheduledTaskRecord -RunState $RunState -TaskInfo $taskInfo -Risk $risk -Records $records
   }
   $RunState.Proof.Risky = $records.ToArray()
@@ -206,8 +226,8 @@ function Set-ScheduledTaskHygieneSummary {
 function Write-ScheduledTaskHygieneEvent {
   param([hashtable]$RunState)
   $lines = Get-ScheduledTaskHygieneEventLines -RunState $RunState
-  $eventId = if ($RunState.Ok -and -not $RunState.Inputs.Strict) { 5040 } else { 5050 }
-  $level = if ($RunState.Ok -and -not $RunState.Inputs.Strict) { 'Information' } else { 'Warning' }
+  $eventId = if ($RunState.Ok) { 5040 } else { 5050 }
+  $level = if ($RunState.Ok) { 'Information' } else { 'Warning' }
   Write-HealthEvent -Id $eventId -Msg ($lines -join "`r`n") -Level $level -Source $RunState.Inputs.EventSource
 }
 
@@ -228,15 +248,9 @@ function Get-ScheduledTaskHygieneEventLines {
 
 function Write-ScheduledTaskHygieneStatus {
   param([hashtable]$RunState)
-  if ($RunState.Ok -and -not $RunState.Inputs.Strict) {
-    Write-UiStatus -Label 'OK' -State OK -Text 'No drift detected (or Strict is off).'
-  }
-  elseif ($RunState.Ok) {
-    Write-UiStatus -Label 'WARN' -State WARN -Text 'Strict mode enabled; review drift messages below.'
-  }
-  else {
-    Write-UiStatus -Label 'FAIL' -State FAIL -Text 'Drift detected.'
-  }
+  if ($RunState.Ok) { Write-UiStatus -Label 'OK' -State OK -Text 'No drift detected.' }
+  elseif ($RunState.Inputs.Strict) { Write-UiStatus -Label 'FAIL' -State FAIL -Text 'Drift detected.' }
+  else { Write-UiStatus -Label 'WARN' -State WARN -Text 'Drift detected.' }
 }
 
 function Write-ScheduledTaskHygieneLists {
@@ -298,14 +312,20 @@ function Add-ScheduledTaskHygieneFindings {
     $finding = Get-ScheduledTaskHygieneFinding -Message $drift
     [void](Add-Finding -FindingList $script:Findings -Code $finding.Code -Severity $finding.Severity -Message $drift)
   }
+  if ($RunState.NotAssessed.Count -gt 0) {
+    $message = 'Tasks with a COM handler or another action that is not a program were not assessed: ' + ($RunState.NotAssessed -join ', ')
+    [void](Add-Finding -FindingList $script:Findings -Code 'TASK-NotAssessed' -Severity Info -Message $message)
+  }
 }
 
 function Get-ScheduledTaskHygieneFinding {
   param([string]$Message)
   if ($Message -match 'Critical missing') { return @{ Code = 'TASK-CriticalMissing'; Severity = 'High' } }
   if ($Message -match 'Scheduled task enumeration failed') { return @{ Code = 'TASK-EnumerationFailed'; Severity = 'High' } }
-  if ($Message -match 'Suspicious') { return @{ Code = 'TASK-Suspicious'; Severity = 'High' } }
-  if ($Message -match 'quarantine') { return @{ Code = 'TASK-QuarantineIssue'; Severity = 'Medium' } }
+  if ($Message -match '^Suspicious') { return @{ Code = 'TASK-Suspicious'; Severity = 'High' } }
+  if ($Message -match '^Quarantine failed') { return @{ Code = 'TASK-QuarantineIssue'; Severity = 'High' } }
+  if ($Message -match '^Enable failed') { return @{ Code = 'TASK-EnableFailed'; Severity = 'High' } }
+  if ($Message -match 'could not be (assessed|read)') { return @{ Code = 'TASK-NotAssessed'; Severity = 'Medium' } }
   return @{ Code = 'TASK-Drift'; Severity = 'Medium' }
 }
 
@@ -336,5 +356,6 @@ function Get-ScheduledTaskHygieneV2Summary {
     RiskyDetected = $RunState.Proof.Summary.RiskyDetected
     EnumerationSucceeded = [bool]$RunState.EnumerationSucceeded
     EnumerationError = $RunState.EnumerationError
+    Actions = @($RunState.Actions.ToArray())
   }
 }

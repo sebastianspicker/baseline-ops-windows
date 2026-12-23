@@ -11,7 +11,7 @@
   - Writes an evidence record to Windows Event Log (Application log, configurable source).
   - Writes an evidence JSON file ("proof") containing summary + findings.
   - Prints a human-readable summary to the console with highlighted status.
-  - Emits exactly one structured proof object to the pipeline (for automation/export).
+  - With -PassThru, emits one v2 result object (for automation/export).
   Catalog input sources (highest precedence first):
   - -CatalogPath: explicit catalog JSON.
   - -ConfigPath: config JSON that can contain TasksHygiene.CatalogPath.
@@ -20,9 +20,11 @@
   Path to a catalog JSON that defines the hygiene rules.
   If explicitly provided, the file must exist and parse successfully; otherwise the run fails before inventory or remediation.
   Expected catalog fields (all optional; missing fields are filled with defaults):
-  - CriticalTasks: Array of regex patterns matching FullPath (e.g. "\\Microsoft\\Windows\\...").
-  - AllowTaskExact: Array of regex patterns for tasks that should be excluded from "risky" classification.
-  - AllowActionPathPrefixes: Array of allowed executable path prefixes (string starts-with checks).
+  - CriticalTasks: Array of regex patterns that must match the whole FullPath (e.g. "\\Microsoft\\Windows\\...").
+    A task that matches is enabled unless it looks suspicious, and is reported but never disabled.
+  - AllowTaskExact: Array of regex patterns that must match the whole FullPath; such tasks are not judged.
+  - AllowActionPathPrefixes: Array of allowed executable path prefixes (string starts-with checks). Every program
+    action of a task is checked, after quotes, environment variables and ".." are resolved.
   - DenyActionPathRegex: Array of regex patterns for denied executable/working directory locations.
   - DenyCommandLineRegex: Array of regex patterns considered suspicious in command lines.
   - AllowPublisherOrgRegex: Array of regex patterns matched against certificate subject to allow trusted publishers.
@@ -30,9 +32,8 @@
   - QuarantineDir: Legacy field ignored; the built-in quarantine directory is used.
   - Proof.OutFile: Legacy field ignored; the built-in proof path is used.
 .PARAMETER Strict
-  Controls compliance interpretation.
-  When set, any drift (missing critical tasks, disabled critical tasks, quarantine errors, or other detected issues) is treated as a failure state.
-  When not set, drift is still reported, but the overall run is considered informational unless errors occurred.
+  Without -Strict, open findings give WARN; with -Strict they give FAIL. A failed change or an unreadable task
+  inventory always gives FAIL.
 .PARAMETER ConfigPath
   Path to a configuration JSON that may contain a nested property TasksHygiene.CatalogPath.
   This allows central configuration to point to the catalog JSON without passing -CatalogPath explicitly.
@@ -55,21 +56,13 @@
   Disable colored output.
 .OUTPUTS
   System.Management.Automation.PSCustomObject
-  The script returns exactly one "proof" object to the pipeline, suitable for:
-  - ConvertTo-Json
-  - Export-Csv (with prior flattening if needed)
-  - Where-Object filtering
-  Proof object shape (high-level):
-  - Time, Hostname
-  - Summary: TotalTasks, CriticalKnown, RiskyDetected, Remediate, PurgeEnabled, Strict, ProofOutFile, QuarantineDir, IsAdmin
-  - Critical: array of critical task records (FullPath, Enabled, LastRun, NextRun)
-  - Risky: array of risky task records (FullPath, reasons, action details, signature info, triggers, etc.)
-  - Actions: array of remediation actions performed (strings)
-  - Notes/Drift: informational and drift messages (strings)
+  With -PassThru, one v2 result object: Findings, and a Summary with TotalTasks, CriticalKnown, RiskyDetected,
+  EnumerationSucceeded and Actions (Task, Operation, Status Done/Skipped/Failed, Message).
+  The proof JSON file holds the critical and risky task records.
 .EXAMPLE
   PS> .\07-ScheduledTasks-Hygiene.ps1
   Runs an audit using built-in defaults (or configured JSON if available via ConfigPath).
-  Writes event log + proof JSON, prints summary, returns a proof object to the pipeline.
+  Writes event log + proof JSON and prints a summary.
 .EXAMPLE
   PS> .\07-ScheduledTasks-Hygiene.ps1 -CatalogPath $CatalogPath
   Runs an audit using an explicit catalog JSON.
@@ -82,22 +75,23 @@
   PS> .\07-ScheduledTasks-Hygiene.ps1 -Mode Remediate -WhatIf
   Simulates remediation actions. Shows what would be changed without making any changes.
 .EXAMPLE
-  PS> $proof = .\07-ScheduledTasks-Hygiene.ps1
-  PS> $proof.Risky | ConvertTo-Json -Depth 6
-  Captures the proof object and inspects risky findings as JSON.
+  PS> $result = .\07-ScheduledTasks-Hygiene.ps1 -PassThru
+  PS> $result.Findings | ConvertTo-Json -Depth 6
+  Captures the result and inspects the findings as JSON.
 .EXAMPLE
-  PS> .\07-ScheduledTasks-Hygiene.ps1 | ConvertTo-Json -Depth 8 | Out-File .\proof.json
-  Uses the pipeline output to generate an additional JSON artifact (separate from the built-in proof file).
+  PS> .\07-ScheduledTasks-Hygiene.ps1 -PassThru | ConvertTo-Json -Depth 8 | Out-File .\result.json
+  Uses the v2 result to generate an additional JSON artifact (separate from the built-in proof file).
 .NOTES
   Permissions:
   - Reading tasks generally works without elevation.
   - Remediation (enabling/disabling tasks, creating an event source, writing quarantine/proof files) may require administrative rights.
   Safety:
-  - Quarantine exports a task's XML definition before disabling it, so it can be recreated if needed.
+  - Quarantine exports a task's XML definition before disabling it, so it can be recreated with Register-ScheduledTask.
+    The copies are kept below %ProgramData%\BaselineOpsForWindows\TaskQuarantine and are never overwritten.
   - Review the catalog patterns carefully; overly broad deny/allow rules can create false positives/negatives.
   Observability:
   - Console output is intended for humans (colored status and sections).
-  - Automation should consume the single returned proof object and/or the proof JSON file.
+  - Automation should consume the -PassThru result and/or the proof JSON file.
 #>
 [CmdletBinding(SupportsShouldProcess=$true, ConfirmImpact='High')]
 param(
@@ -118,6 +112,7 @@ function Import-ScheduledTaskHygieneServices {
   Import-Module (Join-Path $script:LibPath 'Output.psm1') -Force
   Import-Module (Join-Path $script:LibPath 'EventLog.psm1') -Force
   Import-Module (Join-Path $script:LibPath 'JsonCatalog.psm1') -Force
+  Import-Module (Join-Path $script:LibPath 'Validation.psm1') -Force
   Import-Module (Join-Path $script:LibPath 'Results.psm1') -Force
   Import-Module (Join-Path $script:LibPath Serialization.psm1) -Force
 }
@@ -167,7 +162,8 @@ $inputs = New-ScheduledTaskHygieneInputs -CatalogPath $CatalogPath -ConfigPath $
   -Remediate $Remediate -Strict $Strict
 $runState = New-ScheduledTaskHygieneState -Inputs $inputs
 Invoke-ScheduledTaskHygiene -RunState $runState
-$resultToken = if ($runState.ErrorMessage) { 'FAIL' } elseif ($script:Findings.Count -gt 0) { 'WARN' } else { 'OK' }
+$failed = $runState.ErrorMessage -or -not $runState.EnumerationSucceeded -or @($runState.Actions | Where-Object { $_.Status -eq 'Failed' }).Count -gt 0
+$resultToken = Get-OpenFindingResultToken -Findings $script:Findings.ToArray() -Strict:$Strict -Failed:$failed
 $v2Summary = Get-ScheduledTaskHygieneV2Summary -RunState $runState
 $v2Result = Get-V2ResultObject -ScriptName '07-ScheduledTasks-Hygiene.ps1' -Mode $Mode -Result $resultToken -Findings $script:Findings.ToArray() -Summary $v2Summary -Metadata @{}
 Write-ResultObject -ResultObject $v2Result -OutputFormat $OutputFormat -OutputPath $OutputPath

@@ -18,7 +18,7 @@ function Get-RunProfileDependencyState {
     if (-not $StepStatus.ContainsKey([string]$dependency)) {
       return [pscustomobject]@{ Ready = $false; Failed = $false }
     }
-    if ($StepStatus[[string]$dependency] -notin @('Success', 'Partial')) {
+    if ($StepStatus[[string]$dependency] -notin @('Success', 'Partial', 'Previewed')) {
       $failed = $true
     }
   }
@@ -42,18 +42,15 @@ function Add-RunProfileDependencySkip {
 function New-RunProfileStepParameters {
   param($Options, $State, $Step)
 
-  $stepArguments = @('-Mode', $Options.Mode)
-  if ($State.ProfileStrict) {
-    $stepArguments += '-Strict'
-  }
   $parameters = @{
     ScriptName = [string]$Step.Script
-    ScriptArgs = $stepArguments
+    ScriptArgs = @('-Mode', $Options.Mode)
     RootPath = $Options.RootPath
     OutputFormat = 'None'
     PassThru = $true
   }
   if ($State.ProfileStrict) {
+    $parameters.ScriptArgs += '-Strict'
     $parameters.Strict = $true
   }
   if ($State.ProfileRequireSigned) {
@@ -62,8 +59,8 @@ function New-RunProfileStepParameters {
   if ($State.ExpectedHashes.ContainsKey([string]$Step.Script)) {
     $parameters.ExpectedHash = [string]$State.ExpectedHashes[[string]$Step.Script]
   }
-  if ($Options.WhatIf) {
-    $parameters.WhatIf = $true
+  foreach ($name in 'WhatIf', 'Quiet', 'NoColor') {
+    if ($Options.$name) { $parameters[$name] = $true }
   }
   if ($Options.ConfirmBound) {
     $parameters.Confirm = $Options.Confirm
@@ -76,7 +73,7 @@ function Get-RunProfileChildResultObjects {
 
   return @($Output | Where-Object {
     $null -ne $_ -and
-    $_.PSObject.Properties.Name -contains 'Result' -and
+    $null -ne $_.PSObject.Properties['Result'] -and
     @('OK', 'WARN', 'FAIL') -contains [string]$_.Result
   })
 }
@@ -234,7 +231,8 @@ function Complete-RunProfileStep {
 
   $Outcome.Stopwatch.Stop()
   $scriptName = [string]$Step.Script
-  $State.StepStatus[$scriptName] = $Outcome.Status
+  # Only -WhatIf ends a started step as Skipped. Its dependents are previewed too, not reported as failed.
+  $State.StepStatus[$scriptName] = if ($Outcome.Status -eq 'Skipped') { 'Previewed' } else { $Outcome.Status }
   $runnerExitCode = if ($null -ne $Outcome.ProcessExitCode) {
     $Outcome.ProcessExitCode
   } else {

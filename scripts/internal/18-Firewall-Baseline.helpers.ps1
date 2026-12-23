@@ -3,8 +3,8 @@
 Data and catalog helpers for the firewall baseline script.
 
 .DESCRIPTION
-Normalizes catalog values, reads bounded JSON configuration, fills omitted
-catalog sections, and creates result records without invoking firewall cmdlets.
+Reads and validates the catalog, fills omitted sections, and creates result
+records without invoking firewall cmdlets.
 #>
 
 function Expand-EnvPath {
@@ -12,26 +12,6 @@ function Expand-EnvPath {
   param([AllowNull()][string]$Path)
   if ([string]::IsNullOrWhiteSpace($Path)) { return $Path }
   [Environment]::ExpandEnvironmentVariables($Path)
-}
-
-function Normalize-ProfileValue {
-  [CmdletBinding()]
-  param([AllowNull()]$ProfileValue)
-  if ($null -eq $ProfileValue) { return @() }
-  $parts = @($ProfileValue.ToString().Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
-  @($parts | Sort-Object -Unique)
-}
-
-function Normalize-EnabledValue {
-  [CmdletBinding()]
-  param($Value)
-  # NetSecurity expects "True" or "False" for -Enabled on rules.
-  if ($Value -is [bool]) { return ($(if ($Value) { 'True' } else { 'False' })) }
-  $s = [string]$Value
-  if ($s -match '^(True|False)$') { return $s }
-  if ($s -match '^(1|Enabled)$')  { return 'True' }
-  if ($s -match '^(0|Disabled)$') { return 'False' }
-  'True'
 }
 
 function Get-ObjProp {
@@ -51,12 +31,6 @@ function Get-ObjProp {
   $Default
 }
 
-function Try-ReadJsonFile {
-  [CmdletBinding()]
-  param([Parameter(Mandatory)][string]$Path)
-  return (Read-JsonFileWithStatus -Path $Path).Data
-}
-
 function Get-ResultItem {
   [CmdletBinding()]
   param(
@@ -66,7 +40,8 @@ function Get-ResultItem {
     [string]$Message,
     [string]$Detail,
     [string]$Name,
-    [string]$DisplayName
+    [string]$DisplayName,
+    $Previous
   )
   [pscustomobject]@{
     Time        = (Get-Date).ToString('s')
@@ -77,40 +52,74 @@ function Get-ResultItem {
     Detail      = $Detail
     Name        = $Name
     DisplayName = $DisplayName
+    Previous    = $Previous
   }
 }
 
-function Read-SanitizedFirewallCatalog {
-  param([AllowNull()][string]$Path)
-  if (-not $Path) { return $null }
-  $sanitized = Sanitize-Path -Path $Path -MustExist
-  if (-not $sanitized) { return $null }
-  return Try-ReadJsonFile -Path $sanitized
-}
-
-function Get-ConfiguredFirewallCatalog {
-  param([AllowNull()][string]$ConfigPath)
-  $config = Read-SanitizedFirewallCatalog -Path $ConfigPath
-  if (-not $config) { return $null }
-  $firewall = Get-ObjProp -Object $config -Name 'Firewall' -Default $null
-  if (-not $firewall) { return $null }
-  $configuredPath = [string](Get-ObjProp -Object $firewall -Name 'CatalogPath' -Default '')
-  if ([string]::IsNullOrWhiteSpace($configuredPath)) { return $null }
-  return Read-SanitizedFirewallCatalog -Path $configuredPath
-}
-
 function Get-EffectiveCatalog {
+  # Throws when a supplied file cannot be used; the defaults would change something else than requested.
   [CmdletBinding()]
   param(
     [AllowNull()][string]$CatalogPath,
     [AllowNull()][string]$ConfigPath,
     [Parameter(Mandatory)]$DefaultCatalog
   )
-  $catalog = Read-SanitizedFirewallCatalog -Path $CatalogPath
-  if ($catalog) { return $catalog }
-  $catalog = Get-ConfiguredFirewallCatalog -ConfigPath $ConfigPath
-  if ($catalog) { return $catalog }
-  return $DefaultCatalog
+  $catalog = Read-RequiredJsonFile -Path $CatalogPath -Label 'Firewall catalog'
+  if ($null -eq $catalog) { $catalog = Read-ConfiguredCatalog -ConfigPath $ConfigPath -Section 'Firewall' }
+  if ($null -eq $catalog) { return $DefaultCatalog }
+  Assert-FirewallCatalog -Catalog $catalog
+  return $catalog
+}
+
+function Assert-FirewallCatalogKeys {
+  param($Object, [string[]]$Allowed, [string]$Where)
+  if ($Object -isnot [System.Management.Automation.PSCustomObject]) { throw "Firewall catalog: $Where must be an object." }
+  $unknown = @($Object.PSObject.Properties | ForEach-Object { $_.Name } | Where-Object { $_ -notin $Allowed -and $_ -notlike '_*' })
+  if ($unknown.Count -gt 0) { throw "Firewall catalog: $Where has unknown settings: $($unknown -join ', ')." }
+}
+
+function Assert-FirewallCatalogValue {
+  param($Object, [string]$Name, [object[]]$Allowed, [string]$Where, [switch]$Required)
+  $value = Get-ObjProp -Object $Object -Name $Name -Default $null
+  if ($null -eq $value) { if ($Required) { throw "Firewall catalog: $Where.$Name is missing." }; return }
+  if (@($value | Where-Object { $Allowed -notcontains [string]$_ }).Count -gt 0) { throw "Firewall catalog: $Where.$Name has the unknown value '$($value -join ', ')'. Allowed: $($Allowed -join ', ')." }
+}
+
+function Assert-FirewallProfileDefinition {
+  param([string]$Name, $Definition)
+  $where = "Profiles.$Name"
+  Assert-FirewallCatalogKeys -Object $Definition -Where $where -Allowed 'Enabled', 'DefaultInbound', 'DefaultOutbound', 'NotifyOnListen', 'LogDropped', 'LogAllowed', 'LogMaxSizeKB', 'LogFile'
+  foreach ($flag in 'Enabled', 'NotifyOnListen', 'LogDropped', 'LogAllowed') { Assert-FirewallCatalogValue -Object $Definition -Name $flag -Allowed 'True', 'False' -Where $where }
+  foreach ($action in 'DefaultInbound', 'DefaultOutbound') { Assert-FirewallCatalogValue -Object $Definition -Name $action -Allowed 'Allow', 'Block', 'NotConfigured' -Where $where }
+  $size = 0
+  $value = Get-ObjProp -Object $Definition -Name 'LogMaxSizeKB' -Default 1
+  if (-not [int]::TryParse([string]$value, [ref]$size) -or $size -lt 1 -or $size -gt 32767) { throw "Firewall catalog: $where.LogMaxSizeKB must be a number from 1 through 32767." }
+}
+
+function Assert-FirewallRuleDefinition {
+  param([int]$Index, $Definition)
+  $where = "EnsureRules[$Index]"
+  Assert-FirewallCatalogKeys -Object $Definition -Where $where -Allowed 'Name', 'DisplayName', 'Group', 'Direction', 'Action', 'Protocol', 'LocalPort', 'RemotePort', 'LocalAddress', 'RemoteAddress', 'Program', 'Service', 'Profile', 'Enabled', 'Description'
+  if (-not (Get-ObjProp -Object $Definition -Name 'Name') -and -not (Get-ObjProp -Object $Definition -Name 'DisplayName')) { throw "Firewall catalog: $where needs Name or DisplayName." }
+  Assert-FirewallCatalogValue -Object $Definition -Name 'Direction' -Allowed 'Inbound', 'Outbound' -Where $where -Required
+  Assert-FirewallCatalogValue -Object $Definition -Name 'Action' -Allowed 'Allow', 'Block' -Where $where -Required
+  Assert-FirewallCatalogValue -Object $Definition -Name 'Enabled' -Allowed 'True', 'False' -Where $where
+  Assert-FirewallCatalogValue -Object $Definition -Name 'Profile' -Allowed 'Any', 'Domain', 'Private', 'Public' -Where $where
+}
+
+function Assert-FirewallCatalog {
+  param($Catalog)
+  Assert-FirewallCatalogKeys -Object $Catalog -Where 'the top level' -Allowed 'Profiles', 'DisableInboundByNameLike', 'EnsureRules'
+  $profiles = Get-ObjProp -Object $Catalog -Name 'Profiles'
+  if ($null -ne $profiles) {
+    Assert-FirewallCatalogKeys -Object $profiles -Where 'Profiles' -Allowed 'Domain', 'Private', 'Public'
+    foreach ($p in $profiles.PSObject.Properties) { Assert-FirewallProfileDefinition -Name $p.Name -Definition $p.Value }
+  }
+  if (@((Get-ObjProp -Object $Catalog -Name 'DisableInboundByNameLike' -Default @()) | Where-Object { $_ -isnot [string] -or [string]::IsNullOrWhiteSpace($_) -or $_ -match '^[*?]+$' }).Count -gt 0) {
+    throw 'Firewall catalog: DisableInboundByNameLike must hold rule names or patterns, and no pattern that matches every rule.'
+  }
+  $index = 0
+  foreach ($rule in @(Get-ObjProp -Object $Catalog -Name 'EnsureRules' -Default @())) { Assert-FirewallRuleDefinition -Index $index -Definition $rule; $index++ }
 }
 
 function Ensure-CatalogDefaults {
@@ -138,117 +147,4 @@ function Ensure-CatalogDefaults {
   $Catalog
 }
 
-function Get-ProfileProp {
-  [CmdletBinding()]
-  param(
-    [Parameter(Mandatory)]$ProfileObject,
-    [Parameter(Mandatory)][string]$PropName,
-    $Default = $null
-  )
-  $property = $ProfileObject.PSObject.Properties[$PropName]
-  if ($property) { return $property.Value }
-  $Default
-}
-
-
-
-
-
-function Get-FirewallProfileDrift {
-  param($ProfileObject, $Definition)
-  $p = $ProfileObject; $Def = $Definition
-  $drift = @()
-  $desired = @{
-    Enabled = [bool](Get-ObjProp -Object $Def -Name 'Enabled' -Default $true)
-    Inbound = [string](Get-ObjProp -Object $Def -Name 'DefaultInbound' -Default 'Block')
-    Outbound = [string](Get-ObjProp -Object $Def -Name 'DefaultOutbound' -Default 'Allow')
-    Notify = [bool](Get-ObjProp -Object $Def -Name 'NotifyOnListen' -Default $false)
-    LogBlocked = Get-ObjProp -Object $Def -Name 'LogDropped' -Default $null
-    LogAllowed = Get-ObjProp -Object $Def -Name 'LogAllowed' -Default $null
-    LogSize = Get-ObjProp -Object $Def -Name 'LogMaxSizeKB' -Default $null
-    LogFile = Expand-EnvPath ([string](Get-ObjProp -Object $Def -Name 'LogFile' -Default ''))
-  }
-  $actual = @{
-    Enabled = Get-ProfileProp -ProfileObject $p -PropName 'Enabled' -Default $null
-    Inbound = Get-ProfileProp -ProfileObject $p -PropName 'DefaultInboundAction' -Default $null
-    Outbound = Get-ProfileProp -ProfileObject $p -PropName 'DefaultOutboundAction' -Default $null
-    Notify = Get-ProfileProp -ProfileObject $p -PropName 'NotifyOnListen' -Default $null
-    LogBlocked = Get-ProfileProp -ProfileObject $p -PropName 'LogBlocked' -Default $null
-    LogAllowed = Get-ProfileProp -ProfileObject $p -PropName 'LogAllowed' -Default $null
-    LogSize = Get-ProfileProp -ProfileObject $p -PropName 'LogMaxSizeKilobytes' -Default $null
-    LogFile = Expand-EnvPath ([string](Get-ProfileProp -ProfileObject $p -PropName 'LogFileName' -Default ''))
-  }
-  $drift += @(Get-FirewallValueDrift -Actual $actual -Desired $desired -Keys @('Enabled','Inbound','Outbound','Notify'))
-  $drift += @(Get-FirewallValueDrift -Actual $actual -Desired $desired -Keys @('LogBlocked','LogAllowed','LogSize','LogFile') -DesiredMustExist)
-  [pscustomobject]@{ Items = $drift; Desired = $desired; Actual = $actual }
-}
-
-function Get-FirewallValueDrift {
-  param($Actual, $Desired, [string[]]$Keys, [switch]$DesiredMustExist)
-  foreach ($key in $Keys) {
-    if ($DesiredMustExist -and $null -eq $Desired[$key]) { continue }
-    if ($null -eq $Actual[$key]) { continue }
-    if ($Actual[$key] -ne $Desired[$key]) {
-      "$key=$($Actual[$key]) != $($Desired[$key])"
-    }
-  }
-}
-
-function Disable-InboundFirewallRule {
-  param($Rule, [string]$Pattern, [string]$PolicyStore, $DecisionContext, [bool]$Apply)
-  $out = @()
-  if ($Rule.Enabled -ne 'True') { return $out }
-  $out += Get-ResultItem -Category InboundRuleDisable -Target $Pattern -Status Drift -Message 'Inbound rule enabled' -Name $Rule.Name -DisplayName $Rule.DisplayName
-  if (-not $Apply) { return $out }
-  $target = "FirewallRule/$($Rule.Name)"
-  if (-not $DecisionContext.ShouldProcess($target, 'Disable inbound rule')) {
-    $out += Get-ResultItem -Category InboundRuleDisable -Target $Pattern -Status Note -Message 'Remediation skipped by ShouldProcess' -Name $Rule.Name -DisplayName $Rule.DisplayName
-    return $out
-  }
-  try {
-    Set-NetFirewallRule -PolicyStore $PolicyStore -Name $Rule.Name -Enabled False | Out-Null
-    $out += Get-ResultItem -Category InboundRuleDisable -Target $Pattern -Status Changed -Message 'Inbound rule disabled' -Name $Rule.Name -DisplayName $Rule.DisplayName
-  } catch {
-    $out += Get-ResultItem -Category InboundRuleDisable -Target $Pattern -Status Error -Message 'Disable failed' -Detail $_.Exception.Message -Name $Rule.Name -DisplayName $Rule.DisplayName
-  }
-  return $out
-}
-
-function Add-MissingFirewallRuleResult {
-  param($RuleSpec, [string]$TargetId, [string]$PolicyStore, $DecisionContext, [bool]$Apply, [hashtable]$RunState)
-  $out = @(Get-ResultItem -Category EnsureRule -Target $TargetId -Status Drift -Message 'Missing rule' -Name $RuleSpec.Name -DisplayName $RuleSpec.DisplayName)
-  if (-not $Apply) { return $out }
-  $target = "FirewallRule/(create)/$TargetId"
-  if (-not $DecisionContext.ShouldProcess($target, 'New-NetFirewallRule')) {
-    $out += Get-ResultItem -Category EnsureRule -Target $TargetId -Status Note -Message 'Remediation skipped by ShouldProcess' -Name $RuleSpec.Name -DisplayName $RuleSpec.DisplayName
-    return $out
-  }
-  try {
-    New-BaselineFirewallRule -RuleSpec $RuleSpec -LocalPolicyStore $PolicyStore -RunState $RunState
-    $out += Get-ResultItem -Category EnsureRule -Target $TargetId -Status Changed -Message 'Rule created' -Name $RuleSpec.Name -DisplayName $RuleSpec.DisplayName
-  } catch {
-    $out += Get-ResultItem -Category EnsureRule -Target $TargetId -Status Error -Message 'Rule create failed' -Detail $_.Exception.Message -Name $RuleSpec.Name -DisplayName $RuleSpec.DisplayName
-  }
-  return $out
-}
-
-function Add-ExistingFirewallRuleResult {
-  param($Rule, $RuleSpec, [string]$TargetId, [string]$PolicyStore, $DecisionContext, [bool]$Apply, [hashtable]$RunState)
-  $drift = Get-BaselineFirewallRuleDrift -Rule $Rule -RuleSpec $RuleSpec -LocalPolicyStore $PolicyStore -RunState $RunState
-  $need = @($drift.Need)
-  if ($need.Count -eq 0) { return @(Get-ResultItem -Category EnsureRule -Target $TargetId -Status OK -Message 'Rule matches baseline' -Name $Rule.Name -DisplayName $Rule.DisplayName) }
-  $out = @(Get-ResultItem -Category EnsureRule -Target $TargetId -Status Drift -Message 'Rule drift detected' -Detail ($need -join ', ') -Name $Rule.Name -DisplayName $Rule.DisplayName)
-  if (-not $Apply) { return $out }
-  $target = "FirewallRule/$($Rule.Name)"
-  if (-not $DecisionContext.ShouldProcess($target, 'Set-NetFirewallRule / Set-NetFirewallPortFilter')) {
-    $out += Get-ResultItem -Category EnsureRule -Target $TargetId -Status Note -Message 'Remediation skipped by ShouldProcess' -Name $Rule.Name -DisplayName $Rule.DisplayName
-    return $out
-  }
-  try {
-    Set-BaselineFirewallRule -Rule $Rule -RuleSpec $RuleSpec -PortFilter $drift.PortFilter -LocalPolicyStore $PolicyStore -RunState $RunState
-    $out += Get-ResultItem -Category EnsureRule -Target $TargetId -Status Changed -Message 'Rule remediated' -Name $Rule.Name -DisplayName $Rule.DisplayName
-  } catch {
-    $out += Get-ResultItem -Category EnsureRule -Target $TargetId -Status Error -Message 'Rule remediation failed' -Detail $_.Exception.Message -Name $Rule.Name -DisplayName $Rule.DisplayName
-  }
-  return $out
-}
+. (Join-Path $PSScriptRoot '18-Firewall-Baseline.rules.ps1')

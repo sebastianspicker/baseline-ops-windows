@@ -215,7 +215,7 @@ function Get-EventLogFiles {
     return [pscustomobject]@{ EventLogDirExists = $false; EventLogs = @() }
   }
   $evtx = Get-ChildItem -LiteralPath $evDir -Filter '*.evtx' -File -ErrorAction SilentlyContinue
-  return [pscustomobject]@{ EventLogDirExists = $true; EventLogs = @($evtx.FullName) }
+  return [pscustomobject]@{ EventLogDirExists = $true; EventLogs = @($evtx | ForEach-Object { $_.FullName }) }
 }
 function Get-KBStatusSummary {
   [CmdletBinding()]
@@ -252,7 +252,7 @@ function Get-KBStatusSummary {
   return [pscustomobject]@{
     KbStatusPath    = $kbStatusPath
     Present         = $true
-    Installed       = @((Get-PropValue -Object $kb -Name 'Installed' -Default @()))
+    Installed       = @((Get-PropValue -Object $kb -Name 'InstalledHotFixIDs' -Default (Get-PropValue -Object $kb -Name 'Installed' -Default @())))
     MissingZeroDay  = @((Get-PropValue -Object $kb -Name 'MissingZeroDay' -Default @()))
     MissingCritical = @((Get-PropValue -Object $kb -Name 'MissingCritical' -Default @()))
     Summary         = (Get-PropValue -Object $kb -Name 'Summary' -Default $null)
@@ -315,9 +315,10 @@ function Get-SupportBundleParserPaths {
   param([string]$SupportDir, [string]$ConfigPath, [string]$ExtractRoot, [string]$ScriptRoot)
   $commonData = Get-SupportBundleCommonDataPath
   if ([string]::IsNullOrWhiteSpace($commonData)) { throw 'CommonApplicationData could not be resolved.' }
-  $defaultSupport = Join-Path (Join-Path $commonData 'BaselineOpsForWindows') SupportBundles
-  $trustedExtract = Join-Path $defaultSupport _extracted
-  $support = $(if ([string]::IsNullOrWhiteSpace($SupportDir)) { $defaultSupport } else { $SupportDir })
+  $bundleRoot = Join-Path (Join-Path $commonData 'BaselineOpsForWindows') SupportBundles
+  $trustedExtract = Join-Path $bundleRoot _extracted
+  # The folder that 09 writes its archives to.
+  $support = $(if ([string]::IsNullOrWhiteSpace($SupportDir)) { Join-Path $bundleRoot support } else { $SupportDir })
   $config = $(if ([string]::IsNullOrWhiteSpace($ConfigPath)) { Join-Path $ScriptRoot support-bundle.json } else { $ConfigPath })
   $extract = $(if ([string]::IsNullOrWhiteSpace($ExtractRoot)) { $trustedExtract } else { $ExtractRoot })
   try { $allowed = [IO.Path]::GetFullPath($extract).Equals([IO.Path]::GetFullPath($trustedExtract),[StringComparison]::OrdinalIgnoreCase) }
@@ -330,7 +331,7 @@ function New-SupportBundleParserState {
     Notes=[System.Collections.Generic.List[string]]::new();Bundle=$null;Summary=$null;Outputs=@();Errors=@()
     WorkDir=$null;WorkDirExists=$false;Proofs=@();EventInfo=[pscustomobject]@{EventLogDirExists=$false;EventLogs=@()}
     KbInfo=[pscustomobject]@{KbStatusPath=$null;Present=$false;Installed=@();MissingZeroDay=@();MissingCritical=@();Summary=$null}
-    LegacyFindings=@();Result=$null
+    LegacyFindings=@();Result=$null;ExplicitConfig=$null
   }
 }
 
@@ -363,11 +364,20 @@ function Initialize-SupportBundleSummaryData {
   }
 }
 
-function Initialize-SupportBundleEvidence {
+function Get-SupportBundleExpectedProofs {
+  # A configuration the operator named wins; otherwise the bundle's own list says what it should hold.
   param($State,[string]$ConfigPath)
+  if ($State.ExplicitConfig) { return @(Get-ExpectedProofFiles $State.ExplicitConfig) }
+  $index=$State.Summary.PSObject.Properties['ExpectedProofs']
+  if ($index) { return @($index.Value | Where-Object { $_ } | ForEach-Object { Split-Path -Path ([string]$_) -Leaf }) }
   $config=Read-JsonFileSafe -Path $ConfigPath
   if (-not $config) { [void]$State.Notes.Add(('Config not loaded; using defaults (ConfigPath={0}).' -f (ConvertTo-SafeDisplayPath $ConfigPath))) }
-  $expected=@(Get-ExpectedProofFiles $config)
+  return @(Get-ExpectedProofFiles $config)
+}
+
+function Initialize-SupportBundleEvidence {
+  param($State,[string]$ConfigPath)
+  $expected=@(Get-SupportBundleExpectedProofs $State $ConfigPath)
   $State.WorkDir=$State.Bundle.WorkDir
   $State.WorkDirExists=[bool]($State.WorkDir -and (Test-Path -LiteralPath $State.WorkDir -PathType Container))
   $searchDir=$(if ($State.WorkDirExists){$State.WorkDir}else{$null})
@@ -451,8 +461,15 @@ function Write-SupportBundleParserSummary {
   Write-ConsoleLine -Text '============================================================' -Role Header
 }
 
+function Read-SupportBundleNamedConfig {
+  param($State,[string]$ConfigPath)
+  try { $State.ExplicitConfig=Read-RequiredJsonFile -Path $ConfigPath -Label 'Support bundle configuration' }
+  catch { Exit-ParserFailure $_.Exception.Message }
+}
+
 function Invoke-SupportBundleParserRun {
-  param($State,[string]$SupportDir,[string]$ConfigPath,[string]$ExtractRoot,[bool]$ForceExtract)
+  param($State,[string]$SupportDir,[string]$ConfigPath,[string]$ExtractRoot,[bool]$ForceExtract,[bool]$ConfigNamed)
+  if($ConfigNamed){Read-SupportBundleNamedConfig $State $ConfigPath}
   $zip=Get-LatestSupportBundleZip $SupportDir
   if(-not$zip){Exit-ParserFailure ("No SupportBundle-*.zip found in: {0}" -f (ConvertTo-SafeDisplayPath $SupportDir))}
   $State.Bundle=Resolve-WorkDirAndSummary -Zip $zip -ExtractRoot $ExtractRoot -ForceExtract:$ForceExtract

@@ -2,6 +2,8 @@
 
 use crate::PlatformError;
 use baselineops_capabilities::DriverIntegrityObservation;
+#[cfg(any(windows, test))]
+use baselineops_capabilities::{BootIntegrityFlags, Observation, parse_bcd_integrity};
 
 /// Observe exact current-loader BCD flags and fixed HVCI registry intent.
 ///
@@ -22,15 +24,20 @@ pub fn audit_driver_integrity() -> Result<DriverIntegrityObservation, PlatformEr
     }
 }
 
+/// `bcdedit` writes the OEM code page when its output is redirected.
+#[cfg(any(windows, test))]
+fn boot_flags_from_output(stdout: &[u8]) -> Observation<BootIntegrityFlags> {
+    crate::oem_text::decode(stdout).map_or(Observation::Unparsed, |text| parse_bcd_integrity(&text))
+}
+
 #[cfg(windows)]
 mod platform {
+    use super::boot_flags_from_output;
     use crate::{
-        NativeArgumentRule, NativeEncoding, NativeExecutableTrust, NativeProcessPolicy,
-        NativeProcessSpec, PlatformError, decode_native_output, policy_registry, run_native,
+        NativeArgumentRule, NativeExecutableTrust, NativeProcessPolicy, NativeProcessSpec,
+        PlatformError, policy_registry, run_native,
     };
-    use baselineops_capabilities::{
-        DriverIntegrityObservation, Observation, PolicyValueSnapshot, parse_bcd_integrity,
-    };
+    use baselineops_capabilities::{DriverIntegrityObservation, Observation, PolicyValueSnapshot};
     use std::collections::BTreeMap;
     use std::ffi::OsString;
     use std::time::Duration;
@@ -76,10 +83,7 @@ mod platform {
                 output_limit: OUTPUT_LIMIT,
             },
         ) {
-            Ok(result) if result.exit_code == 0 => {
-                decode_native_output(&result.stdout, NativeEncoding::Utf16Le)
-                    .map_or(Observation::Unparsed, |text| parse_bcd_integrity(&text))
-            }
+            Ok(result) if result.exit_code == 0 => boot_flags_from_output(&result.stdout),
             Ok(result) => Observation::Failed {
                 exit_code: result.exit_code,
             },
@@ -113,6 +117,20 @@ mod platform {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn default_boot_entry_bytes_report_both_bypasses_as_off() {
+        let output = b"\r\nWindows Boot Loader\r\n-------------------\r\n\
+identifier              {current}\r\npath                    \\Windows\\system32\\winload.efi\r\n\
+nx                      OptIn\r\n";
+        assert_eq!(
+            super::boot_flags_from_output(output),
+            super::Observation::Present(super::BootIntegrityFlags {
+                test_signing: Some(false),
+                no_integrity_checks: Some(false),
+            })
+        );
+    }
+
     #[test]
     fn non_windows_acquisition_is_explicitly_unsupported() {
         #[cfg(not(windows))]

@@ -49,46 +49,22 @@ function Write-AllowlistNotes {
   }
 }
 
-function Initialize-AllowlistUnsupported {
-  param($RunState)
-  $RunState.final = [pscustomobject]@{
-    Timestamp = (Get-Date).ToString("o")
-    ComputerName = $env:COMPUTERNAME
-    Remediate = [bool]$RunState.Remediate
-    SourceJson = $(if ($RunState.ExceptionsPath) {
-        $RunState.ExceptionsPath
-      }
-      else {
-        "(not provided)"
-      })
-    AuditPath = $RunState.AuditPath
-    JsonLoaded = $false
-    JsonError = $null
-    BaselineUsed = 'UnsupportedHost'
-    Notes = @('Skipped: Microsoft Defender allowlist auditing is only supported on Windows hosts.')
-    TotalAdd = 0
-    TotalRemove = 0
-    TotalRejected = 0
-    TotalErrors = 0
-    Result = 'OK_NO_DRIFT'
-    Diffs = @()
-    Results = @()
-    ErrorsFlat = @()
-    PerCategory = @()
+function Get-AllowlistConfiguredPath {
+  param($Config)
+  $entry = $Config.PSObject.Properties['DefenderAllowlistPath']
+  if (-not $entry) { return $null }
+  # A share's owner would decide what Defender ignores, so only the command line may name one.
+  if ($entry.Value -isnot [string] -or [string]::IsNullOrWhiteSpace($entry.Value) -or $entry.Value -match '^\s*[\\/]{2}') {
+    throw 'Configuration file cannot be used: DefenderAllowlistPath must be a local file path.'
   }
-
+  return $entry.Value
 }
 
 function Initialize-AllowlistSource {
   param($RunState)
-  $cfg = Get-Config -Path $RunState.ConfigPath
-  if (-not $RunState.ExceptionsPath) {
-    if ($cfg -and $cfg.DefenderAllowlistPath) {
-      $RunState.ExceptionsPath = [string]$cfg.DefenderAllowlistPath
-    }
-    elseif ($cfg -and $cfg.DefenderAllowListPath) {
-      $RunState.ExceptionsPath = [string]$cfg.DefenderAllowListPath
-    }
+  $cfg = Read-RequiredJsonFile -Path $RunState.ConfigPath
+  if ($cfg -and -not $RunState.ExceptionsPath) {
+    $RunState.ExceptionsPath = Get-AllowlistConfiguredPath -Config $cfg
   }
 
   $RunState.sourceJson = $(if ($RunState.ExceptionsPath) {
@@ -100,49 +76,43 @@ function Initialize-AllowlistSource {
 
 }
 
-function Read-AllowlistDesired {
-  param($RunState)
-  if ($RunState.ExceptionsPath -and (Test-Path -LiteralPath $RunState.ExceptionsPath)) {
-    . Read-AllowlistJsonFile -RunState $RunState
-  }
-  else {
-    $RunState.jsonError = "Allowlist JSON not found."
-    if ($RunState.StrictJson) {
-      throw $RunState.jsonError
+function Assert-AllowlistEntryType {
+  param($Desired)
+  foreach ($section in @($Desired.PSObject.Properties | Where-Object { $_.Name -in 'Defender', 'ASR', 'CFA' })) {
+    foreach ($list in @($section.Value.PSObject.Properties)) {
+      if (@($list.Value | Where-Object { $null -ne $_ -and $_ -isnot [string] }).Count -gt 0) {
+        throw "Allowlist JSON cannot be used: $($section.Name).$($list.Name) must hold strings only."
+      }
     }
-    $RunState.baselineUsed = $RunState.BaselineMode
   }
-
 }
 
-function Read-AllowlistJsonFile {
+function Read-AllowlistDesired {
   param($RunState)
-  try {
-    $raw = Get-BoundedUtf8FileContent -Path $RunState.ExceptionsPath -MaximumBytes 1048576
-    if ([string]::IsNullOrWhiteSpace($raw)) {
-      $RunState.jsonError = "Allowlist JSON file is empty."
-      if ($RunState.StrictJson) {
-        throw $RunState.jsonError
-      }
-      $RunState.baselineUsed = $RunState.BaselineMode
-    }
-    else {
-      $RunState.desired = $raw | ConvertFrom-Json
-      $RunState.jsonLoaded = $true
-    }
-  }
-  catch {
-    $RunState.jsonError = $_.Exception.Message
+  if (-not $RunState.ExceptionsPath) {
+    $RunState.jsonError = 'No allowlist JSON was given.'
     if ($RunState.StrictJson) {
       throw $RunState.jsonError
     }
     $RunState.baselineUsed = $RunState.BaselineMode
+    return
+  }
+  # A list that was asked for but cannot be used is never replaced by a baseline.
+  try {
+    $RunState.desired = Read-RequiredJsonFile -Path $RunState.ExceptionsPath -Label 'Allowlist JSON'
+    Assert-AllowlistEntryType -Desired $RunState.desired
+    $RunState.jsonLoaded = $true
+  }
+  catch {
+    Add-Finding -FindingList $script:Findings -Code 'ASR-AllowlistUnusable' -Severity 'High' -Message $_.Exception.Message
+    throw
   }
 }
 
 function Initialize-AllowlistFallback {
   param($RunState)
   if (-not $RunState.jsonLoaded) {
+    Add-Finding -FindingList $script:Findings -Code 'ASR-NoAllowlist' -Severity 'Medium' -Message "No allow-list was compared; the $($RunState.BaselineMode) baseline was used."
     switch ($RunState.BaselineMode) {
       'Current' {
         $RunState.notes.Add("No usable JSON; baseline applied: desired state equals current state (no changes).")
@@ -163,19 +133,29 @@ function Initialize-AllowlistFallback {
 
 }
 
+function Get-AllowlistDiffs {
+  param($Preference, $Desired)
+  $jDef = $Desired.Defender
+  $jAsr = $Desired.ASR
+  $jCfa = $Desired.CFA
+
+  # Without elevation Defender returns a notice instead of the exclusions.
+  if (Test-IsAdmin) {
+    Diff-Lists -Name 'ExclusionPath'        -Kind 'path'    -Current $Preference.ExclusionPath      -Desired $jDef.ExclusionPaths
+    Diff-Lists -Name 'ExclusionProcess'     -Kind 'process' -Current $Preference.ExclusionProcess   -Desired $jDef.ExclusionProcesses
+    Diff-Lists -Name 'ExclusionExtension'   -Kind 'ext'     -Current $Preference.ExclusionExtension -Desired $jDef.ExclusionExtensions
+    Diff-Lists -Name 'AttackSurfaceReductionOnlyExclusions' -Kind 'path'   -Current $Preference.AttackSurfaceReductionOnlyExclusions -Desired $jAsr.OnlyExclusions
+  }
+  Diff-Lists -Name 'ControlledFolderAccessAllowedApplications' -Kind 'cfaapp' -Current $Preference.ControlledFolderAccessAllowedApplications -Desired $jCfa.AllowedApplications
+  Diff-Lists -Name 'ControlledFolderAccessProtectedFolders'   -Kind 'folder' -Current $Preference.ControlledFolderAccessProtectedFolders   -Desired $jCfa.ProtectedFolders
+}
+
 function Initialize-AllowlistDiffs {
   param($RunState)
-  $jDef = $RunState.desired.Defender
-  $jAsr = $RunState.desired.ASR
-  $jCfa = $RunState.desired.CFA
-
-  $RunState.diffs = @()
-  $RunState.diffs += Diff-Lists -Name 'ExclusionPath'        -Kind 'path'    -Current $RunState.pref.ExclusionPath      -Desired $jDef.ExclusionPaths
-  $RunState.diffs += Diff-Lists -Name 'ExclusionProcess'     -Kind 'process' -Current $RunState.pref.ExclusionProcess   -Desired $jDef.ExclusionProcesses
-  $RunState.diffs += Diff-Lists -Name 'ExclusionExtension'   -Kind 'ext'     -Current $RunState.pref.ExclusionExtension -Desired $jDef.ExclusionExtensions
-  $RunState.diffs += Diff-Lists -Name 'AttackSurfaceReductionOnlyExclusions' -Kind 'path'   -Current $RunState.pref.AttackSurfaceReductionOnlyExclusions -Desired $jAsr.OnlyExclusions
-  $RunState.diffs += Diff-Lists -Name 'ControlledFolderAccessAllowedApplications' -Kind 'cfaapp' -Current $RunState.pref.ControlledFolderAccessAllowedApplications -Desired $jCfa.AllowedApplications
-  $RunState.diffs += Diff-Lists -Name 'ControlledFolderAccessProtectedFolders'   -Kind 'path'   -Current $RunState.pref.ControlledFolderAccessProtectedFolders   -Desired $jCfa.ProtectedFolders
+  if (-not (Test-IsAdmin)) {
+    Add-Finding -FindingList $script:Findings -Code 'ASR-ExclusionsNotVisible' -Severity 'Medium' -Message 'Exclusions could not be checked: reading them needs an elevated session.'
+  }
+  $RunState.diffs = @(Get-AllowlistDiffs -Preference $RunState.pref -Desired $RunState.desired)
 
   $RunState.totalAdd = [int](($RunState.diffs | ForEach-Object { $_.ToAdd.Count } | Measure-Object -Sum).Sum)
   $RunState.totalRem = [int](($RunState.diffs | ForEach-Object { $_.ToRemove.Count } | Measure-Object -Sum).Sum)
@@ -191,12 +171,12 @@ function Invoke-AllowlistDecision {
 
   if (($RunState.totalAdd + $RunState.totalRem + $RunState.totalBad) -eq 0) {
     $RunState.resultCode = "OK_NO_DRIFT"
-    $null = Write-HealthEvent -Id 3200 -Msg "Defender/ASR allowlist OK: no drift. JSON=$($RunState.sourceJson) Audit=$($RunState.AuditPath)" -Level Information
+    Write-HealthEvent -Id 3200 -Msg "Defender/ASR allowlist OK: no drift. JSON=$($RunState.sourceJson) Audit=$($RunState.AuditPath)" -Level Information -Source 'ASR-Defender-Allowlist'
   }
   elseif (-not $RunState.Remediate) {
     $RunState.resultCode = "DRIFT_NO_REMEDIATION"
-    $null = Write-HealthEvent -Id 3210 -Msg "Defender/ASR allowlist drift: add=$($RunState.totalAdd) remove=$($RunState.totalRem) rejected=$($RunState.totalBad) (no remediation). JSON=$($RunState.sourceJson) Audit=$($RunState.AuditPath)" -Level Warning
-    Add-AllowlistDriftFindings -RunState $RunState
+    Write-HealthEvent -Id 3210 -Msg "Defender/ASR allowlist drift: add=$($RunState.totalAdd) remove=$($RunState.totalRem) rejected=$($RunState.totalBad) (no remediation). JSON=$($RunState.sourceJson) Audit=$($RunState.AuditPath)" -Level Warning -Source 'ASR-Defender-Allowlist'
+    Add-AllowlistDriftFindings -Diffs $RunState.diffs
   }
   else {
     . Invoke-AllowlistRemediation -RunState $RunState
@@ -219,12 +199,12 @@ function Assert-AllowlistJsonOrExplicitBaseline {
 }
 
 function Add-AllowlistDriftFindings {
-  param($RunState, [switch]$RejectedOnly)
-  foreach ($d in $RunState.diffs) {
-    if (-not $RejectedOnly -and $d.ToAdd.Count -gt 0) {
+  param($Diffs)
+  foreach ($d in $Diffs) {
+    if ($d.ToAdd.Count -gt 0) {
       Add-Finding -FindingList $script:Findings -Code 'ASR-Drift-Add' -Severity 'Low' -Message "ASR drift (missing): $($d.Name)" -Extra @{ Missing = $d.ToAdd }
     }
-    if (-not $RejectedOnly -and $d.ToRemove.Count -gt 0) {
+    if ($d.ToRemove.Count -gt 0) {
       Add-Finding -FindingList $script:Findings -Code 'ASR-Drift-Remove' -Severity 'Low' -Message "ASR drift (extra): $($d.Name)" -Extra @{ Extra = $d.ToRemove }
     }
     if ($d.Rejected.Count -gt 0) {
@@ -233,22 +213,65 @@ function Add-AllowlistDriftFindings {
   }
 }
 
+function Save-AllowlistPreviousState {
+  param($RunState)
+  if ($RunState.totalRem -eq 0 -or $WhatIfPreference) { return $true }
+  try {
+    $folder = Initialize-ProtectedDirectory -Path (Join-Path $env:ProgramData 'BaselineOpsForWindows/DefenderAllowlist') -Base $env:ProgramData
+    $file = Join-Path $folder ('previous-{0}.json' -f (Get-Date).ToString('yyyyMMdd-HHmmss-fff'))
+    $lists = @($RunState.diffs | ForEach-Object { [pscustomobject]@{ Name = $_.Name; Entries = @($_.Current) } })
+    Save-Json -InputObject $lists -Path $file
+    $RunState.notes.Add("Previous lists saved to $file")
+    return $true
+  }
+  catch {
+    $RunState.backupError = "The current lists could not be saved, so nothing was removed: $($_.Exception.Message)"
+    return $false
+  }
+}
+
+function Confirm-AllowlistResult {
+  param($Result, $After)
+  $missing = @($Result.Added | Where-Object { $After.ToAdd -contains $_ })
+  $kept = @($Result.Removed | Where-Object { $After.ToRemove -contains $_ })
+  $Result.Added = @($Result.Added | Where-Object { $missing -notcontains $_ })
+  $Result.Removed = @($Result.Removed | Where-Object { $kept -notcontains $_ })
+  if ($missing.Count -gt 0) { $Result.Errors = @($Result.Errors) + "Add not in effect for $($Result.Name): $($missing -join ', ')" }
+  if ($kept.Count -gt 0) { $Result.Errors = @($Result.Errors) + "Remove not in effect for $($Result.Name): $($kept -join ', ')" }
+}
+
 function Invoke-AllowlistRemediation {
   param($RunState)
+  $saved = Save-AllowlistPreviousState -RunState $RunState
   foreach ($d in $RunState.diffs) {
-    $RunState.results += Apply-Diff -Diff $d -Remediate:$true
+    $RunState.results += Apply-Diff -Diff $d -Remediate:$true -KeepEntries:(-not $saved)
   }
-  $RunState.errsFlat = @($RunState.results | ForEach-Object { $_.Errors } | Where-Object { $_ -and $_.Length -gt 0 })
-  Add-AllowlistDriftFindings -RunState $RunState -RejectedOnly
+  # Only what Defender reports afterwards counts as changed.
+  $after = @(Get-AllowlistDiffs -Preference (Get-MpPreference -ErrorAction Stop) -Desired $RunState.desired)
+  foreach ($result in $RunState.results) {
+    Confirm-AllowlistResult -Result $result -After ($after | Where-Object Name -eq $result.Name)
+  }
+  $RunState.errsFlat = @(@($RunState.backupError) + @($RunState.results | ForEach-Object { $_.Errors }) | Where-Object { $_ })
+  Add-AllowlistDriftFindings -Diffs $after
+  . Complete-AllowlistRemediation -RunState $RunState -After $after
+}
 
+function Complete-AllowlistRemediation {
+  param($RunState, $After)
+  $counts = "add=$($RunState.totalAdd) remove=$($RunState.totalRem) rejected=$($RunState.totalBad)"
+  $where = "JSON=$($RunState.sourceJson) Audit=$($RunState.AuditPath)"
   if ($RunState.errsFlat.Count -gt 0) {
     $RunState.resultCode = "REMEDIATION_ERRORS"
     Add-Finding -FindingList $script:Findings -Code 'ASR-RemediationErrors' -Severity 'High' -Message 'Defender allowlist remediation reported errors.' -Extra @{ Errors = @($RunState.errsFlat) }
-    $null = Write-HealthEvent -Id 3210 -Msg ("Defender/ASR allowlist sync completed with errors. add=$($RunState.totalAdd) remove=$($RunState.totalRem) rejected=$($RunState.totalBad) JSON=$($RunState.sourceJson) Audit=$($RunState.AuditPath)`r`nErrors: " + ($RunState.errsFlat -join ' | ')) -Level Error
+    Write-HealthEvent -Id 3210 -Msg ("Defender/ASR allowlist sync completed with errors. $counts $where`r`nErrors: " + ($RunState.errsFlat -join ' | ')) -Level Error -Source 'ASR-Defender-Allowlist'
+  }
+  elseif (@($After | Where-Object { $_.ToAdd.Count -or $_.ToRemove.Count }).Count -gt 0) {
+    $RunState.resultCode = "DRIFT_NO_REMEDIATION"
+    Write-HealthEvent -Id 3210 -Msg "Defender/ASR allowlist drift remains: $counts $where" -Level Warning -Source 'ASR-Defender-Allowlist'
   }
   else {
     $RunState.resultCode = "REMEDIATION_OK"
-    $null = Write-HealthEvent -Id 3200 -Msg "Defender/ASR allowlist sync OK. add=$($RunState.totalAdd) remove=$($RunState.totalRem) rejected=$($RunState.totalBad) JSON=$($RunState.sourceJson) Audit=$($RunState.AuditPath)" -Level Information
+    Write-HealthEvent -Id 3200 -Msg "Defender/ASR allowlist sync OK. $counts $where" -Level Information -Source 'ASR-Defender-Allowlist'
   }
 }
 
@@ -291,7 +314,8 @@ function Initialize-AllowlistResult {
 function Initialize-AllowlistFailure {
   param($RunState)
   $msg = "Defender/ASR allowlist failed: $($_.Exception.Message)"
-  $null = Write-HealthEvent -Id 3210 -Msg $msg -Level Error
+  Write-HealthEvent -Id 3210 -Msg $msg -Level Error -Source 'ASR-Defender-Allowlist'
+  Add-Finding -FindingList $script:Findings -Code 'ASR-Failed' -Severity 'High' -Message $msg
 
   $RunState.final = [pscustomobject]@{
     Timestamp = (Get-Date).ToString("o")
@@ -331,7 +355,7 @@ function Invoke-AllowlistRun {
     }
 
     Assert-AllowlistRemediationPreconditions -RunState $RunState
-    $RunState.pref = Get-MpPreference
+    $RunState.pref = Get-MpPreference -ErrorAction Stop
 
     . Initialize-AllowlistSource -RunState $RunState
     $RunState.jsonLoaded = $false
@@ -342,6 +366,8 @@ function Invoke-AllowlistRun {
 
     . Read-AllowlistDesired -RunState $RunState
     Assert-AllowlistJsonOrExplicitBaseline -RunState $RunState
+    # Registering the source is a change, so it waits until the input is known to be usable.
+    Initialize-AllowlistEventSource
     . Initialize-AllowlistFallback -RunState $RunState
     . Initialize-AllowlistDiffs -RunState $RunState
     . Invoke-AllowlistDecision -RunState $RunState
@@ -358,28 +384,8 @@ function Invoke-AllowlistRun {
 }
 
 function Initialize-AllowlistEventSource {
-  if (-not (Ensure-EventSource)) {
-    Write-Warning "EventSource could not be registered. EventLog tracing will be unavailable."
-  }
+  $null = Ensure-EventSource -Source 'ASR-Defender-Allowlist' -Mode $Mode -WhatIf:$WhatIfPreference
 
-}
-
-function Write-AllowlistUnsupported {
-  param($RunState)
-  . Initialize-AllowlistUnsupported -RunState $RunState
-  Write-AuditJson -Path $RunState.AuditPath -Object $RunState.final
-  Write-AllowlistConsole -RunState $RunState
-  $unsupportedResult = if ($Strict) {
-    'FAIL'
-  }
-  else {
-    'WARN'
-  }
-  $v2Result = Get-V2ResultObject -ScriptName '01-ASR-Defender-Allowlist.ps1' -Mode $Mode -Result $unsupportedResult -Findings @() -Summary $RunState.final -Metadata @{ UnsupportedHost = $true }
-  Write-ResultObject -ResultObject $v2Result -OutputFormat $OutputFormat -OutputPath $OutputPath
-  if ($PassThru) {
-    $v2Result
-  }
 }
 
 function New-AllowlistRunState {
@@ -400,6 +406,7 @@ function New-AllowlistRunState {
     errsFlat = $null
     pref = $null
     notes = $null
+    backupError = $null
     BaselineExplicit = $null
     ConfigPath = $null
     ExceptionsPath = $null

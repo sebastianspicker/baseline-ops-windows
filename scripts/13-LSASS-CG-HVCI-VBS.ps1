@@ -22,7 +22,8 @@
 
 .PARAMETER Strict
   Controls pass/fail semantics:
-  - When Strict is True, the script is compliant only if VBS is running AND Credential Guard and HVCI are running.
+  - When Strict is True, the script is compliant only if VBS is running AND Credential Guard and HVCI are running,
+    and Windows logged since the last start that LSASS runs as a protected process (System log, WinInit event 12).
   - When Strict is False, the script accepts "configured" (registry or runtime configured) even if not currently running.
   - When Strict is omitted, the configuration's Strict value applies (built-in default: True), and an unsupported
     (non-Windows) host reports WARN; passing -Strict:$true reports FAIL there, as for every other capability.
@@ -36,12 +37,18 @@
 
 .PARAMETER ConfigPath
   Optional path to a JSON configuration file to override defaults such as:
-  - EventSource / EventLog name
   - Strict / RequireBlockList default behavior
-  - Baseline registry values applied by Remediate mode
+  - Baseline registry values applied by Remediate mode (whole numbers)
   - Console output colors
 
-  If the JSON file is missing or invalid, the script continues with built-in defaults.
+  A file that is missing or invalid, or that holds a value of the wrong type or an unknown value, ends the run as
+  FAIL before anything is read or changed. Health events always go to the Application log as WinSecBaseline.
+
+  LSA protection (Baseline_LsaPpl_RunAsPPL: 1 = with UEFI lock, 2 = without) and Credential Guard
+  (Baseline_CredentialGuard_LsaCfgFlags: 1 = with UEFI lock, 2 = without): a UEFI lock cannot be undone through
+  the registry. The default is 2, and an existing 1 or 2 is left as it is. Only a value in this file changes one
+  into the other. Before build 22621 LSA protection works only with the lock, so without Baseline_LsaPpl_RunAsPPL
+  in this file the script does not enable it there.
 
 .INPUTS
   None. This script does not accept pipeline input.
@@ -149,6 +156,8 @@ function Import-CredentialServices {
   Import-Module (Join-Path $script:LibPath 'Registry.psm1') -Force -DisableNameChecking
   Import-Module (Join-Path $script:LibPath 'EventLog.psm1') -Force
   Import-Module (Join-Path $script:LibPath 'Results.psm1') -Force
+  Import-Module (Join-Path $script:LibPath 'Validation.psm1') -Force
+  Import-Module (Join-Path $script:LibPath 'JsonCatalog.psm1') -Force
   Import-Module (Join-Path $script:LibPath Serialization.psm1) -Force
 
 }
@@ -223,16 +232,7 @@ Invoke-CredentialAudit -RunState $RunState
 
 function Get-CredentialResultToken {
   param($RunState)
-  $token = if ($RunState.result.ExitCode -ne 0) {
-    'FAIL'
-  }
-  elseif ($script:Findings.Count -gt 0) {
-    'WARN'
-  }
-  else {
-    'OK'
-  }
-  return $token
+  return Get-OpenFindingResultToken -Findings @($script:Findings) -Strict:$Strict -Failed:($RunState.result.ExitCode -ne 0)
 }
 
 function Write-CredentialV2Result {

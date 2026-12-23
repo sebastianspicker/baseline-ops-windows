@@ -37,6 +37,13 @@ function Assert-CopyLocalDestinationArgument {
   if ([string]::IsNullOrWhiteSpace($RunState.DestinationRoot)) {
     throw 'DestinationRoot is required; pass the protected installation root explicitly.'
   }
+  # A relative path would mean the process folder here and the PowerShell location later.
+  if (-not [System.IO.Path]::IsPathRooted($RunState.DestinationRoot) -or $RunState.DestinationRoot -match '^[A-Za-z]:(?![\\/])') {
+    throw 'DestinationRoot must be a full path.'
+  }
+  if (-not (Test-LocalDrivePath -Path $RunState.DestinationRoot)) {
+    throw 'DestinationRoot must be on a local drive: on a network share another computer decides who may write.'
+  }
   $destRootFull = [System.IO.Path]::GetFullPath($RunState.DestinationRoot)
   $destVolumeRoot = [System.IO.Path]::GetPathRoot($destRootFull)
   $separatorChars = @([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar)
@@ -59,89 +66,93 @@ function Assert-CopyLocalCloneOverlap {
 
 }
 
-function Write-CopyLocalSkipped {
-  param($RunState)
-  $RunState.resultToken = 'WARN'
-  if ($RunState.Strict) {
-    $RunState.resultToken = 'FAIL'
-  }
-  $v2Result = Get-V2ResultObject `
-    -ScriptName '00-Copy-Local.ps1' `
-    -Mode $RunState.Mode `
-    -Result $RunState.resultToken `
-    -Findings @([pscustomobject]@{
-      Code = 'COPY-LOCAL-EXECUTION-SKIPPED'
-      Severity = 'Info'
-      Message = 'Repository synchronization was skipped by WhatIf or confirmation.'
-    }) `
-    -Summary ([pscustomobject]@{ DestinationRoot = $RunState.DestinationRoot
-      RepoPath = $RunState.RepoPath
-      Executed = $false
-    }) `
-    -Metadata @{}
+function Write-CopyLocalResult {
+  param($RunState, [object[]]$Findings, $Summary)
+  $v2Result = Get-V2ResultObject -ScriptName '00-Copy-Local.ps1' -Mode $RunState.Mode -Result $RunState.resultToken `
+    -Findings $Findings -Summary ([pscustomobject]$Summary) -Metadata @{}
   Write-ResultObject -ResultObject $v2Result -OutputFormat $RunState.OutputFormat -OutputPath $RunState.OutputPath
   if ($RunState.PassThru) {
     $v2Result
   }
+}
 
+function Write-CopyLocalSkipped {
+  param($RunState)
+  $RunState.resultToken = if ($RunState.Strict) { 'FAIL' } else { 'WARN' }
+  $finding = if ($RunState.Mode -ne 'Remediate') {
+    @{ Code = 'COPY-LOCAL-AUDIT-ONLY'; Message = 'Nothing was installed: Audit only checks the arguments. Use -Mode Remediate to install.' }
+  } else {
+    @{ Code = 'COPY-LOCAL-EXECUTION-SKIPPED'; Message = 'Nothing was installed: WhatIf was used or the confirmation was declined.' }
+  }
+  Write-CopyLocalResult -RunState $RunState -Findings @([pscustomobject]@{ Code = $finding.Code; Severity = 'Medium'; Message = $finding.Message }) `
+    -Summary ([ordered]@{ DestinationRoot = $RunState.DestinationRoot; RepoPath = $RunState.RepoPath; Executed = $false; DeploymentCommitted = $false })
+}
+
+function Get-CopyLocalLeftoverFinding {
+  param($RunState)
+  if ($RunState.leftovers.Count -eq 0) {
+    return
+  }
+  return [pscustomobject]@{
+    Code = 'COPY-LOCAL-TEMPORARY-RESIDUE'
+    Severity = 'Medium'
+    Message = "Temporary folders could not be removed: $($RunState.leftovers -join ', ')"
+    Data = [pscustomobject]@{ Residue = $RunState.leftovers }
+  }
 }
 
 function Write-CopyLocalSuccess {
   param($RunState)
   Write-UiLine "Installed scripts/ and lib/ from commit $($RunState.resolvedCommit) to $($RunState.DestinationRoot)"
-  $v2Result = Get-V2ResultObject `
-    -ScriptName '00-Copy-Local.ps1' `
-    -Mode $RunState.Mode `
-    -Result $RunState.resultToken `
-    -Findings $RunState.findings `
-    -Summary ([pscustomobject]@{
+  $findings = @($RunState.findings) + @(Get-CopyLocalLeftoverFinding -RunState $RunState)
+  $RunState.resultToken = Get-CopyLocalSuccessToken -Findings $findings -Strict $RunState.Strict
+  Write-CopyLocalResult -RunState $RunState -Findings $findings -Summary ([ordered]@{
       DestinationRoot = $RunState.DestinationRoot
       RepoPath = $RunState.RepoPath
       RepoRef = $RunState.RepoRef
       Commit = $RunState.resolvedCommit
       DeploymentCommitted = $true
       BackupResidue = $RunState.backupResidue
-    }) `
-    -Metadata @{}
-  Write-ResultObject -ResultObject $v2Result -OutputFormat $RunState.OutputFormat -OutputPath $RunState.OutputPath
-  if ($RunState.PassThru) {
-    $v2Result
-  }
+    })
+}
 
+function Get-CopyLocalSuccessToken {
+  param([object[]]$Findings, [bool]$Strict)
+  if ($Findings.Count -eq 0) {
+    return 'OK'
+  }
+  if ($Strict) {
+    return 'FAIL'
+  }
+  return 'WARN'
 }
 
 function Write-CopyLocalFailure {
   param($RunState, $ErrorRecord)
   $errorMessage = $ErrorRecord.Exception.Message
   $RunState.resultToken = 'FAIL'
-  $failureFindings = New-Object System.Collections.Generic.List[object]
-  [void]$failureFindings.Add([pscustomobject]@{
-      Code = 'COPY-LOCAL-TERMINAL-FAIL'
+  $findings = @([pscustomobject]@{ Code = 'COPY-LOCAL-TERMINAL-FAIL'; Severity = 'High'; Message = $errorMessage })
+  if ($RunState.deploymentCommitted) {
+    $findings += [pscustomobject]@{
+      Code = 'COPY-LOCAL-COMMITTED-WITH-ERROR'
       Severity = 'High'
-      Message = $errorMessage
-    })
+      Message = "The new version from commit $($RunState.resolvedCommit) is installed in $($RunState.DestinationRoot); a later step failed."
+    }
+  }
   if ($RunState.rollbackResidue.Count -gt 0) {
-    [void]$failureFindings.Add([pscustomobject]@{
-        Code = 'COPY-LOCAL-DEPLOYMENT-ROLLBACK-RESIDUE'
-        Severity = 'High'
-        Message = 'Deployment rollback could not prove every target invariant; affected targets and retained backups are recorded in Data.'
-        Data = [pscustomobject]@{ RollbackResidue = $RunState.rollbackResidue }
-      })
+    $findings += [pscustomobject]@{
+      Code = 'COPY-LOCAL-DEPLOYMENT-ROLLBACK-RESIDUE'
+      Severity = 'High'
+      Message = 'Deployment rollback could not prove every target invariant; affected targets and retained backups are recorded in Data.'
+      Data = [pscustomobject]@{ RollbackResidue = $RunState.rollbackResidue }
+    }
   }
-  $v2Result = Get-V2ResultObject `
-    -ScriptName '00-Copy-Local.ps1' `
-    -Mode $RunState.Mode `
-    -Result $RunState.resultToken `
-    -Findings $failureFindings.ToArray() `
-    -Summary ([pscustomobject]@{ Error = $errorMessage
+  $findings += @(Get-CopyLocalLeftoverFinding -RunState $RunState)
+  Write-CopyLocalResult -RunState $RunState -Findings $findings -Summary ([ordered]@{
+      Error = $errorMessage
+      DeploymentCommitted = [bool]$RunState.deploymentCommitted
       RollbackResidue = $RunState.rollbackResidue
-    }) `
-    -Metadata @{}
-  Write-ResultObject -ResultObject $v2Result -OutputFormat $RunState.OutputFormat -OutputPath $RunState.OutputPath
-  if ($RunState.PassThru) {
-    $v2Result
-  }
-
+    })
 }
 
 function Clear-CopyLocalRun {
@@ -193,6 +204,7 @@ function New-CopyLocalRunState {
   $RunState.destinationCreatedPaths = New-Object System.Collections.Generic.List[string]
   $RunState.deploymentCommitted = $false
   $RunState.rollbackResidue = @()
+  $RunState.leftovers = @()
   $RunState.gitEnvironmentSnapshot = New-Object System.Collections.Generic.List[object]
   $RunState.gitEnvironmentActive = $false
   return $RunState
@@ -203,6 +215,9 @@ function Remove-CopyLocalTemporaryDirectories {
   foreach ($path in @($RunState.deployStage, $RunState.hooksPath, $RunState.clonePath)) {
     if (-not [string]::IsNullOrWhiteSpace($path) -and (Test-Path -LiteralPath $path)) {
       Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction SilentlyContinue
+      if (Test-Path -LiteralPath $path) {
+        $RunState.leftovers += $path
+      }
     }
   }
 }

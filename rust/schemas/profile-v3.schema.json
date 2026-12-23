@@ -77,7 +77,10 @@
     },
     "CapabilityId": {
       "description": "A bounded, non-empty capability key (for example `defender.health`).",
-      "type": "string"
+      "type": "string",
+      "maxLength": 128,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9._-]+$"
     },
     "ProfileDefaultsV3": {
       "description": "Profile-wide execution defaults that never authorize mutation or output paths.",

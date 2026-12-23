@@ -201,15 +201,16 @@ pub struct RemoteGuardrailsObservation {
 }
 
 impl RemoteGuardrailsObservation {
-    /// Returns whether every field needed for a fixed registry plan is present.
+    /// Returns whether every field needed for a fixed registry plan is known.
+    ///
+    /// An absent value is a known state; only a failed or unusable read is not.
     ///
     /// Service and listener indicators are intentionally not plan prerequisites:
     /// no proposed change starts, stops, or otherwise controls a service, and no
     /// local observation can prove remote reachability.
     #[must_use]
     pub fn registry_plan_evidence_is_complete(&self) -> bool {
-        matches!(self.remote_surface.rdp_enabled, Observation::Present(_))
-            && self.dword_registry_evidence_is_complete()
+        is_known(&self.remote_surface.rdp_enabled) && self.dword_registry_evidence_is_complete()
     }
 
     fn dword_registry_evidence_is_complete(&self) -> bool {
@@ -223,10 +224,12 @@ impl RemoteGuardrailsObservation {
             &self.allow_unsolicited_remote_assistance,
             &self.remote_assistance_ticket_lifetime,
         ];
-        values
-            .iter()
-            .all(|value| matches!(value, Observation::Present(_)))
+        values.iter().all(|value| is_known(value))
     }
+}
+
+const fn is_known<T>(value: &Observation<T>) -> bool {
+    matches!(value, Observation::Present(_) | Observation::Missing)
 }
 
 /// One fixed desired field that differs from retained observation evidence.
@@ -391,7 +394,7 @@ fn evaluate_remote_assistance_fields(
 ///
 /// # Errors
 ///
-/// Returns an error when any required fixed registry value is missing, denied,
+/// Returns an error when any required fixed registry value is denied, failed,
 /// or unparsed. The caller must not turn incomplete evidence into a plan.
 pub fn build_remote_guardrails_plan(
     observation: RemoteGuardrailsObservation,
@@ -438,6 +441,14 @@ fn assess_bool(
             findings.push(drift_finding(label, json!(actual), desired.into()));
             record_drift(drift, field, desired.into());
         }
+        Observation::Missing => {
+            findings.push(drift_finding(
+                label,
+                serde_json::Value::Null,
+                desired.into(),
+            ));
+            record_drift(drift, field, desired.into());
+        }
         state => {
             findings.push(incomplete_finding(label, state));
             record_drift(drift, field, desired.into());
@@ -462,6 +473,10 @@ fn assess_dword(
         )),
         Observation::Present(actual) => {
             findings.push(drift_finding(label, json!(actual), desired));
+            record_drift(drift, field, desired);
+        }
+        Observation::Missing => {
+            findings.push(drift_finding(label, serde_json::Value::Null, desired));
             record_drift(drift, field, desired);
         }
         state => {

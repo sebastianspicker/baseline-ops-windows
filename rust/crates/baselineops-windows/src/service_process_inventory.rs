@@ -45,8 +45,7 @@ mod platform {
         SC_MANAGER_ENUMERATE_SERVICE, SERVICE_QUERY_CONFIG, SERVICE_STATE_ALL, SERVICE_WIN32,
     };
     use windows::Win32::System::Threading::{
-        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
-        QueryFullProcessImageNameW,
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
     };
     use windows::core::PCWSTR;
 
@@ -105,29 +104,27 @@ mod platform {
     unsafe fn process_record(entry: &PROCESSENTRY32W) -> ProcessInventoryRecord {
         let process_id = entry.th32ProcessID;
         let name = nul_terminated(&entry.szExeFile);
-        let handle = match OpenProcess(
-            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ,
-            false,
-            process_id,
-        ) {
+        // The idle (0) and System (4) processes cannot be opened for these queries.
+        if matches!(process_id, 0 | 4) {
+            return unread_process(process_id, name, Observation::NotRun, Observation::NotRun);
+        }
+        let handle = match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process_id) {
             Ok(handle) => handle,
             Err(error) if win32_code(&error) == ERROR_ACCESS_DENIED.0 => {
-                return ProcessInventoryRecord {
+                return unread_process(
                     process_id,
                     name,
-                    cpu_time_100ns: Observation::AccessDenied,
-                    working_set_bytes: Observation::AccessDenied,
-                    image_path: Observation::AccessDenied,
-                };
+                    Observation::AccessDenied,
+                    Observation::AccessDenied,
+                );
             }
             Err(_) => {
-                return ProcessInventoryRecord {
+                return unread_process(
                     process_id,
                     name,
-                    cpu_time_100ns: Observation::Unparsed,
-                    working_set_bytes: Observation::Unparsed,
-                    image_path: Observation::Unparsed,
-                };
+                    Observation::Unparsed,
+                    Observation::Unparsed,
+                );
             }
         };
         let record = ProcessInventoryRecord {
@@ -139,6 +136,21 @@ mod platform {
         };
         let _ = CloseHandle(handle);
         record
+    }
+
+    fn unread_process(
+        process_id: u32,
+        name: String,
+        counter: Observation<u64>,
+        image_path: Observation<String>,
+    ) -> ProcessInventoryRecord {
+        ProcessInventoryRecord {
+            process_id,
+            name,
+            cpu_time_100ns: counter.clone(),
+            working_set_bytes: counter,
+            image_path,
+        }
     }
 
     unsafe fn process_time(handle: windows::Win32::Foundation::HANDLE) -> Observation<u64> {

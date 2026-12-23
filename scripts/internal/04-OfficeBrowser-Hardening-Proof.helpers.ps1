@@ -153,18 +153,18 @@ function Get-EdgeStartupUrlValues {
   param([Parameter(Mandatory)][string]$Path)
 
   $values = @{}
-  try {
-    $properties = Get-ItemProperty -Path $Path -ErrorAction SilentlyContinue
-    if ($properties) {
-      foreach ($property in $properties.PSObject.Properties) {
-        if ($property.Name -match '^\d+$') {
-          $values[$property.Name] = [string]$property.Value
-        }
+  # Only a missing key means an empty list; a refused query stops the run.
+  try { $properties = Get-ItemProperty -Path $Path -ErrorAction Stop }
+  catch {
+    if ($_.CategoryInfo.Category -eq 'ObjectNotFound') { return $values }
+    throw
+  }
+  if ($properties) {
+    foreach ($property in $properties.PSObject.Properties) {
+      if ($property.Name -match '^\d+$') {
+        $values[$property.Name] = [string]$property.Value
       }
     }
-  }
-  catch {
-    Write-Verbose ("Edge startup URL registry read failed for '{0}': {1}" -f $Path, $_.Exception.Message)
   }
   return $values
 }
@@ -198,72 +198,31 @@ function Get-EdgeStartupUrlAuditProofItems {
   return $items
 }
 
-# Removes only numbered startup URL values before rebuilding the desired list,
-# avoiding deletion of unrelated Edge policy values in the same key.
-function Clear-EdgeStartupUrlValues {
+# Writes or removes one numbered startup URL that differs, and reads it back. Other values stay untouched.
+function Set-EdgeStartupUrlValue {
   [CmdletBinding()]
-  param([Parameter(Mandatory)][string]$Path)
+  param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)]$Item)
 
-  try {
-    $properties = Get-ItemProperty -Path $Path -ErrorAction SilentlyContinue
-    if ($properties) {
-      foreach ($property in $properties.PSObject.Properties) {
-        if ($property.Name -match '^\d+$') {
-          try {
-            Remove-ItemProperty -Path $Path -Name $property.Name -ErrorAction Stop
-          }
-          catch {
-            Write-Warning "Could not remove URL property $($property.Name): $($_.Exception.Message)"
-          }
-        }
-      }
-    }
-  }
-  catch {
-    Write-Warning "Could not clear Edge startup URLs for remediation: $($_.Exception.Message)"
-  }
-}
-
-# Applies one startup URL and returns proof for the attempted write so audit and
-# remediation paths share the same evidence shape.
-function Set-EdgeStartupUrlProof {
-  [CmdletBinding()]
-  param(
-    [Parameter(Mandatory)][string]$Path,
-    [Parameter(Mandatory)][string]$Name,
-    [Parameter(Mandatory)][string]$Expected,
-    [switch]$Skipped
-  )
-
-  $changed = $false
+  $name = $Item.Name
+  $remove = $null -eq $Item.Expected
   $message = $null
-  if ($Skipped) {
-    $message = 'Set skipped by confirmation/WhatIf'
+  try {
+    if ($remove) { Remove-ItemProperty -Path $Path -Name $name -ErrorAction Stop }
+    else { New-ItemProperty -Path $Path -Name $name -PropertyType String -Value $Item.Expected -Force -ErrorAction Stop | Out-Null }
   }
-  else {
-    try {
-      Ensure-RegistryKey -Path $Path
-      New-ItemProperty -Path $Path -Name $Name -PropertyType String -Value $Expected -Force -ErrorAction Stop | Out-Null
-      $changed = $true
-    }
-    catch {
-      $message = "Write failed: $($_.Exception.Message)"
-    }
-  }
+  catch { $message = "Write failed: $($_.Exception.Message)" }
 
-  $actual = Get-RegValue -Path $Path -Name $Name
-  $compliant = ($actual -eq $Expected)
+  $actual = Get-RegValue -Path $Path -Name $name
+  $compliant = ($actual -eq $Item.Expected)
   if (-not $message) {
-    if ($compliant -and $changed) {
-      $message = 'Set applied'
-    }
-    elseif (-not $compliant) {
-      $message = 'Set attempted but differs'
-    }
+    $message = if (-not $compliant) { 'Set attempted but differs' }
+    elseif ($remove) { "Removed (was $($Item.Actual))" }
+    elseif ($null -ne $Item.Actual) { "Set applied (was $($Item.Actual))" }
+    else { 'Set applied' }
   }
-  return (Get-ProofItem -Product 'Edge' -Area 'Startup' -Policy 'RestoreOnStartupURLs' -Target $Path -Name $Name -Type String -Expected $Expected -Observation @{ Actual = $actual
+  return (Get-ProofItem -Product 'Edge' -Area 'Startup' -Policy 'RestoreOnStartupURLs' -Target $Path -Name $name -Type String -Expected $Item.Expected -Observation @{ Actual = $actual
       Compliant = $compliant
-      Changed = $changed
+      Changed = $compliant
       Message = $message
     })
 }
@@ -328,7 +287,7 @@ function Get-ResultSummary {
   [CmdletBinding()]
   param(
     [Parameter(Mandatory)][string]$Section,
-    [Parameter(Mandatory)][object[]]$Items
+    [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Items
   )
 
   $all = @($Items | ForEach-Object { Ensure-ProofItemLike $_ })
@@ -368,6 +327,7 @@ function Set-RegValueProof {
   $msg = $null
 
   if (-not $compliant) {
+    $previous = $cur
     if ($Remediate) {
       if (-not $PSCmdlet.ShouldProcess("$Path\$Name", "Set $Type value")) {
         return (Get-ProofItem -Product $Product -Area $Area -Policy $Policy -Target $Path -Name $Name -Type $Type -Expected $expected -Observation @{ Actual = $cur
@@ -382,6 +342,7 @@ function Set-RegValueProof {
       $compliant = $observation.Compliant
       $changed = $observation.Changed
       $msg = $observation.Message
+      if ($compliant -and $null -ne $previous) { $msg = "$msg (was $previous)" }
     }
     else {
       $compliant = $false
@@ -434,32 +395,24 @@ function Ensure-Edge {
 
 function Add-EdgeStartupProof {
   param($Items, [string]$Base, $EdgeCfg, [switch]$Remediate, $DecisionContext)
+  if ($null -eq $EdgeCfg.StartupURLs) { return }   # not in the catalog: not managed
   $urlsKey = Join-Path $base 'RestoreOnStartupURLs'
-  $desiredUrls = Get-EdgeStartupUrlMap -StartupURLs $EdgeCfg.StartupURLs
-
-  if ($Remediate) {
-    if ($DecisionContext.ShouldProcess($urlsKey, 'Reset Edge startup URLs')) {
-      Ensure-RegistryKey -Path $urlsKey
-      Clear-EdgeStartupUrlValues -Path $urlsKey
-    }
-
-    foreach ($name in @($desiredUrls.Keys | Sort-Object { [int]$_ })) {
-      $expected = $desiredUrls[$name]
-      if ($DecisionContext.ShouldProcess("$urlsKey\$name", 'Set Edge startup URL')) {
-        $items.Add((Set-EdgeStartupUrlProof -Path $urlsKey -Name $name -Expected $expected)) | Out-Null
-      }
-      else {
-        $items.Add((Set-EdgeStartupUrlProof -Path $urlsKey -Name $name -Expected $expected -Skipped)) | Out-Null
-      }
-    }
+  $proof = @(Get-EdgeStartupUrlAuditProofItems -Path $urlsKey -DesiredUrls (Get-EdgeStartupUrlMap -StartupURLs $EdgeCfg.StartupURLs) -CurrentUrls (Get-EdgeStartupUrlValues -Path $urlsKey))
+  $drift = @($proof | Where-Object { -not $_.Compliant })
+  if ($Remediate -and $drift.Count -gt 0) {
+    $proof = @($proof | Where-Object { $_.Compliant }) + @(Repair-EdgeStartupUrls -Path $urlsKey -Drift $drift -DecisionContext $DecisionContext)
   }
-  else {
-    $currentUrls = Get-EdgeStartupUrlValues -Path $urlsKey
-    foreach ($item in Get-EdgeStartupUrlAuditProofItems -Path $urlsKey -DesiredUrls $desiredUrls -CurrentUrls $currentUrls) {
-      $items.Add($item) | Out-Null
-    }
-  }
+  foreach ($item in $proof) { $Items.Add($item) | Out-Null }
+}
 
+function Repair-EdgeStartupUrls {
+  param([string]$Path, [object[]]$Drift, $DecisionContext)
+  if (-not $DecisionContext.ShouldProcess($Path, "Change $($Drift.Count) Edge startup URL value(s)")) {
+    foreach ($item in $Drift) { $item.Message = 'Set skipped by confirmation/WhatIf' }
+    return $Drift
+  }
+  Ensure-RegistryKey -Path $Path
+  foreach ($item in $Drift) { Set-EdgeStartupUrlValue -Path $Path -Item $item }
 }
 
 . (Join-Path $PSScriptRoot '04-OfficeBrowser-Hardening-Proof.catalog.ps1')

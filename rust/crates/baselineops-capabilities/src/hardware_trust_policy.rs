@@ -130,6 +130,13 @@ pub fn evaluate_hardware_tpm(
     policy: &HardwareTpmPolicy,
 ) -> HardwareTpmAudit {
     let mut findings = evaluate_tpm(&observation.tpm, policy.minimum_tpm_major);
+    // Only the Win32_Tpm provider knows these states, and it needs elevation.
+    findings.push(finding(
+        "HW-TPMReadinessNotEvaluated",
+        FindingStatus::Warning,
+        Severity::Low,
+        "Whether the TPM is enabled, activated, owned and ready is not evaluated.",
+    ));
     findings.extend(evaluate_secure_boot_findings(
         &observation.secure_boot,
         policy.require_secure_boot,
@@ -355,7 +362,7 @@ mod tests {
             },
             &HardwareTpmPolicy::default(),
         );
-        assert_eq!(audit.findings.len(), 4);
+        assert_eq!(audit.findings.len(), 5);
         assert!(
             audit
                 .findings
@@ -375,6 +382,23 @@ mod tests {
             &SecureBootPolicy {},
         );
         assert_eq!(audit.findings[0].code, "SB-LegacyBIOS");
+        assert_eq!(audit.findings[0].status, FindingStatus::Warning);
+    }
+
+    #[test]
+    fn readiness_of_a_current_tpm_is_reported_as_not_evaluated() {
+        let audit = evaluate_hardware_tpm(
+            HardwareTpmObservation {
+                tpm: Observation::Present(TpmDeviceObservation { major_version: 2 }),
+                secure_boot: secure_boot(Observation::Present(1)),
+                bitlocker: BitLockerObservation {
+                    os_volume_protected: Observation::Present(true),
+                },
+            },
+            &HardwareTpmPolicy::default(),
+        );
+        assert_eq!(audit.findings.len(), 1);
+        assert_eq!(audit.findings[0].code, "HW-TPMReadinessNotEvaluated");
         assert_eq!(audit.findings[0].status, FindingStatus::Warning);
     }
 

@@ -6,22 +6,26 @@
       "number": 1,
       "capability_id": "v3.defender.asr-allowlist",
       "legacy_script": "scripts/01-ASR-Defender-Allowlist.ps1",
-      "source_sha256": "8e748b1e6b810d32697985d7d3ea8f41ffc9e45f52d54ac9c2317200f6d19b29",
+      "source_sha256": "d42c818eed160167d543dd55690704ce219a89a748dfc677363bf0ca2585399d",
       "source_files": [
         {
           "path": "scripts/01-ASR-Defender-Allowlist.ps1",
-          "sha256": "8e748b1e6b810d32697985d7d3ea8f41ffc9e45f52d54ac9c2317200f6d19b29"
+          "sha256": "d42c818eed160167d543dd55690704ce219a89a748dfc677363bf0ca2585399d"
         },
         {
           "path": "scripts/internal/01-ASR-Defender-Allowlist.helpers.ps1",
-          "sha256": "8f3133e0fa2b20c0a1af7938f756fbb899ad958a2ee5882542d43b92ef78aee9"
+          "sha256": "62fc1face738c51635b38435a6ef3fcab3e7f28ea118ffec1fae403e30902e04"
+        },
+        {
+          "path": "scripts/internal/01-ASR-Defender-Allowlist.paths.ps1",
+          "sha256": "6622c6422f93d8b2bb847231af3332b4794f3a99be8edc45cac8b6b48eb6e258"
         },
         {
           "path": "scripts/internal/01-ASR-Defender-Allowlist.runtime.ps1",
-          "sha256": "dabbba7e282b3c6721096214d69961ee768655c62140b4bfdb861295becc46ed"
+          "sha256": "e20ae15ae9cf36bfb40df48e915b7cdb0283a60a88417676df8de75ba2809942"
         }
       ],
-      "source_closure_sha256": "03ae32041b2ba5316c947fb3753c8a252c6b3b87baedc0b5257012a52a56c284",
+      "source_closure_sha256": "a20aa7f805000f82640ecd12736b84a8fbdc84abbbf881ed67d0ce277b78d6cf",
       "fixture_id": "v3.defender.asr-allowlist.neutral",
       "rust_maturity": "code_complete"
     },
@@ -29,30 +33,30 @@
       "number": 2,
       "capability_id": "v3.laps.hygiene",
       "legacy_script": "scripts/02-LAPS-Hygiene.ps1",
-      "source_sha256": "459b91ad13233cb0c161d5d6e0ea151cedc109b85f3c5ec40010a78427879099",
+      "source_sha256": "98d33ca4fc6a6f64561e7b0ff7ef6459c1c95bc79100c68daf2658bbef6b4b69",
       "source_files": [
         {
           "path": "scripts/02-LAPS-Hygiene.ps1",
-          "sha256": "459b91ad13233cb0c161d5d6e0ea151cedc109b85f3c5ec40010a78427879099"
+          "sha256": "98d33ca4fc6a6f64561e7b0ff7ef6459c1c95bc79100c68daf2658bbef6b4b69"
         },
         {
           "path": "scripts/internal/02-LAPS-Hygiene.helpers.ps1",
-          "sha256": "90a68adc5b3c22f88569b5a3cad4accf1bb779e2b7f6dee231f19599830a9473"
+          "sha256": "36aab9c871dce5e17f9e1d1bbe45e94faeb2a8ecb446dad39e85d2ca1c615652"
         },
         {
           "path": "scripts/internal/02-LAPS-Hygiene.observations.ps1",
-          "sha256": "eccb9e333bad927f2ffae77604d6b8c9c54812c7d97d9f309ccd15b4c2393ce8"
+          "sha256": "69dc0f27393e335ff0cd4c2bb130103a2b7683756004fe2d831534a56bda6197"
         },
         {
           "path": "scripts/internal/02-LAPS-Hygiene.presentation.ps1",
-          "sha256": "ba08432fd944c7ab16c5f272dfc8f723448b7e7bf224ac9d38645c6f827a752f"
+          "sha256": "c6af8a2dc7c6774428416b6949e5fe48532d5ea3e89fdcef82ce391e94d34345"
         },
         {
           "path": "scripts/internal/02-LAPS-Hygiene.runtime.ps1",
-          "sha256": "9be2c12bb3f201a4e7efa037996b0a527f3058b187f77e60c4dc49d9de35ce58"
+          "sha256": "c5516cb34f052e6eb16fddc6394447f0ebb4be4905c9ceaf467e5213bd5ff967"
         }
       ],
-      "source_closure_sha256": "61d7d71a56f27ea995c920c6a9a775b42ccb77c3ddf890429bcb7e429c0f60c8",
+      "source_closure_sha256": "2281ebc76fcc4db082df20a606059b321e72d4b0def0ba5547964b6282480e3f",
       "fixture_id": "v3.laps.hygiene.neutral",
       "rust_maturity": "code_complete"
     },
@@ -60,22 +64,26 @@
       "number": 3,
       "capability_id": "v3.local-admins.guardrail",
       "legacy_script": "scripts/03-LocalAdmins-Guardrail.ps1",
-      "source_sha256": "095586bb0c6658faecb1f47068bbea780dd22d874bd090a8991ea7d8b9e50977",
+      "source_sha256": "85c418b87bc297d2398661dd01a81a0ebe92d212c57950ce9fd68525b98b17c0",
       "source_files": [
         {
           "path": "scripts/03-LocalAdmins-Guardrail.ps1",
-          "sha256": "095586bb0c6658faecb1f47068bbea780dd22d874bd090a8991ea7d8b9e50977"
+          "sha256": "85c418b87bc297d2398661dd01a81a0ebe92d212c57950ce9fd68525b98b17c0"
+        },
+        {
+          "path": "scripts/internal/03-LocalAdmins-Guardrail.findings.ps1",
+          "sha256": "a81156414325996f82624cebe98d28fdadd4db3ef4a9ed844407270fbe1f7899"
         },
         {
           "path": "scripts/internal/03-LocalAdmins-Guardrail.helpers.ps1",
-          "sha256": "51db9069ca7acb7fdfb6446b049641b4ab5638be96ce10d6d779f9f5e066c0a8"
+          "sha256": "dbf4e00d847a8fdad174b737a0e87b3dacd9981f7fd0a232150a6ce1ab6611c0"
         },
         {
           "path": "scripts/internal/03-LocalAdmins-Guardrail.runtime.ps1",
-          "sha256": "3faaa97452066da230e838e79bab8ae22605dd44d6df373dac2337178f2159da"
+          "sha256": "118fa5f8ff869711750735a814df728f7f99e6ed790d3e7e5e17e29eee06f11f"
         }
       ],
-      "source_closure_sha256": "aeed4079be33e14c6fb7356bd77ce6170e92b03fe0c765ef166ddf376c5e7534",
+      "source_closure_sha256": "7f3509cd353125f2e540d05465a5f53a1ab915f7ea79be37e31b8d155032dfe0",
       "fixture_id": "v3.local-admins.guardrail.neutral",
       "rust_maturity": "code_complete"
     },
@@ -83,15 +91,15 @@
       "number": 4,
       "capability_id": "v3.office-browser.hardening",
       "legacy_script": "scripts/04-OfficeBrowser-Hardening-Proof.ps1",
-      "source_sha256": "4ac7811e03e7c1fc4f896fd86d8873312a20b4d86ff7c4587ce3c22c53bb6de4",
+      "source_sha256": "3767be79c9e63ddab1b212723eefcfafbe5f9424c992f2d30e615ce26dee90b5",
       "source_files": [
         {
           "path": "scripts/04-OfficeBrowser-Hardening-Proof.ps1",
-          "sha256": "4ac7811e03e7c1fc4f896fd86d8873312a20b4d86ff7c4587ce3c22c53bb6de4"
+          "sha256": "3767be79c9e63ddab1b212723eefcfafbe5f9424c992f2d30e615ce26dee90b5"
         },
         {
           "path": "scripts/internal/04-OfficeBrowser-Hardening-Proof.catalog.ps1",
-          "sha256": "d7634636e0f08c9598c054ecbc41267196700134d42b47c5037dd4a616a292d1"
+          "sha256": "48a5448903411bb88c3409ada435d9f911e46a4d26afd974796c01b668ec13fb"
         },
         {
           "path": "scripts/internal/04-OfficeBrowser-Hardening-Proof.edge.ps1",
@@ -99,26 +107,26 @@
         },
         {
           "path": "scripts/internal/04-OfficeBrowser-Hardening-Proof.firefox.ps1",
-          "sha256": "0fa52669844e49b80f9fe13be06e94d73acf62b7bd89841754ede87b786b7922"
+          "sha256": "381118021b93d459d1fb302be8543c0684f7f1479153cad89777b9b119b8e73c"
         },
         {
           "path": "scripts/internal/04-OfficeBrowser-Hardening-Proof.helpers.ps1",
-          "sha256": "5cf7a84ac4fb019b65eae4fdbb9312b69ebba7e009838bdc52b60b82e4fe713a"
+          "sha256": "ca552b9df91a26365c36955dcc3ac88976fb7afa878f1e287fede8340b003969"
         },
         {
           "path": "scripts/internal/04-OfficeBrowser-Hardening-Proof.office.ps1",
-          "sha256": "81e1c121c9c0f09b003a7842c87caebec207a7907b081b000ec91c770fe244c4"
+          "sha256": "bc2f5bb98012cbc6d66f0e6ea6161196d8872ff9b7c2c3b04498b31e2fe906dd"
         },
         {
           "path": "scripts/internal/04-OfficeBrowser-Hardening-Proof.presentation.ps1",
-          "sha256": "a03863b83f917d49c29ddb139960dc2224f3b684122afb21c38fa5c8e9e5aaa3"
+          "sha256": "08d62c2dac5d0f2ba710689028f7b2e2e552176394e8331ab8668e5e4bbee11b"
         },
         {
           "path": "scripts/internal/04-OfficeBrowser-Hardening-Proof.runtime.ps1",
-          "sha256": "db15487865025b343b98df18c8eb728390fb85eba109f3c29920e6b58c458f16"
+          "sha256": "790dbba2f41e553c060b5a5e54df953bd33c473f16adff00fe5fb53e29f4d040"
         }
       ],
-      "source_closure_sha256": "4ad6200fc452ee290f87eeda4d72ca32535cd42d4434e9c62f191d53ac430b54",
+      "source_closure_sha256": "b9c6d4442beb3f95e784596d942285ce03fa8c4ac89977fa3b4482a5a667a025",
       "fixture_id": "v3.office-browser.hardening.neutral",
       "rust_maturity": "code_complete"
     },
@@ -126,22 +134,22 @@
       "number": 5,
       "capability_id": "v3.windows-update.policy",
       "legacy_script": "scripts/05-WUFB-Proofing.ps1",
-      "source_sha256": "f8f65a33509379d8147aae3642bc33fa43fcef61a0bb7f7137ea3122adcef970",
+      "source_sha256": "0c7177721b5802ec4c29ad3adb066c922b1e31f0f9146b4608ca45dcfe469ab1",
       "source_files": [
         {
           "path": "scripts/05-WUFB-Proofing.ps1",
-          "sha256": "f8f65a33509379d8147aae3642bc33fa43fcef61a0bb7f7137ea3122adcef970"
+          "sha256": "0c7177721b5802ec4c29ad3adb066c922b1e31f0f9146b4608ca45dcfe469ab1"
         },
         {
           "path": "scripts/internal/05-WUFB-Proofing.helpers.ps1",
-          "sha256": "27613ad3adeae97d6d530862520e28621eab504f21fbdd2f90e6043c81a22611"
+          "sha256": "44fd25aee84f331296a5c4625dbd6748a047d802a66c36ff26c60602699d10a1"
         },
         {
           "path": "scripts/internal/05-WUFB-Proofing.runtime.ps1",
-          "sha256": "dcd9b5661c6b3707f3ff06eb37565f6bc432e988e964b6cab565d0eedf9b9952"
+          "sha256": "45640f907564b9931b438e697146ed8c01672ef809b07d09a90c4dce9ffd3c84"
         }
       ],
-      "source_closure_sha256": "a234c0353202a5be53962d2b47678491dc308f7628fafd89dfcc09b3c0ce1012",
+      "source_closure_sha256": "5f48334ff3bd30d6bafad593f48841d71171a5852ca68f1bf98ed09e7e729639",
       "fixture_id": "v3.windows-update.policy.neutral",
       "rust_maturity": "code_complete"
     },
@@ -149,42 +157,42 @@
       "number": 6,
       "capability_id": "v3.update-health.ssu",
       "legacy_script": "scripts/06-UpdateHealth-SSU-Proof.ps1",
-      "source_sha256": "042ebcd7072cfd71c8e54d3c683c15373745201d85f80e7071c1937b710801da",
+      "source_sha256": "e0089cedb9e478b07d182019a9fbaefca848ae203eb59ab0a7bbca68d38c73ba",
       "source_files": [
         {
           "path": "scripts/06-UpdateHealth-SSU-Proof.ps1",
-          "sha256": "042ebcd7072cfd71c8e54d3c683c15373745201d85f80e7071c1937b710801da"
+          "sha256": "e0089cedb9e478b07d182019a9fbaefca848ae203eb59ab0a7bbca68d38c73ba"
         },
         {
           "path": "scripts/internal/06-UpdateHealth-SSU-Proof.helpers.ps1",
-          "sha256": "59c90507186a7447706fa2a24007df88273c493c561eca84300ef3c2b09a89cf"
+          "sha256": "c816f446bd46ffcc22386d0a2ffb21b4fbb08bf9cb220fa9ddc9cb48aebc533a"
         },
         {
           "path": "scripts/internal/06-UpdateHealth-SSU-Proof.runtime.ps1",
-          "sha256": "594598cde3253b603cc810bac0d225aebc677f1db31ed933c959f20238a002ed"
+          "sha256": "cee122e840665ca9e313b4538b4ace98d837cb2d71247420cbe562aeddaaa5cc"
         }
       ],
-      "source_closure_sha256": "a5614c5b8b451b21dcb92ad36309023939f638011ab51aedf11dc53962723faf",
+      "source_closure_sha256": "2da7d1900f74136ab9adc9223fcb76fb048e13decc7b7163a825bf09192b6e85",
       "fixture_id": "v3.update-health.ssu.neutral",
-      "rust_maturity": "code_complete"
+      "rust_maturity": "in_development"
     },
     {
       "number": 7,
       "capability_id": "v3.scheduled-tasks.hygiene",
       "legacy_script": "scripts/07-ScheduledTasks-Hygiene.ps1",
-      "source_sha256": "feb7abe13a5cab1bd6172c53180e9fdac3102cf785d29a04f3f2969ea0db78d9",
+      "source_sha256": "f7fb518a61046ef3783eb45e836c0db70a8a1145da393c98d2fb262fda6b9779",
       "source_files": [
         {
           "path": "scripts/07-ScheduledTasks-Hygiene.ps1",
-          "sha256": "feb7abe13a5cab1bd6172c53180e9fdac3102cf785d29a04f3f2969ea0db78d9"
+          "sha256": "f7fb518a61046ef3783eb45e836c0db70a8a1145da393c98d2fb262fda6b9779"
         },
         {
           "path": "scripts/internal/07-ScheduledTasks-Hygiene.actions.ps1",
-          "sha256": "088b8849edc2bd4842c995d69ea02d83dfcb5a3749b7f5cca6533332f372a2f7"
+          "sha256": "b0b66226fe22550b9c879a874bf16f4ae6f916a27ab4415ed0e190393332fa0e"
         },
         {
           "path": "scripts/internal/07-ScheduledTasks-Hygiene.catalog.ps1",
-          "sha256": "f1d517de29d41815a4bbb055b4af8613b4b9493a1d865d5237b65d8b06e5e3fb"
+          "sha256": "05ef956f9650c24add31c4be242ffe98500da13e1e8613dab1a2d9224cb44f46"
         },
         {
           "path": "scripts/internal/07-ScheduledTasks-Hygiene.helpers.ps1",
@@ -192,45 +200,45 @@
         },
         {
           "path": "scripts/internal/07-ScheduledTasks-Hygiene.observations.ps1",
-          "sha256": "b209de4bdddd1f9407daa8d17034fcdc6b396c37ac62f90b4170175e0da1474a"
+          "sha256": "c6a3b051965a332e5d0c66a5c66cd172bfbefd1b0a197afe2788673178b55f25"
         },
         {
           "path": "scripts/internal/07-ScheduledTasks-Hygiene.runtime.ps1",
-          "sha256": "9c3edb2406301e98cb0c38c14f9603ddd0c128873f1ed95c8705e0e7231289d0"
+          "sha256": "434d593517323e50cf3fc9a8a41bdb60f11d70dfe4509f64a96ccdc28148936b"
         }
       ],
-      "source_closure_sha256": "53c385e0c7358cb3539d328d8c2d71443975da7c3fdb6fcf6d9dc3010ad9b2e5",
+      "source_closure_sha256": "1ad87a7ff675fa40f6b48a84fa421fdfff37227f0babd9961c342230cc9da737",
       "fixture_id": "v3.scheduled-tasks.hygiene.neutral",
-      "rust_maturity": "code_complete"
+      "rust_maturity": "in_development"
     },
     {
       "number": 8,
       "capability_id": "v3.winget.self-heal",
       "legacy_script": "scripts/08-WinGet-SelfHeal.ps1",
-      "source_sha256": "0b9688a4b1ce38c4eed1aa55039df39c946d288cf3b775977de24f6978645ffb",
+      "source_sha256": "f90a4d021833a15eb9995a9bb6ec9c6760e48ad2285d40ecfcbc63782abc7304",
       "source_files": [
         {
           "path": "scripts/08-WinGet-SelfHeal.ps1",
-          "sha256": "0b9688a4b1ce38c4eed1aa55039df39c946d288cf3b775977de24f6978645ffb"
+          "sha256": "f90a4d021833a15eb9995a9bb6ec9c6760e48ad2285d40ecfcbc63782abc7304"
         },
         {
           "path": "scripts/internal/08-WinGet-SelfHeal.install.ps1",
-          "sha256": "539466e3603095d9fd3ea64d924d8e110f9d19982db0461538f3d6fdd1df2fd6"
+          "sha256": "2868a068a85170213e66b3832ad5034277e470af3b37da7ce45d4c4b93df114c"
         },
         {
           "path": "scripts/internal/08-WinGet-SelfHeal.records.ps1",
-          "sha256": "f331d0d2541816d82e1e7f89d0932148fd22ad6ca81967b33e1a3d943c319182"
+          "sha256": "ec460e7b3ecb3f32f63a681ef200e71a2a2fbe128c2c240fc3c5cea2669c533c"
         },
         {
           "path": "scripts/internal/08-WinGet-SelfHeal.runtime.ps1",
-          "sha256": "67f06d75af6ebd6a9b70a884aa0bb1eb1611711f5c88c8299d776fce5c9eac0b"
+          "sha256": "5c16b3ae17ee8274e46feaaf0fff1e2825a8fc9899c0ddce8c79bf45360eaa2f"
         },
         {
           "path": "scripts/internal/08-WinGet-SelfHeal.winget.ps1",
-          "sha256": "6823410ba4a21b7f6dcb6c59ee7a21055fff58c27f2ebde1b755ebcf56c41c1b"
+          "sha256": "43b2097219acf4802586445cc50099e80436b54a04ace4b92ebda4a4a58a32aa"
         }
       ],
-      "source_closure_sha256": "d200cf20eea944eb95e67671128a034d055c4c0eeab4c7fc0961a8522745fb2b",
+      "source_closure_sha256": "1b7bbb1fb946549e898d876f14a03bf6e07e2dfa37353154334fd4e503064659",
       "fixture_id": "v3.winget.self-heal.neutral",
       "rust_maturity": "code_complete"
     },
@@ -238,23 +246,23 @@
       "number": 9,
       "capability_id": "v3.support-bundle.collect",
       "legacy_script": "scripts/09-SupportBundle.ps1",
-      "source_sha256": "509a9ede1b2bdb240fbc782cf123ce627557c2b975bf042e9e39a8a4d65e5dc7",
+      "source_sha256": "caac97841e6a18d6da126d03bc11641a373903e7c72dcdb1816379640eb5dc9f",
       "source_files": [
         {
           "path": "scripts/09-SupportBundle.ps1",
-          "sha256": "509a9ede1b2bdb240fbc782cf123ce627557c2b975bf042e9e39a8a4d65e5dc7"
+          "sha256": "caac97841e6a18d6da126d03bc11641a373903e7c72dcdb1816379640eb5dc9f"
         },
         {
           "path": "scripts/internal/09-SupportBundle.collection.ps1",
-          "sha256": "ac9586886ea8851a1627c2dc480c81f2f38e7de1ab71cb8fd5bb9e12c01ee056"
+          "sha256": "2fe997d0bbb9413361c5cbf735239513a46823f84e4206eb44c59a102b23ac8e"
         },
         {
           "path": "scripts/internal/09-SupportBundle.config.ps1",
-          "sha256": "9188329e8904a91f8763f46d64864b2431dea83ff0b1e444bc8bb7f987319794"
+          "sha256": "26c83028ff29379e14aa7ac1f07b11334d3faa259c1da15af718f3d3da14b93b"
         },
         {
           "path": "scripts/internal/09-SupportBundle.core.ps1",
-          "sha256": "b27326f39fac1990ed42701cf5a51fafdd437706311d3afa05aa2b5cbe731b1d"
+          "sha256": "450a745d469e08bcdd5b180f1bff888ac02492ed19adcc0e9eb29d7e48733c61"
         },
         {
           "path": "scripts/internal/09-SupportBundle.helpers.ps1",
@@ -262,10 +270,10 @@
         },
         {
           "path": "scripts/internal/09-SupportBundle.runtime.ps1",
-          "sha256": "7435ac7bc02b582956ae9b55dc6330d72f61bec7dcffac81008e31b67df5e99b"
+          "sha256": "fa64a7b1a97a6736167d0e649c3cde61a18a3544fa38f2816cac416b922f1d0f"
         }
       ],
-      "source_closure_sha256": "dad49a530312b8abb99dab646727edc8c1fa82ad01df15096e55f4f8bd61b616",
+      "source_closure_sha256": "73ffc1c91938c53baf5c9a59723357936ff092cea0c6e7c5485bee0f232a50aa",
       "fixture_id": "v3.support-bundle.collect.neutral",
       "rust_maturity": "in_development"
     },
@@ -273,22 +281,22 @@
       "number": 10,
       "capability_id": "v3.support-bundle.parse",
       "legacy_script": "scripts/10-SupportBundle-Parser.ps1",
-      "source_sha256": "0f322717769c5b4766228e796847b3b90958e4f2be667cfa526659232af653e8",
+      "source_sha256": "8f6c4a50f7e5a70f8a8eba978ab0f359a2c30ecbea3a1aad9989282b3bd932e6",
       "source_files": [
         {
           "path": "scripts/10-SupportBundle-Parser.ps1",
-          "sha256": "0f322717769c5b4766228e796847b3b90958e4f2be667cfa526659232af653e8"
+          "sha256": "8f6c4a50f7e5a70f8a8eba978ab0f359a2c30ecbea3a1aad9989282b3bd932e6"
         },
         {
           "path": "scripts/internal/10-SupportBundle-Parser.helpers.ps1",
-          "sha256": "bae120ae4f93691cd35a9322e624b3dea3d06dc431b941cbdc7653bc9a777ab1"
+          "sha256": "11edf155f5ec039fe7d948ed2a08ff591493ac716bc6dccd1d246583fd2d31fc"
         },
         {
           "path": "scripts/internal/10-SupportBundle-Parser.runtime.ps1",
-          "sha256": "25fd79b8e195eaf481a5591263619833d0a00ed9e5e25bd6bac39cc54c1253ac"
+          "sha256": "24522901ff58d60509265c234814483615a825450f6e03e201662f33491dad67"
         }
       ],
-      "source_closure_sha256": "efc6d35ffc5dc194a779d607d03e39423c6e9b31299e153e0b57199275d18558",
+      "source_closure_sha256": "586685716498ecde51febd5dc5909860f502afae43353123d8a504bf830913d4",
       "fixture_id": "v3.support-bundle.parse.neutral",
       "rust_maturity": "code_complete"
     },
@@ -296,18 +304,34 @@
       "number": 11,
       "capability_id": "v3.defender.ioc-sweep",
       "legacy_script": "scripts/11-IOC-Sweep-Defender.ps1",
-      "source_sha256": "85503f5fd74888a9eccbcd488ebc400f1e4e8af528586a2ec52cef276ea6124d",
+      "source_sha256": "f23f817cd2729e633edf9d8aabe312ee58f7c155a1ecb7ffe0b2618c5d682580",
       "source_files": [
         {
           "path": "scripts/11-IOC-Sweep-Defender.ps1",
-          "sha256": "85503f5fd74888a9eccbcd488ebc400f1e4e8af528586a2ec52cef276ea6124d"
+          "sha256": "f23f817cd2729e633edf9d8aabe312ee58f7c155a1ecb7ffe0b2618c5d682580"
+        },
+        {
+          "path": "scripts/internal/11-IOC-Sweep-Defender.catalog.ps1",
+          "sha256": "f38a176e93cbc09e8dcd44a3a7ea7b3bb518dfcce85baf1d455d41af933d2167"
+        },
+        {
+          "path": "scripts/internal/11-IOC-Sweep-Defender.defender.ps1",
+          "sha256": "0ba30a517c9069001a25cd84b23c65a601084066b22f3e1a7dd6b96e8a18c715"
         },
         {
           "path": "scripts/internal/11-IOC-Sweep-Defender.helpers.ps1",
-          "sha256": "949dd13e574c2959c23c338bf5f6a195e6ed1ef8584bbdbdba272f4c54cdc751"
+          "sha256": "ac203d53c2fb6156bf41c07e2c9b74580957e9cc530683d51f47784559f025e6"
+        },
+        {
+          "path": "scripts/internal/11-IOC-Sweep-Defender.observations.ps1",
+          "sha256": "ff966c70695f99c7ed2a4dd5f8df0011dd687e49dcde1e264b9e2cd6d03d05cb"
+        },
+        {
+          "path": "scripts/internal/11-IOC-Sweep-Defender.report.ps1",
+          "sha256": "ea1816f7626d7ab04e5b448ef7e388e5de48cf1f4a71a22498998fd3555a357f"
         }
       ],
-      "source_closure_sha256": "395e1d093a7323fff8ca4cf33f26f5c33fe15d5fd41df9ef9c42a7af6d1709ab",
+      "source_closure_sha256": "60a65cb109a648000a92c5c045f8301f7d5537d9bebc0af9250a44d77b3d9e56",
       "fixture_id": "v3.defender.ioc-sweep.neutral",
       "rust_maturity": "in_development"
     },
@@ -315,31 +339,31 @@
       "number": 12,
       "capability_id": "v3.ir.artifact-grabber",
       "legacy_script": "scripts/12-Suspicious-Artifact-Grabber.ps1",
-      "source_sha256": "e98d75c80fae17c4f5fb0f53799c25c6d5eeb8175a07c7a9f58c847f41551287",
+      "source_sha256": "6f25434be79e2aa3718b3eaf94fa9e752a65b1cc424684c6be1a86706b7b5019",
       "source_files": [
         {
           "path": "scripts/12-Suspicious-Artifact-Grabber.ps1",
-          "sha256": "e98d75c80fae17c4f5fb0f53799c25c6d5eeb8175a07c7a9f58c847f41551287"
+          "sha256": "6f25434be79e2aa3718b3eaf94fa9e752a65b1cc424684c6be1a86706b7b5019"
         },
         {
           "path": "scripts/internal/12-Suspicious-Artifact-Grabber.catalog.ps1",
-          "sha256": "bea87285ab0cc346d668239290a4fe074a6ee4d475aeed33d6fe1c71464cec6a"
+          "sha256": "4c945faefcc81579e302a80d25bc7cb7e618484cf1aa26d9ec108e3f72657f58"
         },
         {
           "path": "scripts/internal/12-Suspicious-Artifact-Grabber.collection.ps1",
-          "sha256": "659fcb76179329a0545e4c4c4dfa0fe6d58d83292d7d84cac0bc1b7fc84a29e1"
+          "sha256": "2ac0b8de92419d98e92c2a0768fdc44f73ac79601f366de419cc76fd1242856e"
         },
         {
           "path": "scripts/internal/12-Suspicious-Artifact-Grabber.helpers.ps1",
-          "sha256": "01a6c78bd47ad72d3a33453f596cc08618a11644591a1e0d31375199e33bc0db"
+          "sha256": "53d3efeaa4b0e76b9d1e8bff3e32789127a9278cf29b11c99d66a6a3b4c0c57a"
         },
         {
           "path": "scripts/internal/12-Suspicious-Artifact-Grabber.network.ps1",
-          "sha256": "5bfe9bbb98142137fa139964995534daabafb17c5038c7a376beaa2e43b70738"
+          "sha256": "98050be1db7e50a1d92200e04e67cb83e6268f0659629ec72542bf8ba953e00a"
         },
         {
           "path": "scripts/internal/12-Suspicious-Artifact-Grabber.persistence.ps1",
-          "sha256": "7382166f457ff192d9acb2257ffef8d927181364b8ede15cb72f6c714a505120"
+          "sha256": "90326a56e6afe5483910015bf8770070bf495c7c781da4b0059ce7c231405370"
         },
         {
           "path": "scripts/internal/12-Suspicious-Artifact-Grabber.presentation.ps1",
@@ -347,14 +371,14 @@
         },
         {
           "path": "scripts/internal/12-Suspicious-Artifact-Grabber.process.ps1",
-          "sha256": "ebc23ac4dd36fbf1ed36905946a9a30a38c67bb0bfc529f1aa220d08be3e11a2"
+          "sha256": "8beb4d56d656f8d46cbba5a859851470df7249802e4c069d4272f6d3b04c3c26"
         },
         {
           "path": "scripts/internal/12-Suspicious-Artifact-Grabber.runtime.ps1",
-          "sha256": "4ec3dd6c1d91126ef0dd6e65150ea99c14416e4938407d27df393ec903e57f71"
+          "sha256": "5fcbd0bb9aab2e43659d265b46baf496c287953ac4bb4a40a4e3bf1a05f9a85d"
         }
       ],
-      "source_closure_sha256": "413c592d8b4d44950e7e30bb4f9f772ce34f282cefe6d3cf48fa1e26a263c21f",
+      "source_closure_sha256": "310abbaf7ed642c59d92b0b8b127e228f5392b562adf05f53fdde34d780c9a39",
       "fixture_id": "v3.ir.artifact-grabber.neutral",
       "rust_maturity": "in_development"
     },
@@ -362,23 +386,23 @@
       "number": 13,
       "capability_id": "v3.lsass.vbs-hardening",
       "legacy_script": "scripts/13-LSASS-CG-HVCI-VBS.ps1",
-      "source_sha256": "70188eeb7879c6fc1856c7518d410296780558d1dc2e068d34eb962a6f8b5822",
+      "source_sha256": "4cca9affffed828a325911876d0c23592ae21c21c94460c5e70f5dfbd684b545",
       "source_files": [
         {
           "path": "scripts/13-LSASS-CG-HVCI-VBS.ps1",
-          "sha256": "70188eeb7879c6fc1856c7518d410296780558d1dc2e068d34eb962a6f8b5822"
+          "sha256": "4cca9affffed828a325911876d0c23592ae21c21c94460c5e70f5dfbd684b545"
         },
         {
           "path": "scripts/internal/13-LSASS-CG-HVCI-VBS.helpers.ps1",
-          "sha256": "b4dbf43115d3cb4ff2d37121fdfcafeec7d55c9f26e4c0558d88bbc33e33f5b2"
+          "sha256": "0a090266acd141843e0fd7b85782bd530036cac826973730a6f8706dc091c152"
         },
         {
           "path": "scripts/internal/13-LSASS-CG-HVCI-VBS.observations.ps1",
-          "sha256": "bc751988ddf0b3764230226a970c46215ffcc68a728dc1088df0bd27b72086af"
+          "sha256": "10c052c3dc41009e0788424d430eb6a3ecb6718149e3d6711866c50c12c380e4"
         },
         {
           "path": "scripts/internal/13-LSASS-CG-HVCI-VBS.policy.ps1",
-          "sha256": "f8948ecec2d8214142721f4936b6b45c1eafdf59938d0f98c1472559c7b78c75"
+          "sha256": "ec024f8aecc8810a5495b3460b715a8577c9666af4e9bab354f8fe20c3d876a9"
         },
         {
           "path": "scripts/internal/13-LSASS-CG-HVCI-VBS.presentation.ps1",
@@ -386,14 +410,14 @@
         },
         {
           "path": "scripts/internal/13-LSASS-CG-HVCI-VBS.remediation.ps1",
-          "sha256": "6d74c049c10df2d632f02d921b71827f3838f4725132d83cd3eecda85adbba4c"
+          "sha256": "289922b64ad1af0b8a0b3b2eeff51696fc1c672867e6e9f874259489526fb011"
         },
         {
           "path": "scripts/internal/13-LSASS-CG-HVCI-VBS.runtime.ps1",
-          "sha256": "f98af31d365fd27256ce80b9f278037a517ef7d7079da50c0f99e458c5942746"
+          "sha256": "3b4d390a11a5017eb92f73c1be6ec24dca72fd7c1a828491a44f2eea53821535"
         }
       ],
-      "source_closure_sha256": "a8c10dd4705c81114f07a46236900694b7e438dfce13d41965807a5cb83b5203",
+      "source_closure_sha256": "bad75940e8498b9c74c0399a97962b059f69e6fcb8b8806c5c4638ee10ff88c9",
       "fixture_id": "v3.lsass.vbs-hardening.neutral",
       "rust_maturity": "code_complete"
     },
@@ -401,22 +425,30 @@
       "number": 14,
       "capability_id": "v3.remote-access.guardrails",
       "legacy_script": "scripts/14-SecureRemoteAccessGuardrails.ps1",
-      "source_sha256": "c4eb0ecbdd072ec82f9f14b90facd82bb01d19c7e5c67c45b5adbf035251bdce",
+      "source_sha256": "78ea54a456e0a0f7b8846b90220fc79132b479e8efec10749dfdc2b72a77936c",
       "source_files": [
         {
           "path": "scripts/14-SecureRemoteAccessGuardrails.ps1",
-          "sha256": "c4eb0ecbdd072ec82f9f14b90facd82bb01d19c7e5c67c45b5adbf035251bdce"
+          "sha256": "78ea54a456e0a0f7b8846b90220fc79132b479e8efec10749dfdc2b72a77936c"
+        },
+        {
+          "path": "scripts/internal/14-SecureRemoteAccessGuardrails.catalog.ps1",
+          "sha256": "5a7c6f2c63ce108ff80959bd9f6b9f716ad8971d1ad3c7c08fb340659652e14d"
         },
         {
           "path": "scripts/internal/14-SecureRemoteAccessGuardrails.dependencies.ps1",
-          "sha256": "33a4bc51bf480687d47f25d4f253012d8bdf98a6d98c6a4b62a7421778e5627b"
+          "sha256": "3f044d346537fdca320e84095c57f5b40cd2dad21d64f3e41f789185166e1572"
+        },
+        {
+          "path": "scripts/internal/14-SecureRemoteAccessGuardrails.policy.ps1",
+          "sha256": "c8e48bd6db7569979d65ef4c34acca3c20f755d71e9511553774ae8f8e4d0161"
         },
         {
           "path": "scripts/internal/14-SecureRemoteAccessGuardrails.runtime.ps1",
-          "sha256": "1318d5cfdb3362eda4a8ef332e41c358e0ecbc321d5577c2e4a539bd1a7179a5"
+          "sha256": "0d7de168ba60a3174f1e94c8faed60320239028a49019006f714b97df4aca497"
         }
       ],
-      "source_closure_sha256": "1a3f644613ef97fb69bde121b92520ba898f75212e08d0d9aa03f5ba87054f0a",
+      "source_closure_sha256": "31d9b4c5d1a71f7dc85c7b6917e3053c05c14e4cafd7c2a9a3544889cc34f803",
       "fixture_id": "v3.remote-access.guardrails.neutral",
       "rust_maturity": "code_complete"
     },
@@ -424,15 +456,15 @@
       "number": 15,
       "capability_id": "v3.hardware.tpm-posture",
       "legacy_script": "scripts/15-HardwareTPM-Audit.ps1",
-      "source_sha256": "eecca742d2fbd33a9ea4b2ea6dbeb833a60901216e72dcd411930c92c91f1fa2",
+      "source_sha256": "2145656af2b2304db26ebcb8262932979b3675de8cb642ea2734f3ac6e1c46e7",
       "source_files": [
         {
           "path": "scripts/15-HardwareTPM-Audit.ps1",
-          "sha256": "eecca742d2fbd33a9ea4b2ea6dbeb833a60901216e72dcd411930c92c91f1fa2"
+          "sha256": "2145656af2b2304db26ebcb8262932979b3675de8cb642ea2734f3ac6e1c46e7"
         },
         {
           "path": "scripts/internal/15-HardwareTPM-Audit.catalog.ps1",
-          "sha256": "0ef61aef7e7bfbaa22e0f092d72f18b65e082fc122a2a67c285778ca9cf41c80"
+          "sha256": "fc57a68fb4506783c9b09c673eacfce4e7ad342655ee676f76bdbff1742da28e"
         },
         {
           "path": "scripts/internal/15-HardwareTPM-Audit.helpers.ps1",
@@ -440,7 +472,7 @@
         },
         {
           "path": "scripts/internal/15-HardwareTPM-Audit.observations.ps1",
-          "sha256": "fe4c60de5fb4aa2753736b8503126fd9bf49fdbc37e18fd8be83a35f6240d32d"
+          "sha256": "4b125568f54e714a21fc6bdcdfb99b84e0a8311bf7cb37c1567255365e2aa02c"
         },
         {
           "path": "scripts/internal/15-HardwareTPM-Audit.presentation.ps1",
@@ -448,22 +480,22 @@
         },
         {
           "path": "scripts/internal/15-HardwareTPM-Audit.runtime.ps1",
-          "sha256": "ea8cebfcf35fbf96277cd298cef5bf79da878d2f122b269286ac0d7fb2c95beb"
+          "sha256": "26d9dd8b4b14a8463fd164f206a371d76619726f62742125e0e0d001202d06d9"
         }
       ],
-      "source_closure_sha256": "789309a309ee6cafd1ac276ee869bd1ea14d4d6a6d04d7059c5bb1749fa493bc",
+      "source_closure_sha256": "ef1a8c98351192ff430d33294b9c1c7eea2af00a8286f026ecc3b604711e20c7",
       "fixture_id": "v3.hardware.tpm-posture.neutral",
-      "rust_maturity": "code_complete"
+      "rust_maturity": "in_development"
     },
     {
       "number": 16,
       "capability_id": "v3.sysmon.config",
       "legacy_script": "scripts/16-Sysmon-Config-Updater.ps1",
-      "source_sha256": "4273927c4658a088eb4e511063ce68fe6f8cfa3cb4a433238c5b35026e03887c",
+      "source_sha256": "27cac0c7e2a28903d3300dd47f6d3824cd853b36e6fe5026edd3b1121a66ee89",
       "source_files": [
         {
           "path": "scripts/16-Sysmon-Config-Updater.ps1",
-          "sha256": "4273927c4658a088eb4e511063ce68fe6f8cfa3cb4a433238c5b35026e03887c"
+          "sha256": "27cac0c7e2a28903d3300dd47f6d3824cd853b36e6fe5026edd3b1121a66ee89"
         },
         {
           "path": "scripts/internal/16-Sysmon-Config-Updater.dependencies.ps1",
@@ -471,11 +503,11 @@
         },
         {
           "path": "scripts/internal/16-Sysmon-Config-Updater.helpers.ps1",
-          "sha256": "ae4e948667e3584cf931e2306ef66db169ad7c77c5a5e1df4ef9690e7b11f740"
+          "sha256": "e514d724fd24b2285bb54b37e33ea9f460bc21aac2319194afeeeb135ffd4df8"
         },
         {
           "path": "scripts/internal/16-Sysmon-Config-Updater.manifest.ps1",
-          "sha256": "f81c2f5f4176d5ae0f674b088b615ebc1cb4f48e5870e1ee51bf3ca61e060a46"
+          "sha256": "05d5e2c7d5fa636774e444489b95c36e76448c876cce4a8222b081857b6c9a73"
         },
         {
           "path": "scripts/internal/16-Sysmon-Config-Updater.presentation.ps1",
@@ -483,14 +515,14 @@
         },
         {
           "path": "scripts/internal/16-Sysmon-Config-Updater.runtime.ps1",
-          "sha256": "dfe44560d43871d08a9b33b9d6942b054b2a10d7948fddbaa4bb982445f42a84"
+          "sha256": "fe008a3977ed0a0124700942afd5d5dd9adced1e27bcadf72c75b040aaa147ad"
         },
         {
           "path": "scripts/internal/16-Sysmon-Config-Updater.trust.ps1",
-          "sha256": "027721533a43c0b5d038fc3c08a4bf0eec8b1f81ed4a29b410f7991516c28858"
+          "sha256": "1bc67c4a4d93c520fdbc73ca3023c88a2d955364aaa404c5d4205e4cbee07d57"
         }
       ],
-      "source_closure_sha256": "e827b826d67f7cf84f2d116bd0c9c5e7281d795f1a34ec8e4408fa48b18124de",
+      "source_closure_sha256": "30521dde2401981999c41222450a004f69985e75b3659fba663707135436db08",
       "fixture_id": "v3.sysmon.config.neutral",
       "rust_maturity": "code_complete"
     },
@@ -498,22 +530,22 @@
       "number": 17,
       "capability_id": "v3.sysmon.rule-drift",
       "legacy_script": "scripts/17-Sysmon-Rule-Drift-Sensor.ps1",
-      "source_sha256": "66905ee574424fc33f1694314bcad5d086748e26a369495b4e0674228fc6084c",
+      "source_sha256": "042ab20ddf4935a4113f3a0064a6fe927cb911a8b898d75cd2c67e7524d5628b",
       "source_files": [
         {
           "path": "scripts/17-Sysmon-Rule-Drift-Sensor.ps1",
-          "sha256": "66905ee574424fc33f1694314bcad5d086748e26a369495b4e0674228fc6084c"
+          "sha256": "042ab20ddf4935a4113f3a0064a6fe927cb911a8b898d75cd2c67e7524d5628b"
         },
         {
           "path": "scripts/internal/17-Sysmon-Rule-Drift-Sensor.helpers.ps1",
-          "sha256": "dacf00c11494e54890e67af307d5e8edba53021f10b12edfbfa738117c657526"
+          "sha256": "2f5a147ab553c16c7a7ab15521a6e36d37d0f2c397ee6d8ca4d6644ecc3e442a"
         },
         {
           "path": "scripts/internal/17-Sysmon-Rule-Drift-Sensor.runtime.ps1",
-          "sha256": "9aecfc224beafda2010ad05d8ab2014d47066bbd177a7d4abf6140621d386292"
+          "sha256": "617980f39cfeb4fafa87475d3d3248973189052acf2a7eac25c6bcab58b80cce"
         }
       ],
-      "source_closure_sha256": "2e950a69cbc469bb64fc96e57bc976fae3fe89224d2433b606c06943baf1465b",
+      "source_closure_sha256": "67d4e9ca71d2a731dc294d1b4d391ded7aaa1e9d1239d16872ee30d293793e93",
       "fixture_id": "v3.sysmon.rule-drift.neutral",
       "rust_maturity": "code_complete"
     },
@@ -521,18 +553,22 @@
       "number": 18,
       "capability_id": "v3.firewall.baseline",
       "legacy_script": "scripts/18-Firewall-Baseline.ps1",
-      "source_sha256": "aa58fda3503a484aef16422f62a8db04017b95c780108a60394e1b3abe086940",
+      "source_sha256": "2598dc700e67c64453c7bfaf035d892473e0c1a019ea7bfa2437b1fccd5c5b56",
       "source_files": [
         {
           "path": "scripts/18-Firewall-Baseline.ps1",
-          "sha256": "aa58fda3503a484aef16422f62a8db04017b95c780108a60394e1b3abe086940"
+          "sha256": "2598dc700e67c64453c7bfaf035d892473e0c1a019ea7bfa2437b1fccd5c5b56"
         },
         {
           "path": "scripts/internal/18-Firewall-Baseline.helpers.ps1",
-          "sha256": "97941a0010f86bbdedb29c81e3eac9b8f38919fbaec417afd80fad4f2081d707"
+          "sha256": "c83b0233edc02519ff34912667e59fd79390763a24146459ff0286a7ea0993df"
+        },
+        {
+          "path": "scripts/internal/18-Firewall-Baseline.rules.ps1",
+          "sha256": "4de240ce1b46bfcc1f4c34b3fd6fab6627da1e69dd44a16c80db8e0a3196ee1e"
         }
       ],
-      "source_closure_sha256": "487946e574a27b4d7bc84959edb57237bd19431006248737e10f084a4507d794",
+      "source_closure_sha256": "307990887a96394bb90d7bca81eafaafe11482cb8e94bd3886b3ab94d3a0095f",
       "fixture_id": "v3.firewall.baseline.neutral",
       "rust_maturity": "code_complete"
     },
@@ -540,33 +576,37 @@
       "number": 19,
       "capability_id": "v3.software.inventory",
       "legacy_script": "scripts/19-Software-Audit.ps1",
-      "source_sha256": "19a7b81c69a46cee3051f5807c63c658b323c8c56119ee8158b6e19172a01c7f",
+      "source_sha256": "bcc80b6549f8c0f89d8a11d84a27aaf663e86b1d7c66d2274697a8fbfbed1510",
       "source_files": [
         {
           "path": "scripts/19-Software-Audit.ps1",
-          "sha256": "19a7b81c69a46cee3051f5807c63c658b323c8c56119ee8158b6e19172a01c7f"
+          "sha256": "bcc80b6549f8c0f89d8a11d84a27aaf663e86b1d7c66d2274697a8fbfbed1510"
         },
         {
           "path": "scripts/internal/19-Software-Audit.helpers.ps1",
-          "sha256": "3999a8b2d7e46147a00b9e181d47e5ae704656fb013324e4e136481f35e98878"
+          "sha256": "f7276edd9edb45a96b28b7edac240da724df984c64a8d2bcf9ae1cde55a58ac1"
         }
       ],
-      "source_closure_sha256": "21351603f0fc151eba7e8e5fa910acd22fe6ec05c84e9dd4029a917bfe998b51",
+      "source_closure_sha256": "e887f0cc97a85d65ad119d0a6f67dc1c7140720bd0ddaf2d993ec608ca08d03c",
       "fixture_id": "v3.software.inventory.neutral",
-      "rust_maturity": "code_complete"
+      "rust_maturity": "in_development"
     },
     {
       "number": 20,
       "capability_id": "v3.patch.missing",
       "legacy_script": "scripts/20-MissingPatch-Notification.ps1",
-      "source_sha256": "9f4d70ce34a6ed8a196610be1193ea1c0746adf9ad1437d178d5ca4f6c6b2129",
+      "source_sha256": "120b78a1962a867953a6c483755e8616e134b3cffcf152fafcd64bc12ed4272e",
       "source_files": [
         {
           "path": "scripts/20-MissingPatch-Notification.ps1",
-          "sha256": "9f4d70ce34a6ed8a196610be1193ea1c0746adf9ad1437d178d5ca4f6c6b2129"
+          "sha256": "120b78a1962a867953a6c483755e8616e134b3cffcf152fafcd64bc12ed4272e"
+        },
+        {
+          "path": "scripts/internal/20-MissingPatch-Notification.helpers.ps1",
+          "sha256": "a9047de07e9e6d5f72cddc17b2645152e93c2b27ad2acceeb951f889018096c7"
         }
       ],
-      "source_closure_sha256": "086e804b8f1e115346665c32bf3768d3ddfcf8f8d5dc8f025638b57054922a4a",
+      "source_closure_sha256": "4bce24bda2574f88dd319a56e96e09adfad5e0aee5edf583b322da8c8fc8f1d9",
       "fixture_id": "v3.patch.missing.neutral",
       "rust_maturity": "code_complete"
     },
@@ -574,22 +614,30 @@
       "number": 21,
       "capability_id": "v3.network.emergency-isolation",
       "legacy_script": "scripts/21-EmergencyKillSwitch.ps1",
-      "source_sha256": "d5051a6608e989dd133c9814313743aafcc1df9d1290efc6b79830391f65751b",
+      "source_sha256": "877fc1442433ac88e0c4a1370689a6317541a8a946b2cfed77426d1a487deab6",
       "source_files": [
         {
           "path": "scripts/21-EmergencyKillSwitch.ps1",
-          "sha256": "d5051a6608e989dd133c9814313743aafcc1df9d1290efc6b79830391f65751b"
+          "sha256": "877fc1442433ac88e0c4a1370689a6317541a8a946b2cfed77426d1a487deab6"
+        },
+        {
+          "path": "scripts/internal/21-EmergencyKillSwitch.activation.ps1",
+          "sha256": "a131421b9d7b6263111c6d22fb3e650d12289a486cfb7f151055eb9b75b79269"
         },
         {
           "path": "scripts/internal/21-EmergencyKillSwitch.helpers.ps1",
-          "sha256": "30a07a55a27ac60b9b3e17a936ec1ef67345e3cc4bb15e4bf552099e7eeabc3b"
+          "sha256": "9fdcc0d4d912d34fbd97f1325748b3a3dbc756474d05cfa3e864dc87c784c646"
+        },
+        {
+          "path": "scripts/internal/21-EmergencyKillSwitch.rollback.ps1",
+          "sha256": "8056b654e9d08e5bb36c3d8e7ffe34ec20d22de9b02b66a8a7e370c8d70a2eab"
         },
         {
           "path": "scripts/internal/21-EmergencyKillSwitch.runtime.ps1",
-          "sha256": "84a450f57f93bcc77c3acf316e10bd479b46ed9fd575231945c6440d8da539e3"
+          "sha256": "b89ce1a213e4bc111eb85918b77ff4b279e3a23decdba5aedb3370fd212b600a"
         }
       ],
-      "source_closure_sha256": "95c91a67f3f2b0bb31a44a2038c9c9ed5886f4e475d27a2904fcda5bb215fcc6",
+      "source_closure_sha256": "d3b8ff2eb24a7bd8edcd923e7694c7391f9a737856deb24184ac19d611071f52",
       "fixture_id": "v3.network.emergency-isolation.neutral",
       "rust_maturity": "in_development"
     },
@@ -597,18 +645,26 @@
       "number": 22,
       "capability_id": "v3.smb.encryption",
       "legacy_script": "scripts/22-SMB-Encryption-Enforcer.ps1",
-      "source_sha256": "f30ce9d3b5b44c20fbfb507c46badb3f86a219480a8e182e775773ecf6ab960a",
+      "source_sha256": "518b148336dadd50333d4fd61e27c0e96f0e770d5707a653570e7266b5430d90",
       "source_files": [
         {
           "path": "scripts/22-SMB-Encryption-Enforcer.ps1",
-          "sha256": "f30ce9d3b5b44c20fbfb507c46badb3f86a219480a8e182e775773ecf6ab960a"
+          "sha256": "518b148336dadd50333d4fd61e27c0e96f0e770d5707a653570e7266b5430d90"
+        },
+        {
+          "path": "scripts/internal/22-SMB-Encryption-Enforcer.config.ps1",
+          "sha256": "a0f0e83d647588cf3bf4c0c6cf2f12cc81727e6f6ac8ed1a7765fb612b9e54e0"
         },
         {
           "path": "scripts/internal/22-SMB-Encryption-Enforcer.failures.ps1",
           "sha256": "055ad6ae500143d8f0e81a6e0e1ec31ef96fbd5ac27a62b9f3dce414995670b6"
+        },
+        {
+          "path": "scripts/internal/22-SMB-Encryption-Enforcer.remediation.ps1",
+          "sha256": "5aa65c0e909243b6ea0ab31e713775a2c464d3e64ed4b1d2b0203481a0b04ee1"
         }
       ],
-      "source_closure_sha256": "11c9da8543388d12654ed4f4589287abb9e34a48e8b6bb39590f7c719d7c96f9",
+      "source_closure_sha256": "2291061d0c3a5102bbac9d0796186f883e0f992201c78bf7049585e4d10d3896",
       "fixture_id": "v3.smb.encryption.neutral",
       "rust_maturity": "code_complete"
     },
@@ -616,14 +672,14 @@
       "number": 23,
       "capability_id": "v3.bitlocker.operations",
       "legacy_script": "scripts/23-BitLocker-Operations-Audit.ps1",
-      "source_sha256": "8d05b9ec62182d967ceb2a2e8476544bbded84844610db5235726e446c0bdfce",
+      "source_sha256": "e79a14b462cea6a8d3044cd978b3cda09a4d31d0f928d30a98abb54938766f8c",
       "source_files": [
         {
           "path": "scripts/23-BitLocker-Operations-Audit.ps1",
-          "sha256": "8d05b9ec62182d967ceb2a2e8476544bbded84844610db5235726e446c0bdfce"
+          "sha256": "e79a14b462cea6a8d3044cd978b3cda09a4d31d0f928d30a98abb54938766f8c"
         }
       ],
-      "source_closure_sha256": "7137639af16c39d6abc642689710d21b2bc635c047c9b3c61e8d9d0661c8828b",
+      "source_closure_sha256": "a60383c7861ed4d64c5c1a13308ab50db893786253e7301c2ffd7c996ace9ce3",
       "fixture_id": "v3.bitlocker.operations.neutral",
       "rust_maturity": "code_complete"
     },
@@ -631,14 +687,18 @@
       "number": 24,
       "capability_id": "v3.cert.autoenrollment-health",
       "legacy_script": "scripts/24-Cert-AutoEnrollment-Health.ps1",
-      "source_sha256": "0929afe944831a0c59b563f166908efe285e9fa1dad4bd20eab5c0f620a9a0eb",
+      "source_sha256": "3ec1ba3bfd9223e88cfb5076367491b41e36318fdbe2715ff9097d94752783bb",
       "source_files": [
         {
           "path": "scripts/24-Cert-AutoEnrollment-Health.ps1",
-          "sha256": "0929afe944831a0c59b563f166908efe285e9fa1dad4bd20eab5c0f620a9a0eb"
+          "sha256": "3ec1ba3bfd9223e88cfb5076367491b41e36318fdbe2715ff9097d94752783bb"
+        },
+        {
+          "path": "scripts/internal/24-Cert-AutoEnrollment-Health.helpers.ps1",
+          "sha256": "772aa10ca7e99f73ef11287166ca4375935fca0eb828b3cfe258921d91f139e9"
         }
       ],
-      "source_closure_sha256": "33b469121097726e0ad5e54b5ce48466e081cace353f6518edc3ea8d6686ed3b",
+      "source_closure_sha256": "172dd99853f978bf35faa85974abe56609281c9e1a24e5d2234215c9cf0cb70c",
       "fixture_id": "v3.cert.autoenrollment-health.neutral",
       "rust_maturity": "code_complete"
     },
@@ -646,18 +706,18 @@
       "number": 25,
       "capability_id": "v3.winget.configuration",
       "legacy_script": "scripts/25-WinGet-Config-Baseline-Runner.ps1",
-      "source_sha256": "d3d617cdcfd884412b1629193c2fc7bb30b0427caa3dd91cd49518300545ca5f",
+      "source_sha256": "93c37c3909cf27e8829731e24cfa3e26c5d7ca7e8c353a4da6b65dd2697d05d9",
       "source_files": [
         {
           "path": "scripts/25-WinGet-Config-Baseline-Runner.ps1",
-          "sha256": "d3d617cdcfd884412b1629193c2fc7bb30b0427caa3dd91cd49518300545ca5f"
+          "sha256": "93c37c3909cf27e8829731e24cfa3e26c5d7ca7e8c353a4da6b65dd2697d05d9"
         },
         {
           "path": "scripts/internal/25-WinGet-Config-Baseline-Runner.helpers.ps1",
-          "sha256": "ece2a719ea23d15f1977428511f44fdd6530d040f8951c3e8acf70636b4812f1"
+          "sha256": "9aeb76eec2d518639bedbd9dd9d80df48170fcdebe6dc086781ff3da8141be13"
         }
       ],
-      "source_closure_sha256": "32243c8d3c22f7a247eeda1f88ff9d1cb4c1c0b96161793c27aa7fb00d874f7a",
+      "source_closure_sha256": "d9589216f64abd839d86738ac7bd62f9f31b0e37a42039147e56a09dadbf8580",
       "fixture_id": "v3.winget.configuration.neutral",
       "rust_maturity": "code_complete"
     },
@@ -665,18 +725,18 @@
       "number": 26,
       "capability_id": "v3.eventlog.fast-triage",
       "legacy_script": "scripts/26-Get-WinEvent-FastTriage.ps1",
-      "source_sha256": "04134c0f8aae50257a67650cb7c7a17d274409e7b73a909b38cf485c7575a5a0",
+      "source_sha256": "1acddac4b0b4159c77457cee305fc669a1190dd23c1f559988a1be944a3d077d",
       "source_files": [
         {
           "path": "scripts/26-Get-WinEvent-FastTriage.ps1",
-          "sha256": "04134c0f8aae50257a67650cb7c7a17d274409e7b73a909b38cf485c7575a5a0"
+          "sha256": "1acddac4b0b4159c77457cee305fc669a1190dd23c1f559988a1be944a3d077d"
         },
         {
           "path": "scripts/internal/26-Get-WinEvent-FastTriage.helpers.ps1",
-          "sha256": "02dc9e17a764b6df9ebf608b2f073cc109ce97f40b29149e5687c877878853aa"
+          "sha256": "89d76bb4f82ad18b3aa7e0bb49c2d0b0ed7de6b4a80da922e0d5b2bf8c45edf7"
         }
       ],
-      "source_closure_sha256": "043d4e49b231ed64121a5faf7552ed2b68a8317307b03be4bbf738eb999c2253",
+      "source_closure_sha256": "fcfc5c6002a486298ddb2b7a93a8066815696df4fc8ac23822862bade0f43583",
       "fixture_id": "v3.eventlog.fast-triage.neutral",
       "rust_maturity": "code_complete"
     },
@@ -684,14 +744,14 @@
       "number": 27,
       "capability_id": "v3.defender.health",
       "legacy_script": "scripts/27-Defender-Health-Audit.ps1",
-      "source_sha256": "55e7110132ece8b9d871b6c9f50efd4a9736bd88335d0773f0b28d29f41f4ba7",
+      "source_sha256": "310fde0b1e19454091338b42cb521dd63995d4f23a5984cadf826a3e7f7c6a91",
       "source_files": [
         {
           "path": "scripts/27-Defender-Health-Audit.ps1",
-          "sha256": "55e7110132ece8b9d871b6c9f50efd4a9736bd88335d0773f0b28d29f41f4ba7"
+          "sha256": "310fde0b1e19454091338b42cb521dd63995d4f23a5984cadf826a3e7f7c6a91"
         }
       ],
-      "source_closure_sha256": "c79fedfd874923bea5793121c61cb4ecfb236cc94cd132a94fab2ed72d9ee181",
+      "source_closure_sha256": "6b179dd55a526e1ec72d75d3ea29a579b923ff0816243137aa42c73d40cf49c3",
       "fixture_id": "v3.defender.health.neutral",
       "rust_maturity": "code_complete"
     },
@@ -699,14 +759,14 @@
       "number": 28,
       "capability_id": "v3.identity.join",
       "legacy_script": "scripts/28-Join-Identity-Audit.ps1",
-      "source_sha256": "7fc21e44fc950917ad0bb3229adab08dbc626bf71b6dac1303b8baa984ce19f5",
+      "source_sha256": "f89e79ba1c9f0610af7b0fa88ec9e33bbcc77a0f34619fdf16eacd5dd9105f27",
       "source_files": [
         {
           "path": "scripts/28-Join-Identity-Audit.ps1",
-          "sha256": "7fc21e44fc950917ad0bb3229adab08dbc626bf71b6dac1303b8baa984ce19f5"
+          "sha256": "f89e79ba1c9f0610af7b0fa88ec9e33bbcc77a0f34619fdf16eacd5dd9105f27"
         }
       ],
-      "source_closure_sha256": "6b65c9db812c27f660475f4a434ca9dd9da3098ec0eb143fb03c7febb0d1bb10",
+      "source_closure_sha256": "d39e575919e05773cb5a98f86b640b8dc2ff08ee9bc376b02287bf87a675cbe0",
       "fixture_id": "v3.identity.join.neutral",
       "rust_maturity": "code_complete"
     },
@@ -714,14 +774,14 @@
       "number": 29,
       "capability_id": "v3.network.configuration",
       "legacy_script": "scripts/29-Network-Config-Audit.ps1",
-      "source_sha256": "b437200cb7657fdc786e93590710500d5d3dc06fda4546f7d8fd0109cbeac0ad",
+      "source_sha256": "9c0952bb8b08621abe64abaec8de9bd47846d0a6ac811df587f52a21d29ef56b",
       "source_files": [
         {
           "path": "scripts/29-Network-Config-Audit.ps1",
-          "sha256": "b437200cb7657fdc786e93590710500d5d3dc06fda4546f7d8fd0109cbeac0ad"
+          "sha256": "9c0952bb8b08621abe64abaec8de9bd47846d0a6ac811df587f52a21d29ef56b"
         }
       ],
-      "source_closure_sha256": "1c485c26367a733ba2463bf8bca2df4766dfd5247c983205c323684f0786e695",
+      "source_closure_sha256": "049fe6c71b6f213aec68d283912a721833177e48b4445a57b3efcd34e017e250",
       "fixture_id": "v3.network.configuration.neutral",
       "rust_maturity": "code_complete"
     },
@@ -729,14 +789,14 @@
       "number": 30,
       "capability_id": "v3.service-process.inventory",
       "legacy_script": "scripts/30-Service-Process-Audit.ps1",
-      "source_sha256": "a033a55a90fd7be3ed46bda9fc2a4596d2381f74f33f2d0d46ab5559cc51d5e4",
+      "source_sha256": "a8733538b672bbbc115efaff991b4b2930afdf01263865e5b7bcdf38f5c192c7",
       "source_files": [
         {
           "path": "scripts/30-Service-Process-Audit.ps1",
-          "sha256": "a033a55a90fd7be3ed46bda9fc2a4596d2381f74f33f2d0d46ab5559cc51d5e4"
+          "sha256": "a8733538b672bbbc115efaff991b4b2930afdf01263865e5b7bcdf38f5c192c7"
         }
       ],
-      "source_closure_sha256": "d0e3632500542387bad31f708f45071216cb1d73919e71f3365aedbda36ab39b",
+      "source_closure_sha256": "aa62e4510bdfdb672cca9bd60ddafa58760484ba45eb648464243d47d45b4fae",
       "fixture_id": "v3.service-process.inventory.neutral",
       "rust_maturity": "code_complete"
     },
@@ -744,14 +804,30 @@
       "number": 31,
       "capability_id": "v3.powershell.logging",
       "legacy_script": "scripts/31-PowerShell-Logging-Baseline.ps1",
-      "source_sha256": "206259281fd927fad1fb5c205d4a512b18ed223eb0cf0bfde5c2ecc4431ea8d8",
+      "source_sha256": "dc8f4d91d24ee0f763d29a747c44434f1a00bf2abda03fc3a69a4e561346d214",
       "source_files": [
         {
           "path": "scripts/31-PowerShell-Logging-Baseline.ps1",
-          "sha256": "206259281fd927fad1fb5c205d4a512b18ed223eb0cf0bfde5c2ecc4431ea8d8"
+          "sha256": "dc8f4d91d24ee0f763d29a747c44434f1a00bf2abda03fc3a69a4e561346d214"
+        },
+        {
+          "path": "scripts/internal/31-PowerShell-Logging-Baseline.policy.ps1",
+          "sha256": "47f1f84d2eb03513b9a8a0fc641914fc0c7e90db5f4b123850b12555887ef137"
+        },
+        {
+          "path": "scripts/internal/31-PowerShell-Logging-Baseline.remediate.ps1",
+          "sha256": "1a2f9aaf333ec7c92b8b55c3fda2c96e6846c47a57ddeb500e8bd76003d99945"
+        },
+        {
+          "path": "scripts/internal/31-PowerShell-Logging-Baseline.settings.ps1",
+          "sha256": "388511052b8fecd08805e2fab456e8c9d486b72505ec1b1f09a3f3f6461ed0f0"
+        },
+        {
+          "path": "scripts/internal/31-PowerShell-Logging-Baseline.transcript.ps1",
+          "sha256": "0e6da6c91f2d80b9c3f214abd0e67d6c3b3108de99bc9e1b0db04dbeae05c909"
         }
       ],
-      "source_closure_sha256": "96f53d8c7f0a8b75c3818f5ae28b56572fef9e748079db6c95f798ecf832084a",
+      "source_closure_sha256": "e73af1ca3671bbc7d8693a5849eae6f6d35aa27238971da5390324e8bbe76db4",
       "fixture_id": "v3.powershell.logging.neutral",
       "rust_maturity": "code_complete"
     },
@@ -759,14 +835,18 @@
       "number": 32,
       "capability_id": "v3.firewall.logging",
       "legacy_script": "scripts/32-Firewall-Logging-Audit.ps1",
-      "source_sha256": "b4d0247d6deceba7bddc63931fd91397c8ceae626be3104ebd3a4bdfffef1dd8",
+      "source_sha256": "99d25c434dbd4850dc0aec2b8d4c0ec06d1594ebea25d560e6ae2ab892e598ee",
       "source_files": [
         {
           "path": "scripts/32-Firewall-Logging-Audit.ps1",
-          "sha256": "b4d0247d6deceba7bddc63931fd91397c8ceae626be3104ebd3a4bdfffef1dd8"
+          "sha256": "99d25c434dbd4850dc0aec2b8d4c0ec06d1594ebea25d560e6ae2ab892e598ee"
+        },
+        {
+          "path": "scripts/internal/32-Firewall-Logging-Audit.helpers.ps1",
+          "sha256": "5c417e3bf0f62231e069369dfd8ddce9a14fd2ad47f964665502e7e28904f94e"
         }
       ],
-      "source_closure_sha256": "329dfd0392e844a9de706dfa91a0c29e862897186d617a604496e59f5a42d6b5",
+      "source_closure_sha256": "a74a7b176fb83d027387bc03e15e863a037765c26350e0521d41d54b140737ca",
       "fixture_id": "v3.firewall.logging.neutral",
       "rust_maturity": "code_complete"
     },
@@ -774,14 +854,22 @@
       "number": 33,
       "capability_id": "v3.advanced-audit-policy",
       "legacy_script": "scripts/33-AdvancedAuditPolicy-Audit.ps1",
-      "source_sha256": "12b316a039734641a47a7c5a953ccbfbe276a5bd7e52c8094ebffb91c158afa9",
+      "source_sha256": "45233ec8773def11a0f81a2fad1d914dfceb3e49bdd53cd2ecf7967a13b71df8",
       "source_files": [
         {
           "path": "scripts/33-AdvancedAuditPolicy-Audit.ps1",
-          "sha256": "12b316a039734641a47a7c5a953ccbfbe276a5bd7e52c8094ebffb91c158afa9"
+          "sha256": "45233ec8773def11a0f81a2fad1d914dfceb3e49bdd53cd2ecf7967a13b71df8"
+        },
+        {
+          "path": "scripts/internal/33-AdvancedAuditPolicy-Audit.evidence.ps1",
+          "sha256": "0991a76efb30231000aee976d965008e51bddb4d629b5b3cccf7a006fdb56e2b"
+        },
+        {
+          "path": "scripts/internal/33-AdvancedAuditPolicy-Audit.policy.ps1",
+          "sha256": "5a0d722fa2df6e847b805cdc450ad0124651b9b1ffef9120b54ce5196702cbd5"
         }
       ],
-      "source_closure_sha256": "75648c15f67f68f604a9fb0bc0ed9ce9fcd5be2ac06ab0f4e44627ccc0c168e2",
+      "source_closure_sha256": "aa2042c0be264157b01d6fe1567655fa6b32da4fbb39b40a23b0f38f2c0de662",
       "fixture_id": "v3.advanced-audit-policy.neutral",
       "rust_maturity": "code_complete"
     },
@@ -789,14 +877,14 @@
       "number": 34,
       "capability_id": "v3.time-sync.health",
       "legacy_script": "scripts/34-TimeSync-Health.ps1",
-      "source_sha256": "560d16b1d8cbbf23872dacf14488daa2d8245d9291656939244dbbee8c7d82cb",
+      "source_sha256": "e30317e68d7f53b3318747fd4fa50c8a05b8bfc82d09e4fd533c6426aafe54e7",
       "source_files": [
         {
           "path": "scripts/34-TimeSync-Health.ps1",
-          "sha256": "560d16b1d8cbbf23872dacf14488daa2d8245d9291656939244dbbee8c7d82cb"
+          "sha256": "e30317e68d7f53b3318747fd4fa50c8a05b8bfc82d09e4fd533c6426aafe54e7"
         }
       ],
-      "source_closure_sha256": "5fd3fcc52210609056ac05118a5a30184c28004600c03c6bf50cf09683ae4620",
+      "source_closure_sha256": "23c8c8cb300cb87ae28a154307ff5a9374c0d25c7c9fbdd43431cff4f4c1b2c4",
       "fixture_id": "v3.time-sync.health.neutral",
       "rust_maturity": "code_complete"
     },
@@ -804,14 +892,14 @@
       "number": 35,
       "capability_id": "v3.storage.reliability",
       "legacy_script": "scripts/35-Storage-Reliability-Audit.ps1",
-      "source_sha256": "b2e5a53718efb166a988c243d46ff78e14a4d00f3cebc2fd2ad46e05b5cef11b",
+      "source_sha256": "c38815c54c75b4f8fc85f56c4b0fa131c7df5b54c0fa91178c1c7a0dba734227",
       "source_files": [
         {
           "path": "scripts/35-Storage-Reliability-Audit.ps1",
-          "sha256": "b2e5a53718efb166a988c243d46ff78e14a4d00f3cebc2fd2ad46e05b5cef11b"
+          "sha256": "c38815c54c75b4f8fc85f56c4b0fa131c7df5b54c0fa91178c1c7a0dba734227"
         }
       ],
-      "source_closure_sha256": "8a2f1d3b301a7e93f2c34809fa64807dfecafa7a14a8e4e820011b8e815058cf",
+      "source_closure_sha256": "e09e53251beb8042b42f0923f84bf537a0e5fb2cdb780f9a22b33c87ab13a7bf",
       "fixture_id": "v3.storage.reliability.neutral",
       "rust_maturity": "code_complete"
     },
@@ -819,14 +907,14 @@
       "number": 36,
       "capability_id": "v3.backup.readiness",
       "legacy_script": "scripts/36-Backup-Readiness-Audit.ps1",
-      "source_sha256": "72aec7df350dfac024bfd18765c319db1e26f152a1f1cefab604f49e1fc948e1",
+      "source_sha256": "e8a596529d3dd0513f1f8ff8be7d93837c5134455eda949c820e9f5a5f8f78cd",
       "source_files": [
         {
           "path": "scripts/36-Backup-Readiness-Audit.ps1",
-          "sha256": "72aec7df350dfac024bfd18765c319db1e26f152a1f1cefab604f49e1fc948e1"
+          "sha256": "e8a596529d3dd0513f1f8ff8be7d93837c5134455eda949c820e9f5a5f8f78cd"
         }
       ],
-      "source_closure_sha256": "b4c0ffcbbe79c8590073efbe3d1e756a30604de55b04d74267a4a2eaf1dcceae",
+      "source_closure_sha256": "1428a4c353111c5e09b1e85b3725c3330a54e6c75d0211087fd4e9889145614c",
       "fixture_id": "v3.backup.readiness.neutral",
       "rust_maturity": "code_complete"
     },
@@ -834,14 +922,14 @@
       "number": 37,
       "capability_id": "v3.remote-surface.audit",
       "legacy_script": "scripts/37-Remote-Surface-Audit.ps1",
-      "source_sha256": "e466cee2c59b331f41f7af2e559a58d3f34c2d380a0462a3d52783d5996a653f",
+      "source_sha256": "c4400e5c0c9c16be3771a60cce8d7c25abd6478bd5b0646860779d10a470c97c",
       "source_files": [
         {
           "path": "scripts/37-Remote-Surface-Audit.ps1",
-          "sha256": "e466cee2c59b331f41f7af2e559a58d3f34c2d380a0462a3d52783d5996a653f"
+          "sha256": "c4400e5c0c9c16be3771a60cce8d7c25abd6478bd5b0646860779d10a470c97c"
         }
       ],
-      "source_closure_sha256": "3d33593e777052f53021a8b96ffc16cf3f81b9ace76daffa928f01e21d40a91a",
+      "source_closure_sha256": "d968921870dc0d221278707c2bd0f50b5c932f8a184d128bdd3d6ebaa94876a5",
       "fixture_id": "v3.remote-surface.audit.neutral",
       "rust_maturity": "code_complete"
     },
@@ -849,14 +937,18 @@
       "number": 38,
       "capability_id": "v3.security-options.drift",
       "legacy_script": "scripts/38-SecurityOptions-Drift.ps1",
-      "source_sha256": "9a6da5f56292f9e91597fb6a8d232a29e33ed8105d1f2f3adf5c4120d44bc0bd",
+      "source_sha256": "de6cbccebd4ae53bcbe90447f6fea7f2fcc715af4cb7b1e71fce5c59ef723678",
       "source_files": [
         {
           "path": "scripts/38-SecurityOptions-Drift.ps1",
-          "sha256": "9a6da5f56292f9e91597fb6a8d232a29e33ed8105d1f2f3adf5c4120d44bc0bd"
+          "sha256": "de6cbccebd4ae53bcbe90447f6fea7f2fcc715af4cb7b1e71fce5c59ef723678"
+        },
+        {
+          "path": "scripts/internal/38-SecurityOptions-Drift.baseline.ps1",
+          "sha256": "999f7b83922502235c43ad1ae69afd5ae35b2c4391e53072ddc819044c8f774e"
         }
       ],
-      "source_closure_sha256": "9fc04a21f6bed05b311d9f481848a5821680ca8dd77df838cb1a4a8d4b010c44",
+      "source_closure_sha256": "a05b64910bdb3f612712ed12e0164b416b896cfc8247620fd579cb630d107025",
       "fixture_id": "v3.security-options.drift.neutral",
       "rust_maturity": "code_complete"
     },
@@ -864,14 +956,22 @@
       "number": 39,
       "capability_id": "v3.credential-guard.vbs",
       "legacy_script": "scripts/39-CredentialGuard-VBS-AuditRemediate.ps1",
-      "source_sha256": "383712b0d9dda25063dbbecf779000b5423fb6c0d937e1a791dfacd654400173",
+      "source_sha256": "399413d194464e11918589f8acf04847a1f6153bdc8a10719857735c194b42d8",
       "source_files": [
         {
           "path": "scripts/39-CredentialGuard-VBS-AuditRemediate.ps1",
-          "sha256": "383712b0d9dda25063dbbecf779000b5423fb6c0d937e1a791dfacd654400173"
+          "sha256": "399413d194464e11918589f8acf04847a1f6153bdc8a10719857735c194b42d8"
+        },
+        {
+          "path": "scripts/internal/39-CredentialGuard-VBS-AuditRemediate.presentation.ps1",
+          "sha256": "3424d1e34ae9602786453a39076675f9e62833557c46a57d58f59621d9a1f532"
+        },
+        {
+          "path": "scripts/internal/39-CredentialGuard-VBS-AuditRemediate.settings.ps1",
+          "sha256": "09144ab55c513029ab86dad48f18221d1b71aabeb73dba27441ef3c2b5a11a8b"
         }
       ],
-      "source_closure_sha256": "0351df9e30519bbc4dc296e2d1c363ee2273c41647e49b9d0cb385c2e72c088b",
+      "source_closure_sha256": "c3f3186485b9aef29be55a6b442d4d043b56c4aeaaa7888260b199659dfb5190",
       "fixture_id": "v3.credential-guard.vbs.neutral",
       "rust_maturity": "code_complete"
     },
@@ -879,18 +979,26 @@
       "number": 40,
       "capability_id": "v3.lsa.protection",
       "legacy_script": "scripts/40-AddedLSAProtection-RunAsPPL-AuditRemediate.ps1",
-      "source_sha256": "d388a932cafeb57aae95368e43db0dc45eb434869362f04663fa33a57c1c9e9d",
+      "source_sha256": "aa9239b7983c5ea4a9faf893cf3d5b3920e2e0cc75bd3a5c8f8e705467ffb4d4",
       "source_files": [
         {
           "path": "scripts/40-AddedLSAProtection-RunAsPPL-AuditRemediate.ps1",
-          "sha256": "d388a932cafeb57aae95368e43db0dc45eb434869362f04663fa33a57c1c9e9d"
+          "sha256": "aa9239b7983c5ea4a9faf893cf3d5b3920e2e0cc75bd3a5c8f8e705467ffb4d4"
         },
         {
           "path": "scripts/internal/40-AddedLSAProtection-RunAsPPL-AuditRemediate.helpers.ps1",
-          "sha256": "d7c9e168e634538ac0853933a6788c22065c02c192e655906a8687200260abe0"
+          "sha256": "89c304d649999adf0ff8a3c96d4322368602fd0616fdcf14dca68d3f211ba6a6"
+        },
+        {
+          "path": "scripts/internal/40-AddedLSAProtection-RunAsPPL-AuditRemediate.inputs.ps1",
+          "sha256": "1976616d6a968c248504906b8ffdf58ff2547958aed656ed35e67cd4784d95c4"
+        },
+        {
+          "path": "scripts/internal/40-AddedLSAProtection-RunAsPPL-AuditRemediate.settings.ps1",
+          "sha256": "23c44f325fe312e989b76522f0584653902f8093f66a4ef510dd208f20e434f0"
         }
       ],
-      "source_closure_sha256": "115dee2f3df870ba2e3e29c53b0d295c0b8fc08fce0f7c91c6171c5a2936803e",
+      "source_closure_sha256": "ed4db575b9a42fbc2398c5c91b5d32c632e578e2eb0ef8ffc4296d6ea2d03d43",
       "fixture_id": "v3.lsa.protection.neutral",
       "rust_maturity": "code_complete"
     },
@@ -898,14 +1006,14 @@
       "number": 41,
       "capability_id": "v3.ntlm.client",
       "legacy_script": "scripts/41-NTLM-Audit-Client.ps1",
-      "source_sha256": "3cc33dfdef6b4b679fa2c54a59bfd7eb1a5209a4fcb7632359f31d84cbeceba1",
+      "source_sha256": "4e4274805cd9c06bac646ebeaf6dbc258d96c4c824894b631a36845c2d7994d3",
       "source_files": [
         {
           "path": "scripts/41-NTLM-Audit-Client.ps1",
-          "sha256": "3cc33dfdef6b4b679fa2c54a59bfd7eb1a5209a4fcb7632359f31d84cbeceba1"
+          "sha256": "4e4274805cd9c06bac646ebeaf6dbc258d96c4c824894b631a36845c2d7994d3"
         }
       ],
-      "source_closure_sha256": "9a1a13c9b733e1ff6de0deb71a184f12f0d06985241c052fb45a5b49fa770710",
+      "source_closure_sha256": "b0bb8633d23603c0783229b34e453998a3e14332e75c8095bbbf56cabc261c7c",
       "fixture_id": "v3.ntlm.client.neutral",
       "rust_maturity": "code_complete"
     },
@@ -913,18 +1021,30 @@
       "number": 42,
       "capability_id": "v3.client-security-baseline",
       "legacy_script": "scripts/42-Client-SecurityBaseline-Report-IntuneRef.ps1",
-      "source_sha256": "fa54a15b72b132975e01486d094a3d679f1e7eb4b976c4d5f6e19215e100cd4e",
+      "source_sha256": "2839873dc35523fa355b8551dbeb96d0405c7d86f4046e08df7d517fc33a9d5d",
       "source_files": [
         {
           "path": "scripts/42-Client-SecurityBaseline-Report-IntuneRef.ps1",
-          "sha256": "fa54a15b72b132975e01486d094a3d679f1e7eb4b976c4d5f6e19215e100cd4e"
+          "sha256": "2839873dc35523fa355b8551dbeb96d0405c7d86f4046e08df7d517fc33a9d5d"
         },
         {
           "path": "scripts/internal/42-Client-SecurityBaseline-Report-IntuneRef.helpers.ps1",
-          "sha256": "6543e5bd8bf6bc52f9c1405d0080888a49db03dd6978fdf40dbe35979f19e0a8"
+          "sha256": "adc8d2fc815a02788e3681e3131744336ca2b0d1b1b2c40e82184bfabc45880b"
+        },
+        {
+          "path": "scripts/internal/42-Client-SecurityBaseline-Report-IntuneRef.reference.ps1",
+          "sha256": "b32e4b34818d76db44f2ff89f8841ac9f28c525525a3d1a5807d3cc7b66c1c32"
+        },
+        {
+          "path": "scripts/internal/42-Client-SecurityBaseline-Report-IntuneRef.report.ps1",
+          "sha256": "84efcfd562d9e6360eba2367930fe9b6e45fcc45652f43034e819946204f2e53"
+        },
+        {
+          "path": "scripts/internal/42-Client-SecurityBaseline-Report-IntuneRef.sources.ps1",
+          "sha256": "92a0ff91a590d0dd4da73c2f51ab15d50e2037ee308abf5d16206dcfcfe159a8"
         }
       ],
-      "source_closure_sha256": "5a5fda078628a4becd135dad4522d6821b1a499bd28a6514737b1c991b17c239",
+      "source_closure_sha256": "b6543303f04bd1ec5676cf83d84c64b4eaa1a9e6bb263d47ac2fb727bf7cab26",
       "fixture_id": "v3.client-security-baseline.neutral",
       "rust_maturity": "code_complete"
     },
@@ -932,18 +1052,22 @@
       "number": 43,
       "capability_id": "v3.app-control.audit",
       "legacy_script": "scripts/43-AppControlForBusiness-Audit.ps1",
-      "source_sha256": "f35614501f80de38bd4f03862339b9062e5f603568fecdc5bc9d619089580505",
+      "source_sha256": "f994bc7d8f6468c850bc81f81342e219ca6bd082f90bfa3689307aa554441662",
       "source_files": [
         {
           "path": "scripts/43-AppControlForBusiness-Audit.ps1",
-          "sha256": "f35614501f80de38bd4f03862339b9062e5f603568fecdc5bc9d619089580505"
+          "sha256": "f994bc7d8f6468c850bc81f81342e219ca6bd082f90bfa3689307aa554441662"
         },
         {
           "path": "scripts/internal/43-AppControlForBusiness-Audit.helpers.ps1",
-          "sha256": "0abb419f470fe7868a80c8106443b49a2462b2db2652ef0d9559bdaab6e40dc0"
+          "sha256": "5b14242a123382b81ecee63b8e80c07fe4337ba2fed0d7f626ea47860d27a482"
+        },
+        {
+          "path": "scripts/internal/43-AppControlForBusiness-Audit.report.ps1",
+          "sha256": "5c8bbc6a19b73ea0d7206bd1854e4302ec82ea2f6c23858728d90b1d7509c1f7"
         }
       ],
-      "source_closure_sha256": "c6b8869420f809e07c97cbe4ba16d12adb787e92b5dd49e25248b8532f20b3f3",
+      "source_closure_sha256": "6278b432f3e5f9553dc2d32403252eb59fa9798c88c7955c618a56e88c0cf3bb",
       "fixture_id": "v3.app-control.audit.neutral",
       "rust_maturity": "code_complete"
     },
@@ -951,14 +1075,22 @@
       "number": 44,
       "capability_id": "v3.defender.ransomware-network-protection",
       "legacy_script": "scripts/44-Defender-Ransomware-NetworkProtection-AuditRemediate.ps1",
-      "source_sha256": "93ef7ae88862265abb16c829bad0cea2d2d17e846bb843e1a26a7158e42cb877",
+      "source_sha256": "a497a7df8be9f8406f7d1e5a114a8cdb4fd335c9201d26beb3409f143fa9bf5d",
       "source_files": [
         {
           "path": "scripts/44-Defender-Ransomware-NetworkProtection-AuditRemediate.ps1",
-          "sha256": "93ef7ae88862265abb16c829bad0cea2d2d17e846bb843e1a26a7158e42cb877"
+          "sha256": "a497a7df8be9f8406f7d1e5a114a8cdb4fd335c9201d26beb3409f143fa9bf5d"
+        },
+        {
+          "path": "scripts/internal/44-Defender-Ransomware-NetworkProtection-AuditRemediate.presentation.ps1",
+          "sha256": "8f361f11977c6c51f7d48a66e6451b8484219e54c16c77ac78ef6d6dad0c0d98"
+        },
+        {
+          "path": "scripts/internal/44-Defender-Ransomware-NetworkProtection-AuditRemediate.settings.ps1",
+          "sha256": "210e25c206546804a2c3e26d521257c6c1bf66480d4b9bc75b4e25c6ee245bf4"
         }
       ],
-      "source_closure_sha256": "6b1b9b8c6b7f20faea35f7f53781b00a5cebe4ac96c17775751a88f998545611",
+      "source_closure_sha256": "79b539e577e642601b97762e2d7c6140e8aed1d45129b6c3d8e74cafca878ff8",
       "fixture_id": "v3.defender.ransomware-network-protection.neutral",
       "rust_maturity": "code_complete"
     },
@@ -966,14 +1098,14 @@
       "number": 45,
       "capability_id": "v3.wef.client-readiness",
       "legacy_script": "scripts/45-WEF-Client-Forwarding-Readiness-Audit.ps1",
-      "source_sha256": "2ed6f45666a30d31608feff5b42a1e870e2b342c1491ec2e8390432e30646c49",
+      "source_sha256": "322bb99045c5dc6548933c92c839b0d1b91da02bca5ec55a72de645ac4487a80",
       "source_files": [
         {
           "path": "scripts/45-WEF-Client-Forwarding-Readiness-Audit.ps1",
-          "sha256": "2ed6f45666a30d31608feff5b42a1e870e2b342c1491ec2e8390432e30646c49"
+          "sha256": "322bb99045c5dc6548933c92c839b0d1b91da02bca5ec55a72de645ac4487a80"
         }
       ],
-      "source_closure_sha256": "a306989d22378706f9069a0786bb4b4bc7744bfc91776bfbea976f52d2f0d001",
+      "source_closure_sha256": "3355a9ecb4b1672cd1024b9194242f307a96649305eb972d61e68621320bf8b9",
       "fixture_id": "v3.wef.client-readiness.neutral",
       "rust_maturity": "code_complete"
     },
@@ -981,14 +1113,14 @@
       "number": 46,
       "capability_id": "v3.secure-boot.uefi",
       "legacy_script": "scripts/46-SecureBoot-UEFI-Audit.ps1",
-      "source_sha256": "e7fff169df9bfe93e58f583e06e08810944f15f1c363c637f1075a0180c0a218",
+      "source_sha256": "c2dd1ef4526e777c0a0ce6b2aad3c61fdf2417174a56487ac773a005201a8d0e",
       "source_files": [
         {
           "path": "scripts/46-SecureBoot-UEFI-Audit.ps1",
-          "sha256": "e7fff169df9bfe93e58f583e06e08810944f15f1c363c637f1075a0180c0a218"
+          "sha256": "c2dd1ef4526e777c0a0ce6b2aad3c61fdf2417174a56487ac773a005201a8d0e"
         }
       ],
-      "source_closure_sha256": "9dd58465788786765de3a4ab918b97d943a996f72716754b3c34e74902eba581",
+      "source_closure_sha256": "59b2e8a73f5ada419797cd4d271dfb159f7024e4f8a379f5dc612d172a47d77d",
       "fixture_id": "v3.secure-boot.uefi.neutral",
       "rust_maturity": "code_complete"
     },
@@ -996,14 +1128,14 @@
       "number": 47,
       "capability_id": "v3.wdag.readiness",
       "legacy_script": "scripts/47-WDAG-Readiness-Audit.ps1",
-      "source_sha256": "f00bcfca909171f33a0bc1184574d4c86621a1e6ebe6322ac2f395c59633fbd9",
+      "source_sha256": "e743fbf585677685943f567ef075a6c4668a61e2f93d9385220c531767b45b29",
       "source_files": [
         {
           "path": "scripts/47-WDAG-Readiness-Audit.ps1",
-          "sha256": "f00bcfca909171f33a0bc1184574d4c86621a1e6ebe6322ac2f395c59633fbd9"
+          "sha256": "e743fbf585677685943f567ef075a6c4668a61e2f93d9385220c531767b45b29"
         }
       ],
-      "source_closure_sha256": "83b410921903aed672352aefa900c2053588297a0a4c08fc199c5435d495c424",
+      "source_closure_sha256": "6c2da4b822c76a5fdb1decd0c7a0dc4e1f9a125c32a9587df6d65a4690e78bd9",
       "fixture_id": "v3.wdag.readiness.neutral",
       "rust_maturity": "code_complete"
     },
@@ -1011,18 +1143,18 @@
       "number": 48,
       "capability_id": "v3.exploit-protection.audit",
       "legacy_script": "scripts/48-ExploitProtection-Audit.ps1",
-      "source_sha256": "119ccbc2e589eb4d831a622347450a7e796991f5e0f8e91e2502ef4fd17995f7",
+      "source_sha256": "b81894e4950030ad2d006404df818affb87bf1f61d56b54fc52849c5c929ed15",
       "source_files": [
         {
           "path": "scripts/48-ExploitProtection-Audit.ps1",
-          "sha256": "119ccbc2e589eb4d831a622347450a7e796991f5e0f8e91e2502ef4fd17995f7"
+          "sha256": "b81894e4950030ad2d006404df818affb87bf1f61d56b54fc52849c5c929ed15"
         },
         {
           "path": "scripts/internal/48-ExploitProtection-Audit.mitigations.ps1",
-          "sha256": "58e177f70f174e2673e9215024933933f37d12bfe0ea7eda6c8c82a44c263289"
+          "sha256": "c8f38091fe6b1c57f5c18fbe333f57c6556b7d59054fb8bf0dfea93fa829859c"
         }
       ],
-      "source_closure_sha256": "a2ccbaf96ea6efbbec6ce7a42fad755ed58ee25bb281d67e68598e333fa7bb43",
+      "source_closure_sha256": "261cba233113ecc4f74a89e002a92dabb7ef34bb57d53a604238ffccef3d0109",
       "fixture_id": "v3.exploit-protection.audit.neutral",
       "rust_maturity": "code_complete"
     },
@@ -1030,14 +1162,14 @@
       "number": 49,
       "capability_id": "v3.driver-signing.integrity",
       "legacy_script": "scripts/49-DriverSigning-Integrity-Audit.ps1",
-      "source_sha256": "1bacd4c782221311715547ca22275701eb12c7a4c29a11a06cc62e93fcb5b953",
+      "source_sha256": "2588d32223314737864edb1bf2e524265876290c4b2a785ea32422626720aa7e",
       "source_files": [
         {
           "path": "scripts/49-DriverSigning-Integrity-Audit.ps1",
-          "sha256": "1bacd4c782221311715547ca22275701eb12c7a4c29a11a06cc62e93fcb5b953"
+          "sha256": "2588d32223314737864edb1bf2e524265876290c4b2a785ea32422626720aa7e"
         }
       ],
-      "source_closure_sha256": "ee9da66cbd550e0e0b22899c40d4679e12ac079747ecd5d3b09b24abcc6d6919",
+      "source_closure_sha256": "814dd4e1a095a8c6e0146a85f6eb3b8718e39471b26a33fe8eae79750fb9d448",
       "fixture_id": "v3.driver-signing.integrity.neutral",
       "rust_maturity": "code_complete"
     },
@@ -1045,14 +1177,14 @@
       "number": 50,
       "capability_id": "v3.amsi.audit",
       "legacy_script": "scripts/50-AMSI-Audit.ps1",
-      "source_sha256": "c229cc7c6c0fffcfbaa8de4b2bd170473b9fdd8f0fba23ce2681611b812b7bc0",
+      "source_sha256": "8a8d653482d29182782f268c5ba7f563a1b548d4114b50d5e0de689899ed032a",
       "source_files": [
         {
           "path": "scripts/50-AMSI-Audit.ps1",
-          "sha256": "c229cc7c6c0fffcfbaa8de4b2bd170473b9fdd8f0fba23ce2681611b812b7bc0"
+          "sha256": "8a8d653482d29182782f268c5ba7f563a1b548d4114b50d5e0de689899ed032a"
         }
       ],
-      "source_closure_sha256": "46fc4ab3abde5f038fd62531d43b59b935e21ef0a623c82fc8db3eb1784c0da7",
+      "source_closure_sha256": "d9e1927a96fba049e2b467e142ab43131697d64b634277aee4a6414c2d5d6100",
       "fixture_id": "v3.amsi.audit.neutral",
       "rust_maturity": "code_complete"
     },
@@ -1060,14 +1192,14 @@
       "number": 51,
       "capability_id": "v3.applocker.audit",
       "legacy_script": "scripts/51-AppLocker-Audit.ps1",
-      "source_sha256": "85b6192757597b95910387fe08d37aa70410baf74111c4dbe407d7d3fc7db711",
+      "source_sha256": "110b0ad24e29f2fdb843b8963990546400ccdbc73fc9a994b7e861ceb539c6e8",
       "source_files": [
         {
           "path": "scripts/51-AppLocker-Audit.ps1",
-          "sha256": "85b6192757597b95910387fe08d37aa70410baf74111c4dbe407d7d3fc7db711"
+          "sha256": "110b0ad24e29f2fdb843b8963990546400ccdbc73fc9a994b7e861ceb539c6e8"
         }
       ],
-      "source_closure_sha256": "9954a8267194aa8c9a11a97e4d8991ec3852b5bf89e39e71236cbd02e40d8dca",
+      "source_closure_sha256": "2ea42314c65c3f4fb35f784ee86bfa188c7a585b676391f261f333a9d0287f2d",
       "fixture_id": "v3.applocker.audit.neutral",
       "rust_maturity": "code_complete"
     },
@@ -1075,14 +1207,14 @@
       "number": 52,
       "capability_id": "v3.doh.audit",
       "legacy_script": "scripts/52-DoH-Audit.ps1",
-      "source_sha256": "e7fa763b8722b8caaa5bc4c398def9f3df6e04fea6569b526bc58630c2c86651",
+      "source_sha256": "df38a0e6dbbf921c13c86f3a3246e880d778f3d8ac9975e72d653ee70a610209",
       "source_files": [
         {
           "path": "scripts/52-DoH-Audit.ps1",
-          "sha256": "e7fa763b8722b8caaa5bc4c398def9f3df6e04fea6569b526bc58630c2c86651"
+          "sha256": "df38a0e6dbbf921c13c86f3a3246e880d778f3d8ac9975e72d653ee70a610209"
         }
       ],
-      "source_closure_sha256": "796d4aa778183c044752cc2ee8b5246d7504f960ed53e4da2ee68f50788f353a",
+      "source_closure_sha256": "f4d19a99a6404800bcb5d48ac8ea1b036981676ef9a4d309d9d88629b9e805da",
       "fixture_id": "v3.doh.audit.neutral",
       "rust_maturity": "code_complete"
     }

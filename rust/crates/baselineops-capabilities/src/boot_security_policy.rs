@@ -130,9 +130,15 @@ pub fn evaluate_lsass_hardening(
             (BootSecurityField::RunAsPplBoot, 1),
             (BootSecurityField::LsaCfgFlags, 2),
             (BootSecurityField::EnableVbs, 1),
-            (BootSecurityField::PlatformSecurity, 1),
             (BootSecurityField::HvciEnabled, 1),
             (BootSecurityField::VulnerableDriverBlocklist, 1),
+        ]),
+        // As v2 13: either LSA and blocklist mode counts; platform features are only recorded.
+        &BTreeMap::from([
+            (BootSecurityField::RunAsPpl, &[2][..]),
+            (BootSecurityField::RunAsPplBoot, &[2]),
+            (BootSecurityField::LsaCfgFlags, &[1]),
+            (BootSecurityField::VulnerableDriverBlocklist, &[2]),
         ]),
     )
 }
@@ -143,6 +149,17 @@ pub fn evaluate_credential_guard(
     observation: BootSecurityObservation,
     policy: &CredentialGuardPolicy,
 ) -> BootSecurityResult {
+    let platform: &[u32] = if policy.platform_security == 1 {
+        &[3]
+    } else {
+        &[]
+    };
+    // Either enabled mode satisfies the other, and both exceed a wanted "disabled".
+    let lsa: &[u32] = match policy.lsa_cfg_flags {
+        1 => &[2],
+        2 => &[1],
+        _ => &[1, 2],
+    };
     evaluate(
         observation,
         BTreeMap::from([
@@ -152,6 +169,10 @@ pub fn evaluate_credential_guard(
                 policy.platform_security,
             ),
             (BootSecurityField::LsaCfgFlags, policy.lsa_cfg_flags),
+        ]),
+        &BTreeMap::from([
+            (BootSecurityField::PlatformSecurity, platform),
+            (BootSecurityField::LsaCfgFlags, lsa),
         ]),
     )
 }
@@ -166,17 +187,23 @@ pub fn evaluate_lsa_protection(
     if policy.manage_run_as_ppl_boot {
         desired.insert(BootSecurityField::RunAsPplBoot, policy.target_run_as_ppl);
     }
-    evaluate(observation, desired)
+    evaluate(observation, desired, &BTreeMap::new())
+}
+
+fn accepted(also: Option<&&[u32]>, wanted: u32, actual: u32) -> bool {
+    actual == wanted || also.is_some_and(|values| values.contains(&actual))
 }
 
 fn evaluate(
     observation: BootSecurityObservation,
     desired: BTreeMap<BootSecurityField, u32>,
+    also_accepted: &BTreeMap<BootSecurityField, &[u32]>,
 ) -> BootSecurityResult {
     let mut findings = Vec::new();
     for (field, wanted) in &desired {
         match observation.values.get(field) {
-            Some(Observation::Present(PolicyValueSnapshot::Dword(actual))) if actual == wanted => {}
+            Some(Observation::Present(PolicyValueSnapshot::Dword(actual)))
+                if accepted(also_accepted.get(field), *wanted, *actual) => {}
             Some(Observation::Present(PolicyValueSnapshot::Dword(actual))) => {
                 findings.push(PolicyFinding {
                     code: "BOOTSEC-Drift",

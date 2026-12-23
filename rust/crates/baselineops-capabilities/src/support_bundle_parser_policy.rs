@@ -6,7 +6,7 @@
 
 use crate::PolicyFinding;
 use baselineops_domain::{FindingStatus, JsonMap, Severity};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::json;
 use std::path::PathBuf;
 
@@ -31,9 +31,8 @@ pub struct SupportBundleParserParameters {
     pub support_dir: PathBuf,
 }
 
-/// Strict, bounded legacy producer record.
+/// One producer record. Fields that a later producer adds are ignored, wrong types are refused.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct SummaryRecord {
     /// Producer name.
     #[serde(rename = "Name")]
@@ -41,17 +40,25 @@ pub struct SummaryRecord {
     /// Producer success state.
     #[serde(rename = "Ok")]
     pub ok: Option<bool>,
-    /// Producer error detail.
-    #[serde(rename = "Error")]
-    pub error: Option<String>,
+    /// Retained file of the step.
+    #[serde(rename = "ArtifactPath")]
+    pub artifact_path: Option<String>,
     /// Producer note detail.
     #[serde(rename = "Note")]
     pub note: Option<String>,
+    /// Producer error detail.
+    #[serde(rename = "Error")]
+    pub error: Option<String>,
+    /// Producer timestamp text.
+    #[serde(rename = "Time")]
+    pub time: Option<String>,
+    /// Note of the KB step when a zero-day update is missing.
+    #[serde(rename = "MissingZeroDay", skip_serializing_if = "Option::is_none")]
+    pub missing_zero_day: Option<String>,
 }
 
-/// Strict subset of `Summary.json` used by the legacy parser.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
+/// `Summary.json` as the v2 collector writes it.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct SupportBundleSummary {
     /// Legacy producer hostname.
     #[serde(rename = "Hostname")]
@@ -59,22 +66,46 @@ pub struct SupportBundleSummary {
     /// Legacy producer timestamp text.
     #[serde(rename = "Time")]
     pub time: Option<String>,
-    /// Optional legacy collection reason.
-    #[serde(rename = "Reason")]
-    pub reason: Option<String>,
     /// Legacy collecting user text.
     #[serde(rename = "User")]
     pub user: Option<String>,
     /// Best-effort legacy administrative collection marker.
     #[serde(rename = "Admin")]
     pub admin: Option<bool>,
-    /// Legacy producer error messages.
+    /// Collected event-log window in days.
+    #[serde(rename = "DaysBack")]
+    pub days_back: Option<i64>,
+    /// Whether the Security log was requested.
+    #[serde(rename = "IncludeSec")]
+    pub include_security: Option<bool>,
+    /// Whether Defender evidence was requested.
+    #[serde(rename = "IncludeDef")]
+    pub include_defender: Option<bool>,
+    /// Collector configuration path.
+    #[serde(rename = "ConfigPath")]
+    pub config_path: Option<String>,
+    /// Collector proof directory.
+    #[serde(rename = "ProofDir")]
+    pub proof_dir: Option<String>,
+    /// Optional legacy collection reason.
+    #[serde(rename = "Reason")]
+    pub reason: Option<String>,
+    /// Archive path, unset when the summary is packed.
+    #[serde(rename = "ZipPath")]
+    pub zip_path: Option<String>,
+    /// Collector work directory.
+    #[serde(rename = "WorkDir")]
+    pub work_dir: Option<String>,
+    /// Proof files this bundle is meant to hold.
+    #[serde(rename = "ExpectedProofs")]
+    pub expected_proofs: Option<Vec<String>>,
+    /// Error messages of older producers.
     #[serde(rename = "Errors", default)]
     pub errors: Vec<String>,
-    /// Legacy producer notes.
+    /// Notes of older producers.
     #[serde(rename = "Notes", default)]
     pub notes: Vec<String>,
-    /// Legacy producer output markers.
+    /// Output markers of older producers.
     #[serde(rename = "Outputs", default)]
     pub outputs: Vec<String>,
     /// Per-producer completion records.
@@ -82,22 +113,50 @@ pub struct SupportBundleSummary {
     pub records: Vec<SummaryRecord>,
 }
 
-/// Strict KB evidence retained from `KBStatus.json`.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
+/// KB evidence retained from `KBStatus.json`.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct KbStatus {
-    /// Installed KB identifiers.
-    #[serde(rename = "Installed", default)]
+    /// KB feed the collector compared against.
+    #[serde(rename = "CriticalFeedPath")]
+    pub critical_feed_path: Option<String>,
+    /// Producer timestamp text.
+    #[serde(rename = "Time")]
+    pub time: Option<String>,
+    /// Installed KB identifiers; older bundles call the list `Installed`.
+    #[serde(rename = "Installed", alias = "InstalledHotFixIDs", default)]
     pub installed: Vec<String>,
     /// Zero-day KB identifiers reported missing.
-    #[serde(rename = "MissingZeroDay", default)]
+    #[serde(rename = "MissingZeroDay", default, deserialize_with = "kb_ids")]
     pub missing_zero_day: Vec<String>,
     /// Critical KB identifiers reported missing.
-    #[serde(rename = "MissingCritical", default)]
+    #[serde(rename = "MissingCritical", default, deserialize_with = "kb_ids")]
     pub missing_critical: Vec<String>,
     /// Optional producer summary text.
     #[serde(rename = "Summary")]
     pub summary: Option<String>,
+    /// How the producer collected the list.
+    #[serde(rename = "MethodNote")]
+    pub method_note: Option<String>,
+}
+
+/// The collector copies whole feed entries; older bundles list bare identifiers.
+fn kb_ids<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Missing {
+        Id(String),
+        Entry {
+            #[serde(rename = "KB")]
+            kb: Option<String>,
+        },
+    }
+    Ok(Vec::<Missing>::deserialize(deserializer)?
+        .into_iter()
+        .map(|missing| match missing {
+            Missing::Id(id) => id,
+            Missing::Entry { kb } => kb.unwrap_or_default(),
+        })
+        .collect())
 }
 
 /// A non-executable archive member retained as parser evidence.
@@ -152,6 +211,8 @@ pub struct SupportBundleParserObservation {
     pub event_logs: Vec<BundleArtifact>,
     /// Parsed KB evidence, or `None` when it is unavailable or rejected.
     pub kb_status: Option<KbStatus>,
+    /// Why a `KBStatus.json` in the archive was refused.
+    pub kb_status_rejection: Option<String>,
     /// Evidence members retained without opening or executing their content.
     pub artifacts: Vec<BundleArtifact>,
 }
@@ -175,15 +236,12 @@ pub fn evaluate_support_bundle_parser(
     evaluate_summary(&observation.summary, &mut findings);
     evaluate_proofs(&observation.proofs, &mut findings);
     if observation.event_logs.is_empty() {
-        findings.push(finding(
+        findings.push(information(
             "SB-EventEvidenceMissing",
-            FindingStatus::Warning,
-            Severity::Low,
             "No event-log evidence was found in the validated archive.",
-            JsonMap::new(),
         ));
     }
-    evaluate_kb_status(observation.kb_status.as_ref(), &mut findings);
+    evaluate_kb_status(&observation, &mut findings);
     SupportBundleParserAudit {
         observation,
         findings,
@@ -216,11 +274,11 @@ fn evaluate_summary(summary: &SupportBundleSummary, findings: &mut Vec<PolicyFin
                 (
                     "detail".into(),
                     json!(
-                        record
-                            .error
-                            .as_deref()
-                            .or(record.note.as_deref())
-                            .map(bounded)
+                        [&record.error, &record.note]
+                            .into_iter()
+                            .flatten()
+                            .find(|text| !text.is_empty())
+                            .map(|text| bounded(text))
                     ),
                 ),
             ]),
@@ -240,36 +298,58 @@ fn evaluate_proofs(proofs: &[ProofObservation], findings: &mut Vec<PolicyFinding
     }
 }
 
-fn evaluate_kb_status(status: Option<&KbStatus>, findings: &mut Vec<PolicyFinding>) {
-    match status {
-        None => findings.push(finding(
-            "SB-KbEvidenceMissing",
+fn evaluate_kb_status(
+    observation: &SupportBundleParserObservation,
+    findings: &mut Vec<PolicyFinding>,
+) {
+    if let Some(reason) = &observation.kb_status_rejection {
+        findings.push(finding(
+            "SB-KbEvidenceRejected",
             FindingStatus::Warning,
             Severity::Medium,
-            "KB status evidence is missing or could not be parsed.",
-            JsonMap::new(),
-        )),
-        Some(kb) => {
-            if !kb.missing_zero_day.is_empty() {
-                findings.push(finding(
-                    "SB-MissingZeroDayKB",
-                    FindingStatus::Fail,
-                    Severity::High,
-                    "KB status reports missing zero-day updates.",
-                    JsonMap::from([("count".into(), json!(kb.missing_zero_day.len()))]),
-                ));
-            }
-            if !kb.missing_critical.is_empty() {
-                findings.push(finding(
-                    "SB-MissingCriticalKB",
-                    FindingStatus::Fail,
-                    Severity::Medium,
-                    "KB status reports missing critical updates.",
-                    JsonMap::from([("count".into(), json!(kb.missing_critical.len()))]),
-                ));
-            }
-        }
+            "KB status evidence could not be read, so missing updates were not checked.",
+            JsonMap::from([("reason".into(), json!(bounded(reason)))]),
+        ));
+        return;
     }
+    match &observation.kb_status {
+        None => findings.push(information(
+            "SB-KbEvidenceMissing",
+            "The archive holds no KB status.",
+        )),
+        Some(kb) => evaluate_missing_kbs(kb, findings),
+    }
+}
+
+fn evaluate_missing_kbs(kb: &KbStatus, findings: &mut Vec<PolicyFinding>) {
+    if !kb.missing_zero_day.is_empty() {
+        findings.push(finding(
+            "SB-MissingZeroDayKB",
+            FindingStatus::Fail,
+            Severity::High,
+            "KB status reports missing zero-day updates.",
+            JsonMap::from([("count".into(), json!(kb.missing_zero_day.len()))]),
+        ));
+    }
+    if !kb.missing_critical.is_empty() {
+        findings.push(finding(
+            "SB-MissingCriticalKB",
+            FindingStatus::Fail,
+            Severity::Medium,
+            "KB status reports missing critical updates.",
+            JsonMap::from([("count".into(), json!(kb.missing_critical.len()))]),
+        ));
+    }
+}
+
+fn information(code: &'static str, message: &str) -> PolicyFinding {
+    finding(
+        code,
+        FindingStatus::Info,
+        Severity::Info,
+        message,
+        JsonMap::new(),
+    )
 }
 
 fn finding(
@@ -301,17 +381,7 @@ mod tests {
             bundle_path: PathBuf::from("C:/bundle.zip"),
             bundle_name: "SupportBundle-test.zip".into(),
             archive_bytes: 4,
-            summary: SupportBundleSummary {
-                hostname: None,
-                time: None,
-                reason: None,
-                user: None,
-                admin: None,
-                errors: vec![],
-                notes: vec![],
-                outputs: vec![],
-                records: vec![],
-            },
+            summary: SupportBundleSummary::default(),
             proofs: EXPECTED_PROOFS
                 .into_iter()
                 .map(|file_name| ProofObservation {
@@ -326,41 +396,67 @@ mod tests {
                 relative_path: "eventlogs/System.evtx".into(),
                 size_bytes: 1,
             }],
-            kb_status: Some(KbStatus {
-                installed: vec![],
-                missing_zero_day: vec![],
-                missing_critical: vec![],
-                summary: None,
-            }),
+            kb_status: Some(KbStatus::default()),
+            kb_status_rejection: None,
             artifacts: vec![],
         }
     }
 
+    fn codes(observation: SupportBundleParserObservation) -> Vec<(&'static str, Severity)> {
+        evaluate_support_bundle_parser(observation)
+            .findings
+            .iter()
+            .map(|finding| (finding.code, finding.severity))
+            .collect()
+    }
+
     #[test]
-    fn incomplete_evidence_never_becomes_healthy() {
+    fn a_missing_proof_is_a_finding() {
         let mut input = observation();
         input.proofs[0].present_by_file = false;
         input.proofs[0].relative_path = None;
+        assert_eq!(codes(input), [("SB-MissingProof", Severity::Medium)]);
+    }
+
+    #[test]
+    fn absent_kb_status_and_event_logs_are_information() {
+        let mut input = observation();
         input.kb_status = None;
-        let audit = evaluate_support_bundle_parser(input);
-        assert!(
-            audit
-                .findings
-                .iter()
-                .any(|finding| finding.code == "SB-MissingProof")
-        );
-        assert!(
-            audit
-                .findings
-                .iter()
-                .any(|finding| finding.code == "SB-KbEvidenceMissing")
+        input.event_logs.clear();
+        assert_eq!(
+            codes(input),
+            [
+                ("SB-EventEvidenceMissing", Severity::Info),
+                ("SB-KbEvidenceMissing", Severity::Info),
+            ]
         );
     }
 
     #[test]
-    fn unknown_summary_fields_are_rejected() {
-        let parsed =
-            serde_json::from_value::<SupportBundleSummary>(serde_json::json!({"Extra":true}));
-        assert!(parsed.is_err());
+    fn refused_kb_status_is_a_warning() {
+        let mut input = observation();
+        input.kb_status = None;
+        input.kb_status_rejection = Some("invalid KBStatus.json".into());
+        assert_eq!(codes(input), [("SB-KbEvidenceRejected", Severity::Medium)]);
+    }
+
+    #[test]
+    fn unknown_fields_are_ignored_and_wrong_types_refused() {
+        assert!(serde_json::from_value::<SupportBundleSummary>(json!({"Extra":true})).is_ok());
+        assert!(serde_json::from_value::<SupportBundleSummary>(json!({"Admin":"yes"})).is_err());
+        assert!(serde_json::from_value::<KbStatus>(json!({"MissingZeroDay":[7]})).is_err());
+    }
+
+    #[test]
+    fn missing_kbs_are_read_from_feed_entries_and_bare_identifiers() {
+        let kb: KbStatus = serde_json::from_value(json!({
+            "InstalledHotFixIDs": ["KB1"],
+            "MissingZeroDay": [{"KB": "KB2", "IsZeroDay": true}, {"Title": "no id"}],
+            "MissingCritical": ["KB3"],
+        }))
+        .expect("status");
+        assert_eq!(kb.installed, ["KB1"]);
+        assert_eq!(kb.missing_zero_day, ["KB2", ""]);
+        assert_eq!(kb.missing_critical, ["KB3"]);
     }
 }

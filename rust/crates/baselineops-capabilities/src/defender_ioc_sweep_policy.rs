@@ -87,7 +87,10 @@ pub fn evaluate_defender_ioc_sweep(
     }
     match &observation.detections {
         Observation::Present(0) => {}
-        Observation::Present(_) => findings.push(finding("IOC-Detection", Severity::Critical, "The fixed Defender sweep reported one or more detections; containment remains a separate approved action.")),
+        Observation::Present(_) => findings.push(PolicyFinding {
+            status: FindingStatus::Fail,
+            ..finding("IOC-Detection", Severity::Critical, "The fixed Defender sweep reported one or more detections; containment remains a separate approved action.")
+        }),
         _ => findings.push(finding("IOC-SweepIncomplete", Severity::High, "The fixed Defender sweep did not provide complete bounded evidence.")),
     }
     DefenderIocSweepAudit {
@@ -140,7 +143,7 @@ mod tests {
             audit
                 .findings
                 .iter()
-                .any(|item| item.code == "IOC-Detection")
+                .any(|item| item.code == "IOC-Detection" && item.status == FindingStatus::Fail)
         );
         assert!(!build_defender_ioc_sweep_plan(audit.observation, &audit.policy).apply_available);
     }

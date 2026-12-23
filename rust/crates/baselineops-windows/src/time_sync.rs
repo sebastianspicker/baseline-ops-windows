@@ -1,15 +1,25 @@
 //! Read-only Windows Time acquisition for capability 34.
 
 use crate::{
-    NativeArgumentRule, NativeEncoding, NativeExecutableTrust, NativeProcessPolicy,
-    NativeProcessSpec, PlatformError, decode_native_output, observe_service, run_native,
+    NativeArgumentRule, NativeExecutableTrust, NativeProcessPolicy, NativeProcessSpec,
+    PlatformError, observe_service, run_native,
 };
 use baselineops_capabilities::{
-    Observation, TimeSyncObservation, parse_w32tm_source, parse_w32tm_status,
+    Observation, TimeSyncObservation, parse_w32tm_last_sync_error, parse_w32tm_leap_indicator,
+    parse_w32tm_status,
 };
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::time::Duration;
+
+/// Group Policy overrides the service's own configuration value by value.
+#[cfg(any(windows, test))]
+fn policy_first<T>(policy: Observation<T>, local: Observation<T>) -> Observation<T> {
+    match policy {
+        Observation::Missing => local,
+        other => other,
+    }
+}
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 const OUTPUT_LIMIT: usize = 256 * 1024;
@@ -31,20 +41,13 @@ pub fn audit_time_sync(
     let registry = platform::registry()?;
     let should_run = always_run_w32tm_even_if_service_stopped
         || !matches!(service, Observation::Present(ref service) if service.state != baselineops_capabilities::ServiceState::Running);
-    let (source, root_dispersion_ms, phase_offset_ms) = if should_run {
-        let source = command(&["/query", "/source"]);
-        let status = command(&["/query", "/status", "/verbose"]);
+    let (source, status) = if should_run {
         (
-            parse_command(source, parse_w32tm_source),
-            parse_command(status.clone(), |text| parse_w32tm_status(text).0),
-            parse_command(status, |text| parse_w32tm_status(text).1),
+            parse_command(command(&["/query", "/source"]), source_from_output),
+            command(&["/query", "/status", "/verbose"]),
         )
     } else {
-        (
-            Observation::NotRun,
-            Observation::NotRun,
-            Observation::NotRun,
-        )
+        (Observation::NotRun, Observation::NotRun)
     };
     Ok(TimeSyncObservation {
         service,
@@ -52,8 +55,10 @@ pub fn audit_time_sync(
         ntp_server: registry.ntp_server,
         ntp_client_enabled: registry.ntp_client_enabled,
         source,
-        root_dispersion_ms,
-        phase_offset_ms,
+        leap_indicator: parse_command(status.clone(), parse_w32tm_leap_indicator),
+        last_sync_error: parse_command(status.clone(), parse_w32tm_last_sync_error),
+        root_dispersion_ms: parse_command(status.clone(), |text| parse_w32tm_status(text).0),
+        phase_offset_ms: parse_command(status, |text| parse_w32tm_status(text).1),
     })
 }
 
@@ -92,14 +97,22 @@ fn command(args: &[&str]) -> Observation<String> {
         output_limit: OUTPUT_LIMIT,
     };
     match run_native(&policy, &spec) {
-        Ok(result) if result.exit_code == 0 => {
-            decode_native_output(&result.stdout, NativeEncoding::Utf8)
-                .map_or(Observation::Unparsed, Observation::Present)
-        }
+        Ok(result) if result.exit_code == 0 => crate::oem_text::decode(&result.stdout)
+            .map_or(Observation::Unparsed, Observation::Present),
         Ok(result) => Observation::Failed {
             exit_code: result.exit_code,
         },
         Err(error) => command_error(error),
+    }
+}
+
+/// `w32tm /query /source` prints only the source name, without a label.
+fn source_from_output(text: &str) -> Observation<String> {
+    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+    match (lines.next(), lines.next()) {
+        // "(0x8" is an error code; a peer flag such as ",0x8" is part of the name.
+        (Some(source), None) if !source.contains("(0x8") => Observation::Present(source.into()),
+        _ => Observation::Unparsed,
     }
 }
 
@@ -146,7 +159,7 @@ mod platform {
 mod platform {
     #![allow(unsafe_code, unsafe_op_in_unsafe_fn)]
 
-    use super::{Observation, PlatformError, RegistryObservation};
+    use super::{Observation, PlatformError, RegistryObservation, policy_first};
     use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND};
     use windows::Win32::System::Registry::{
         HKEY, HKEY_LOCAL_MACHINE, KEY_READ, REG_DWORD, REG_SZ, REG_VALUE_TYPE, RegCloseKey,
@@ -156,21 +169,27 @@ mod platform {
 
     const MAX_BYTES: u32 = 64 * 1024;
 
+    const POLICY_PARAMETERS: &str = r"SOFTWARE\Policies\Microsoft\W32Time\Parameters";
+    const PARAMETERS: &str = r"SYSTEM\CurrentControlSet\Services\W32Time\Parameters";
+    const POLICY_NTP_CLIENT: &str = r"SOFTWARE\Policies\Microsoft\W32Time\TimeProviders\NtpClient";
+    const NTP_CLIENT: &str = r"SYSTEM\CurrentControlSet\Services\W32Time\TimeProviders\NtpClient";
+
     pub(super) fn registry() -> Result<RegistryObservation, PlatformError> {
         Ok(RegistryObservation {
-            time_type: typed(read_string(
-                r"SYSTEM\CurrentControlSet\Services\W32Time\Parameters",
-                "Type",
-            ))?,
-            ntp_server: typed(read_string(
-                r"SYSTEM\CurrentControlSet\Services\W32Time\Parameters",
-                "NtpServer",
-            ))?,
-            ntp_client_enabled: typed(read_dword(
-                r"SYSTEM\CurrentControlSet\Services\W32Time\TimeProviders\NtpClient",
-                "Enabled",
-            ))?,
+            time_type: parameter("Type")?,
+            ntp_server: parameter("NtpServer")?,
+            ntp_client_enabled: policy_first(
+                typed(read_dword(POLICY_NTP_CLIENT, "Enabled"))?,
+                typed(read_dword(NTP_CLIENT, "Enabled"))?,
+            ),
         })
+    }
+
+    fn parameter(name: &str) -> Result<Observation<String>, PlatformError> {
+        Ok(policy_first(
+            typed(read_string(POLICY_PARAMETERS, name))?,
+            typed(read_string(PARAMETERS, name))?,
+        ))
     }
 
     fn typed<T>(
@@ -317,6 +336,37 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn group_policy_time_values_override_local_ones() {
+        let local = || Observation::Present("NT5DS");
+        assert_eq!(
+            policy_first(Observation::Present("NoSync"), local()),
+            Observation::Present("NoSync")
+        );
+        assert_eq!(policy_first(Observation::Missing, local()), local());
+        assert_eq!(
+            policy_first(Observation::AccessDenied, local()),
+            Observation::AccessDenied
+        );
+    }
+
+    #[test]
+    fn source_is_the_printed_line_without_a_label() {
+        for name in ["time.windows.com,0x8", "Local CMOS Clock"] {
+            assert_eq!(
+                source_from_output(&format!("{name}\r\n")),
+                Observation::Present(name.into())
+            );
+        }
+        for output in [
+            "",
+            "The following error occurred: not started. (0x80070426)\r\n",
+            "one\r\ntwo\r\n",
+        ] {
+            assert_eq!(source_from_output(output), Observation::Unparsed);
+        }
+    }
 
     #[test]
     fn process_failures_remain_explicit_observations() {

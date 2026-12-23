@@ -4,9 +4,11 @@
 //! binds its result identifier and canonical digest. Future readers must
 //! require that matching terminal event before accepting the file.
 
-use super::NativeExecutionError;
+use super::{super::bounded_detail, NativeExecutionError};
 use crate::{Journal, JournalEvent};
-use baselineops_domain::{ArtifactV3, ResultId, Sha256Digest};
+use baselineops_domain::{
+    ArtifactV3, ExitCode, ResultId, ResultStatus, Sha256Digest, WorkerResultV3,
+};
 use chrono::Utc;
 
 pub(super) trait FinalizationPort {
@@ -29,6 +31,21 @@ pub(super) fn finalize_result(
     verify_artifact(&artifact, expected_digest, bytes.len())?;
     port.commit_result(result_id, expected_digest)?;
     Ok(artifact)
+}
+
+/// Records on the result that its document was not committed.
+pub(super) fn mark_finalization_failed(result: &mut WorkerResultV3, error: &NativeExecutionError) {
+    let failure = format!(
+        "Result finalization failed: {}. Preserve the run for manual recovery; no further action was attempted.",
+        bounded_detail(&error.to_string())
+    );
+    // Appended, so the action's reason, its recovery pointer, and the reboot notice stay.
+    result.reason = Some(match result.reason.take() {
+        Some(reason) => format!("{reason} {failure}"),
+        None => failure,
+    });
+    result.final_status = ResultStatus::ExecutionFailed;
+    result.exit_code = ExitCode::ExecutionFailure.as_i32();
 }
 
 pub(super) fn append_run_finished(

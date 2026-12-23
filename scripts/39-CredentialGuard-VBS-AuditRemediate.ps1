@@ -7,6 +7,11 @@ Audit + optional remediation for Credential Guard / VBS via registry (client-foc
 .DESCRIPTION
 Microsoft notes that deleting the registry values may not disable Credential Guard; values must be set to 0, and a reboot is required.
 
+Without an explicit target (parameter or configuration) Credential Guard counts as on with LsaCfgFlags 1 or 2, and
+RequirePlatformSecurityFeatures 1 or 3 is accepted; an existing value of that kind is never changed. A Group Policy value
+under HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeviceGuard wins over the local one: it is reported and the local value is
+not written. The running state (Win32_DeviceGuard) is checked as well.
+
 Best-practice output model (PowerShell 5.1):
 - Pipeline: exactly one structured object (safe for Export-Csv / ConvertTo-Json / Where-Object).
 - Console: formatted output uses Write-UiLine so the pipeline stays clean.
@@ -15,13 +20,13 @@ Best-practice output model (PowerShell 5.1):
 Audit | Remediate
 
 .PARAMETER ConfigPath
-Optional JSON config path supplied with $ConfigPath.
-If missing/empty/invalid: continues with parameter defaults (non-fatal).
+Optional JSON config path. A file that is missing, empty, not a JSON object or holds an invalid value ends the run with
+FAIL before any change. Parameters given on the command line win over the file.
 
 Supported JSON properties:
 {
   "RequirePlatformSecurityFeatures": 1,
-  "LsaCfgFlags": 1,
+  "LsaCfgFlags": 2,
   "ExportPath": null,
   "ExportCsvBasePath": null,
   "ShowSummary": true
@@ -31,10 +36,12 @@ Supported JSON properties:
 1 = Secure Boot, 3 = Secure Boot + DMA protection.
 
 .PARAMETER LsaCfgFlags
-0 = Disabled, 1 = Enabled with UEFI lock, 2 = Enabled without lock.
+0 = Disabled, 1 = Enabled with UEFI lock, 2 = Enabled without lock (default).
+1 sets a lock that cannot be undone through the registry and is written only when this value is given explicitly.
 
 .PARAMETER ExportPath
-Optional explicit JSON export path. Configuration cannot select this destination.
+Optional explicit JSON export path. Configuration cannot select this destination. Before the first change the old values
+are also written next to it (or next to -OutputPath) as *.previous-values-<time>.json.
 
 .PARAMETER ExportCsvBasePath
 Optional explicit CSV export directory. Configuration cannot select this destination.
@@ -80,7 +87,7 @@ param(
   [int]$RequirePlatformSecurityFeatures = 1,
 
   [ValidateSet(0, 1, 2)]
-  [int]$LsaCfgFlags = 1,
+  [int]$LsaCfgFlags = 2,
 
   [string]$ExportPath,
 
@@ -106,13 +113,15 @@ function Initialize-Capability39Runtime {
 Import-Module (Join-Path $script:LibPath 'Output.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'Common.psm1') -Force -DisableNameChecking
 Import-Module (Join-Path $script:LibPath 'Registry.psm1') -Force -DisableNameChecking
-Import-Module (Join-Path $script:LibPath 'Config.psm1') -Force
+Import-Module (Join-Path $script:LibPath 'JsonCatalog.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'Results.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'Console.psm1') -Force
 Import-Module (Join-Path $script:LibPath Serialization.psm1) -Force
 
 
 Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot 'internal/39-CredentialGuard-VBS-AuditRemediate.settings.ps1')
+. (Join-Path $PSScriptRoot 'internal/39-CredentialGuard-VBS-AuditRemediate.presentation.ps1')
 $script:__V2Context = Initialize-V2Context -ScriptName '39-CredentialGuard-VBS-AuditRemediate.ps1' -BoundParameters $EntryBoundParameters `
   -Values @{ Mode = $Mode; ConfigPath = $ConfigPath; OutputFormat = $OutputFormat; OutputPath = $OutputPath; PassThru = $PassThru; Strict = $Strict; Quiet = $Quiet; NoColor = $NoColor; DeriveRemediate = $false }
 if ($script:__V2Context.Quiet) { $InformationPreference = 'SilentlyContinue'; $VerbosePreference = 'SilentlyContinue' }
@@ -140,482 +149,126 @@ if (-not $RunState.isWindowsHost) {
 }
 
 # -----------------------------
-# Helpers (PS 5.1 compatible)
+# Configuration
 # -----------------------------
 
-
-
-# A partial config is a [pscustomobject] without the missing keys; reading them directly throws under StrictMode.
-function Get-Capability39ConfigValue {
-  param($Config, [string]$Name)
-  if (Has-Property -Object $Config -Name $Name) { return $Config.$Name }
-  return $null
+function Add-Capability39ConfigNumber {
+  param([hashtable]$Values, $Config, [string]$Name, [int[]]$Allowed)
+  $value = Get-OptionalProperty -Object $Config -Name $Name
+  if ($null -eq $value) { return }
+  if (($value -isnot [int] -and $value -isnot [long]) -or $value -notin $Allowed) { throw "$Name must be one of $($Allowed -join ', '): $value" }
+  $Values[$Name] = [int]$value
 }
 
-function Apply-ConfigOverridesSection01 {
-  param([hashtable]$RunState)
-  $platform = Get-Capability39ConfigValue -Config $RunState.Config -Name 'RequirePlatformSecurityFeatures'
-  if ($null -ne $platform) {
-    if ($platform -in 1, 3) {
-      $RunState.Effective.RequirePlatformSecurityFeatures = [int]$platform
-    } else {
-      $RunState.Warnings.Add("Config: RequirePlatformSecurityFeatures invalid ($platform); keeping defaults/parameters.") | Out-Null
-    }
+function Add-Capability39ConfigOption {
+  param([hashtable]$Values, $Config, [string]$Name, [type]$Type)
+  $value = Get-OptionalProperty -Object $Config -Name $Name
+  if ($null -eq $value) { return }
+  if ($value -isnot $Type) { throw "$Name must be of type $($Type.Name): $value" }
+  $Values[$Name] = $value
+}
+
+# Values of a usable configuration file; throws for a file or a value that cannot be used.
+function Read-Capability39Config {
+  param([AllowNull()][AllowEmptyString()][string]$Path)
+  $values = @{}
+  $config = Read-RequiredJsonFile -Path $Path -Label 'Credential Guard configuration'
+  if ($null -eq $config) { return $values }
+  Add-Capability39ConfigNumber -Values $values -Config $config -Name 'RequirePlatformSecurityFeatures' -Allowed 1, 3
+  Add-Capability39ConfigNumber -Values $values -Config $config -Name 'LsaCfgFlags' -Allowed 0, 1, 2
+  Add-Capability39ConfigOption -Values $values -Config $config -Name 'ExportPath' -Type ([string])
+  Add-Capability39ConfigOption -Values $values -Config $config -Name 'ExportCsvBasePath' -Type ([string])
+  Add-Capability39ConfigOption -Values $values -Config $config -Name 'ShowSummary' -Type ([bool])
+  return $values
+}
+
+function Initialize-Capability39Settings {
+  param([hashtable]$RunState, [System.Collections.IDictionary]$Bound)
+  $values = @{}
+  try { $values = Read-Capability39Config -Path $ConfigPath }
+  catch {
+    $RunState.configError = $_.Exception.Message
+    Add-Finding -FindingList $RunState.findings -Code 'CG-ConfigLoadFailed' -Severity 'High' `
+      -Message ("The configuration cannot be used; nothing was changed. {0}" -f $RunState.configError)
   }
-
-  $lsaFlags = Get-Capability39ConfigValue -Config $RunState.Config -Name 'LsaCfgFlags'
-  if ($null -ne $lsaFlags) {
-    if ($lsaFlags -in 0, 1, 2) {
-      $RunState.Effective.LsaCfgFlags = [int]$lsaFlags
-    } else {
-      $RunState.Warnings.Add("Config: LsaCfgFlags invalid ($lsaFlags); keeping defaults/parameters.") | Out-Null
-    }
+  $RunState.configLoaded = [bool]$ConfigPath -and -not $RunState.configError
+  $RunState.effective = @{ RequirePlatformSecurityFeatures = $RequirePlatformSecurityFeatures; LsaCfgFlags = $LsaCfgFlags; ShowSummary = $ShowSummary }
+  # The command line wins over the file; a target is explicit when either of them names it.
+  foreach ($name in 'RequirePlatformSecurityFeatures', 'LsaCfgFlags', 'ShowSummary') {
+    if ($Bound.ContainsKey($name)) { $RunState.explicit[$name] = $true }
+    elseif ($values.ContainsKey($name)) { $RunState.effective[$name] = $values[$name]; $RunState.explicit[$name] = $true }
   }
-}
-
-function Apply-ConfigOverridesSection02 {
-  param([hashtable]$RunState)
-  $exportPath = Get-Capability39ConfigValue -Config $RunState.Config -Name 'ExportPath'
-  if ($null -ne $exportPath -and -not [string]::IsNullOrWhiteSpace([string]$exportPath)) {
-    $RunState.Effective.ExportPath = Resolve-OperatorControlledOutputPath -ExplicitPath $RunState.Effective.ExportPath `
-      -ConfiguredPath $exportPath -SettingName 'ExportPath'
-  }
-
-  $csvBase = Get-Capability39ConfigValue -Config $RunState.Config -Name 'ExportCsvBasePath'
-  if ($null -ne $csvBase -and -not [string]::IsNullOrWhiteSpace([string]$csvBase)) {
-    $RunState.Effective.ExportCsvBasePath = Resolve-OperatorControlledOutputPath -ExplicitPath $RunState.Effective.ExportCsvBasePath `
-      -ConfiguredPath $csvBase -SettingName 'ExportCsvBasePath'
-  }
-}
-
-function Apply-ConfigOverridesSection03 {
-  param([hashtable]$RunState)
-  $showSummary = Get-Capability39ConfigValue -Config $RunState.Config -Name 'ShowSummary'
-  if ($null -ne $showSummary) {
-    try {
-      $RunState.Effective.ShowSummary = [bool]$showSummary
-    } catch {
-      $RunState.Warnings.Add("Config: ShowSummary invalid ($showSummary); keeping defaults/parameters.") | Out-Null
-    }
-  }
-}
-
-function Apply-ConfigOverrides {
-  param(
-    [Parameter(Mandatory)][object]$Config,
-    [Parameter(Mandatory)][hashtable]$Effective,
-    [Parameter(Mandatory)][System.Collections.Generic.List[string]]$Warnings
-  , [hashtable]$RunState)
-  $RunState.Config = $Config
-  $RunState.Effective = $Effective
-  $RunState.Warnings = $Warnings
-
-    . Apply-ConfigOverridesSection01 -RunState $RunState
-    . Apply-ConfigOverridesSection02 -RunState $RunState
-    . Apply-ConfigOverridesSection03 -RunState $RunState
-}
-
-function Write-PrettySummarySection01 {
-  param([hashtable]$RunState)
-$cGood   = 'Green'
-  $cWarn   = 'Yellow'
-  $cBad    = 'Red'
-  $cInfo   = 'Cyan'
-  $cDim    = 'DarkGray'
-
-  function Show-Kv {
-    param(
-      [string]$Key,
-      [string]$Value,
-      [string]$Color
-    )
-    if (-not $Color) { $Color = 'Gray' }
-    Write-UiLine ("{0,-30}: " -f $Key) -NoNewline -ForegroundColor $cDim
-    Write-UiLine $Value -ForegroundColor $Color
-  }
-
-  # Precompute colors/strings (avoid inline if-expressions in argument position in PS 5.1).
-  $RunState.compliant = [bool]$RunState.Result.Summary.Compliant
-  $reboot    = [bool]$RunState.Result.Summary.RebootRequired
-
-  $compliantColor = if ($RunState.compliant) { $cGood } else { $cBad }
-  $rebootColor    = if ($reboot) { $cWarn } else { $cGood }
-  $modeColor      = if ($RunState.Result.Summary.Mode -eq 'Remediate') { $cWarn } else { $cInfo }
-
-  $findingsCount = [int]$RunState.Result.Summary.FindingsCount
-  $findingsColor = if ($findingsCount -gt 0) { $cWarn } else { $cGood }
-
-  Write-Section -Title 'Credential Guard / VBS'
-  Show-Kv -Key 'ComputerName' -Value ([string]$RunState.Result.Summary.ComputerName) -Color $cInfo
-  Show-Kv -Key 'Mode' -Value ([string]$RunState.Result.Summary.Mode) -Color $modeColor
-  Show-Kv -Key 'Compliant (registry)' -Value ([string]$RunState.compliant) -Color $compliantColor
-  Show-Kv -Key 'Reboot required' -Value ([string]$reboot) -Color $rebootColor
-  Show-Kv -Key 'Findings count' -Value ([string]$findingsCount) -Color $findingsColor
-
-  Write-Section -Title 'Target (effective)'
-  Show-Kv -Key 'EnableVBS' -Value '1' -Color $cInfo
-  Show-Kv -Key 'RequirePlatformSecurityFeatures' -Value ([string]$RunState.Result.Summary.Target.RequirePlatformSecurityFeatures) -Color $cInfo
-  Show-Kv -Key 'LsaCfgFlags' -Value ([string]$RunState.Result.Summary.Target.LsaCfgFlags) -Color $cInfo
-}
-
-function Write-PrettySummarySection02 {
-  param([hashtable]$RunState)
-Write-Section -Title 'State (before -> after)'
-  $b = $RunState.Result.Current
-  $a = $RunState.Result.After
-
-  $enableLine = ("{0} -> {1}" -f $b.EnableVirtualizationBasedSecurity, $a.EnableVirtualizationBasedSecurity)
-  $rpsfLine   = ("{0} -> {1}" -f $b.RequirePlatformSecurityFeatures,   $a.RequirePlatformSecurityFeatures)
-  $lsaLine    = ("{0} -> {1}" -f $b.LsaCfgFlags,                       $a.LsaCfgFlags)
-
-  $enableColor = if ($a.EnableVirtualizationBasedSecurity -eq 1) { $cGood } else { $cBad }
-  $rpsfColor   = if ($a.RequirePlatformSecurityFeatures -in 1, 3) { $cGood } else { $cBad }
-  $lsaColor    = if ($a.LsaCfgFlags -in 1, 2) { $cGood } else { $cBad }
-
-  Show-Kv -Key 'EnableVBS' -Value $enableLine -Color $enableColor
-  Show-Kv -Key 'RequirePlatformSecurityFeatures' -Value $rpsfLine -Color $rpsfColor
-  Show-Kv -Key 'LsaCfgFlags' -Value $lsaLine -Color $lsaColor
-}
-
-function Write-PrettySummarySection03 {
-  param([hashtable]$RunState)
-if ($RunState.Result.Config -and $RunState.Result.Config.Warnings -and $RunState.Result.Config.Warnings.Count -gt 0) {
-    Write-Section -Title 'Config warnings'
-    foreach ($w in $RunState.Result.Config.Warnings) {
-      Write-UiLine ("- {0}" -f $w) -ForegroundColor $cWarn
-    }
-  }
-}
-
-function Write-PrettySummarySection04 {
-  param([hashtable]$RunState)
-if ($RunState.Result.Summary.Changes -and $RunState.Result.Summary.Changes.Count -gt 0) {
-    Write-Section -Title 'Changes'
-    foreach ($c in $RunState.Result.Summary.Changes) {
-      Write-UiLine ("- {0}" -f $c) -ForegroundColor $cInfo
-    }
-  }
-}
-
-function Write-PrettySummarySection05 {
-  param([hashtable]$RunState)
-if ($RunState.Result.Findings -and $RunState.Result.Findings.Count -gt 0) {
-    Write-Section -Title 'Findings'
-    foreach ($f in $RunState.Result.Findings) {
-      $sevColor = Get-SeverityColor -Severity ([string]$f.Severity)
-      Write-UiLine ("- [{0}] {1}: {2}" -f $f.Severity, $f.Code, $f.Message) -ForegroundColor $sevColor
-    }
-  }
-
-  Write-UiLine ''
-}
-
-function Write-PrettySummary {
-  param([Parameter(Mandatory)][object]$Result, [hashtable]$RunState)
-  $RunState.Result = $Result
-
-  # Host-only output. Do NOT use Write-Output here (keeps pipeline clean).
-    . Write-PrettySummarySection01 -RunState $RunState
-    . Write-PrettySummarySection02 -RunState $RunState
-    . Write-PrettySummarySection03 -RunState $RunState
-    . Write-PrettySummarySection04 -RunState $RunState
-    . Write-PrettySummarySection05 -RunState $RunState
+  $RunState.effective.ExportPath = Resolve-OperatorControlledOutputPath -ExplicitPath $ExportPath `
+    -ConfiguredPath $values['ExportPath'] -SettingName 'ExportPath'
+  $RunState.effective.ExportCsvBasePath = Resolve-OperatorControlledOutputPath -ExplicitPath $ExportCsvBasePath `
+    -ConfiguredPath $values['ExportCsvBasePath'] -SettingName 'ExportCsvBasePath'
 }
 
 # -----------------------------
-# Start
+# Main
 # -----------------------------
 
-function Initialize-CredentialGuardAuditState {
-  param([hashtable]$RunState)
-Require-Admin
-. Initialize-Capability39RunState -RunState $RunState
-. Read-Capability39CurrentState -RunState $RunState
-. Add-Capability39AuditFindings -RunState $RunState
-}
-function Initialize-Capability39RunState {
-  param([hashtable]$RunState)
-$Findings       = Get-FindingsList
-$RunState.Changes        = New-Object System.Collections.Generic.List[string]
-$ConfigWarnings = New-Object System.Collections.Generic.List[string]
-
-# Effective settings start with parameters (sensible defaults).
-$RunState.effective = @{
-  RequirePlatformSecurityFeatures = $RequirePlatformSecurityFeatures
-  LsaCfgFlags                     = $LsaCfgFlags
-  ExportPath                      = $ExportPath
-  ExportCsvBasePath               = $ExportCsvBasePath
-  ShowSummary                     = $ShowSummary
-}
-
-# Optional JSON overrides (never fatal).
-$cfgResult = Read-ConfigWithDefaults -Path $ConfigPath -Defaults @{} -ReturnNullWhenMissing -ReturnNullOnError
-$cfg     = $cfgResult.Config
-$cfgMeta = $cfgResult.Meta
-
-if ($cfgMeta.Error) {
-  $ConfigWarnings.Add("Config load failed: $($cfgMeta.Error); using parameters/defaults.") | Out-Null
-  [void](Add-Finding -FindingList $Findings -Code 'CG-ConfigLoadFailed' -Severity 'Medium' `
-    -Message ("Config JSON could not be loaded; using parameters/defaults. Error: {0}" -f $cfgMeta.Error))
-}
-
-if (($cfgMeta.Loaded) -and ($null -ne $cfg)) {
-  Apply-ConfigOverrides -Config $cfg -Effective $RunState.effective -Warnings $ConfigWarnings -RunState $RunState
-}
-$RunState.rebootRequired = $false
-$RunState.registryWriteFailed = $false
-}
-function Read-Capability39CurrentState {
-  param([hashtable]$RunState)
-$dgPath  = 'HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard'
-$lsaPath = 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa'
-
-$RunState.current = [pscustomobject]@{
-  EnableVirtualizationBasedSecurity = Get-RegValue -Path $dgPath  -Name 'EnableVirtualizationBasedSecurity'
-  RequirePlatformSecurityFeatures   = Get-RegValue -Path $dgPath  -Name 'RequirePlatformSecurityFeatures'
-  LsaCfgFlags                       = Get-RegValue -Path $lsaPath -Name 'LsaCfgFlags'
-}
-}
-function Add-Capability39AuditFindings {
-  param([hashtable]$RunState)
-Add-Capability39VbsFinding -RunState $RunState
-Add-Capability39PlatformFinding -RunState $RunState
-Add-Capability39LsaFinding -RunState $RunState
-Add-Capability39UefiLockFinding -RunState $RunState
-}
-function Add-Capability39VbsFinding {
-  param([hashtable]$RunState)
-if ($null -eq $RunState.current.EnableVirtualizationBasedSecurity) {
-  Add-Finding -FindingList $Findings -Code 'CG-VBS-NotConfigured' -Severity 'High' -Message 'VBS not configured (registry key absent).'
-} elseif ($RunState.current.EnableVirtualizationBasedSecurity -ne 1) {
-  Add-Finding -FindingList $Findings -Code 'CG-VBS-NotEnabled' -Severity 'High' -Message 'EnableVirtualizationBasedSecurity is not 1.'
-}
-}
-function Add-Capability39PlatformFinding {
-  param([hashtable]$RunState)
-if ($null -eq $RunState.current.RequirePlatformSecurityFeatures) {
-  Add-Finding -FindingList $Findings -Code 'CG-PlatformSecurityFeatures-NotConfigured' -Severity 'Medium' -Message 'RequirePlatformSecurityFeatures not configured (registry key absent).'
-} elseif ($RunState.current.RequirePlatformSecurityFeatures -notin 1, 3) {
-  Add-Finding -FindingList $Findings -Code 'CG-PlatformSecurityFeatures-Invalid' -Severity 'Medium' -Message 'RequirePlatformSecurityFeatures is not 1 or 3.'
-}
-}
-function Add-Capability39LsaFinding {
-  param([hashtable]$RunState)
-if ($null -eq $RunState.current.LsaCfgFlags) {
-  Add-Finding -FindingList $Findings -Code 'CG-LsaCfgFlags-NotConfigured' -Severity 'Medium' -Message 'LsaCfgFlags not configured (registry key absent).'
-} elseif ($RunState.current.LsaCfgFlags -notin 0, 1, 2) {
-  Add-Finding -FindingList $Findings -Code 'CG-LsaCfgFlags-Invalid' -Severity 'Medium' -Message ("LsaCfgFlags has an unexpected value: {0}" -f $RunState.current.LsaCfgFlags)
-} elseif ($RunState.current.LsaCfgFlags -eq 0) {
-  Add-Finding -FindingList $Findings -Code 'CG-LsaCfgFlags-Disabled' -Severity 'High' -Message 'LsaCfgFlags=0 (Credential Guard configured as disabled).'
-}
-}
-function Add-Capability39UefiLockFinding {
-  param([hashtable]$RunState)
-  $currentLsaCfgFlags = $RunState.current.LsaCfgFlags
-  $effectiveLsaCfgFlags = $RunState.effective.LsaCfgFlags
-if ((($currentLsaCfgFlags -eq 1) -and ($Mode -eq 'Remediate')) -and ($effectiveLsaCfgFlags -ne 1)) {
-  Add-Finding -FindingList $Findings -Code 'CG-UEFI-Lock-Note' -Severity 'Low' -Message 'LsaCfgFlags=1 (UEFI lock) may prevent changing/disabling it via registry.'
-}
-}
-
-# -----------------------------
-# Remediation (idempotent)
-# -----------------------------
-
-. Initialize-CredentialGuardAuditState -RunState $RunState
-
-function Add-CgRegistryWriteFailureFinding {
-  param(
-    [Parameter(Mandatory)][string]$Path,
-    [Parameter(Mandatory)][string]$Name,
-    [Parameter(Mandatory)][int]$Value
-  )
-
-  $null = Add-Finding -FindingList $Findings -Code 'CG-RegWriteFailed' -Severity 'High' `
-    -Message ("Failed to write Credential Guard registry value '{0}' at '{1}'. Hardening not applied." -f $Name, $Path) `
-    -Extra @{ Path = $Path; Name = $Name; Value = $Value }
-}
-
-function Invoke-Capability39MainPhase01Step01 {
-  param([hashtable]$RunState)
-if ($RunState.current.EnableVirtualizationBasedSecurity -ne 1) {
-      $action = 'Set EnableVirtualizationBasedSecurity=1 (reboot required)'
-      if ($script:__EntryCmdlet.ShouldProcess($env:COMPUTERNAME, $action)) {
-        if (Set-RegDword -Path $dgPath -Name 'EnableVirtualizationBasedSecurity' -Value 1) {
-          $RunState.rebootRequired = $true
-          $RunState.Changes.Add(("EnableVirtualizationBasedSecurity: {0} -> 1" -f $RunState.current.EnableVirtualizationBasedSecurity)) | Out-Null
-        } else {
-          Add-CgRegistryWriteFailureFinding -Path $dgPath -Name 'EnableVirtualizationBasedSecurity' -Value 1
-          $RunState.registryWriteFailed = $true
-        }
-      }
-    }
-}
-
-function Invoke-Capability39MainPhase01Step02 {
-  param([hashtable]$RunState)
-if ($RunState.current.RequirePlatformSecurityFeatures -ne $RunState.effective.RequirePlatformSecurityFeatures) {
-      $action = "Set RequirePlatformSecurityFeatures=$($RunState.effective.RequirePlatformSecurityFeatures) (reboot required)"
-      if ($script:__EntryCmdlet.ShouldProcess($env:COMPUTERNAME, $action)) {
-        if (Set-RegDword -Path $dgPath -Name 'RequirePlatformSecurityFeatures' -Value $RunState.effective.RequirePlatformSecurityFeatures) {
-          $RunState.rebootRequired = $true
-          $RunState.Changes.Add(("RequirePlatformSecurityFeatures: {0} -> {1}" -f $RunState.current.RequirePlatformSecurityFeatures, $RunState.effective.RequirePlatformSecurityFeatures)) | Out-Null
-        } else {
-          Add-CgRegistryWriteFailureFinding -Path $dgPath -Name 'RequirePlatformSecurityFeatures' -Value $RunState.effective.RequirePlatformSecurityFeatures
-          $RunState.registryWriteFailed = $true
-        }
-      }
-    }
-}
-
-function Invoke-Capability39MainPhase01Step03 {
-  param([hashtable]$RunState)
-if ($RunState.current.LsaCfgFlags -ne $RunState.effective.LsaCfgFlags) {
-      $action = "Set LsaCfgFlags=$($RunState.effective.LsaCfgFlags) (reboot required)"
-      if ($script:__EntryCmdlet.ShouldProcess($env:COMPUTERNAME, $action)) {
-        if (Set-RegDword -Path $lsaPath -Name 'LsaCfgFlags' -Value $RunState.effective.LsaCfgFlags) {
-          $RunState.rebootRequired = $true
-          $RunState.Changes.Add(("LsaCfgFlags: {0} -> {1}" -f $RunState.current.LsaCfgFlags, $RunState.effective.LsaCfgFlags)) | Out-Null
-        } else {
-          Add-CgRegistryWriteFailureFinding -Path $lsaPath -Name 'LsaCfgFlags' -Value $RunState.effective.LsaCfgFlags
-          $RunState.registryWriteFailed = $true
-        }
-      }
-    }
-}
-
-function Invoke-Capability39MainPhase01 {
-  param([hashtable]$RunState)
-  if ($Mode -eq 'Remediate') {
-
-    . Invoke-Capability39MainPhase01Step01 -RunState $RunState
-. Invoke-Capability39MainPhase01Step02 -RunState $RunState
-. Invoke-Capability39MainPhase01Step03 -RunState $RunState
-  }
-}
-function Test-Capability39FindingResolved {
-  param([string]$Code, $After, [hashtable]$Effective)
-  if ($Code -like 'CG-VBS-*') { return ($After.EnableVirtualizationBasedSecurity -eq 1) }
-  if ($Code -like 'CG-PlatformSecurityFeatures-*') { return ($After.RequirePlatformSecurityFeatures -eq $Effective.RequirePlatformSecurityFeatures) }
-  # CG-UEFI-Lock-Note stays open: the registry value can match while the UEFI lock still holds at boot.
-  if ($Code -like 'CG-LsaCfgFlags-*') { return ($After.LsaCfgFlags -eq $Effective.LsaCfgFlags) }
-  return $false
-}
-# Remediate only: a drift finding whose after-state matches the target (with the after-state compliant and no failed write) is resolved.
-function Set-Capability39ResolvedFindings {
-  param($FindingList, $After, [hashtable]$Effective, [bool]$Compliant, [bool]$WriteFailed)
-  if ($WriteFailed -or -not $Compliant) { return }
-  foreach ($finding in @($FindingList)) {
-    if (Test-Capability39FindingResolved -Code ([string]$finding.Code) -After $After -Effective $Effective) {
-      $finding | Add-Member -NotePropertyName Resolved -NotePropertyValue $true -Force
-    }
-  }
-}
-function Invoke-Capability39MainPhase02 {
-  param([hashtable]$RunState)
-  $after = [pscustomobject]@{
-    EnableVirtualizationBasedSecurity = Get-RegValue -Path $dgPath  -Name 'EnableVirtualizationBasedSecurity'
-    RequirePlatformSecurityFeatures   = Get-RegValue -Path $dgPath  -Name 'RequirePlatformSecurityFeatures'
-    LsaCfgFlags                       = Get-RegValue -Path $lsaPath -Name 'LsaCfgFlags'
-  }
-
-  # Registry-only compliance (effective behavior requires reboot).
-  $RunState.compliant = ($after.EnableVirtualizationBasedSecurity -eq 1) -and
-               ($after.RequirePlatformSecurityFeatures -in 1, 3) -and
-               ($after.LsaCfgFlags -in 1, 2)
-  if ($Mode -eq 'Remediate') { Set-Capability39ResolvedFindings -FindingList $Findings -After $after -Effective $RunState.effective -Compliant ([bool]$RunState.compliant) -WriteFailed ([bool]$RunState.registryWriteFailed) }
-
-  # -----------------------------
-  # Build result (structured pipeline output only)
-  # -----------------------------
-
-  $RunState.publicConfigPath = $null
-  if ($ConfigPath) { $RunState.publicConfigPath = '[configured path]' }
-}
-function Invoke-Capability39MainPhase03 {
-  param([hashtable]$RunState)
-  $RunState.result = [pscustomobject]@{
+function New-Capability39Result {
+  param([hashtable]$RunState, $Before, $After)
+  return [pscustomobject]@{
     Summary = [pscustomobject]@{
-      ComputerName   = $env:COMPUTERNAME
-      Mode           = $Mode
-      Target         = [pscustomobject]@{
+      ComputerName        = $env:COMPUTERNAME
+      Mode                = $Mode
+      Target              = [pscustomobject]@{
         EnableVirtualizationBasedSecurity = 1
         RequirePlatformSecurityFeatures   = $RunState.effective.RequirePlatformSecurityFeatures
         LsaCfgFlags                       = $RunState.effective.LsaCfgFlags
       }
-      RebootRequired = $RunState.rebootRequired
+      RebootRequired      = $RunState.rebootRequired
       RegistryWriteFailed = $RunState.registryWriteFailed
-      Compliant      = $RunState.compliant
-      FindingsCount  = $Findings.Count
-      Changes        = $RunState.Changes
-      Timestamp      = Get-Date
+      Compliant           = Test-Capability39Compliant -RunState $RunState
+      FindingsCount       = $RunState.findings.Count
+      Changes             = $RunState.changes
+      Timestamp           = Get-Date
     }
-    Current  = $RunState.current
-    After    = $after
-    Findings = $Findings
+    Current  = $Before
+    After    = $After
+    Findings = $RunState.findings
     Config   = [pscustomobject]@{
-      ConfigPath = $RunState.publicConfigPath
-      Meta       = $cfgMeta
-      Warnings   = $ConfigWarnings
-      Effective  = [pscustomobject]@{
-        RequirePlatformSecurityFeatures = $RunState.effective.RequirePlatformSecurityFeatures
-        LsaCfgFlags                     = $RunState.effective.LsaCfgFlags
-        ExportPath                      = $RunState.effective.ExportPath
-        ExportCsvBasePath               = $RunState.effective.ExportCsvBasePath
-        ShowSummary                     = $RunState.effective.ShowSummary
-      }
+      ConfigPath = $(if ($ConfigPath) { '[configured path]' } else { $null })
+      Meta       = [pscustomobject]@{ Loaded = $RunState.configLoaded; Error = $RunState.configError }
+      Warnings   = @()
+      Effective  = [pscustomobject]$RunState.effective
     }
   }
-
-  # -----------------------------
-  # Export (does not pollute pipeline)
-  # -----------------------------
-
-  if ($RunState.effective.ExportPath) {
-    $dir = Split-Path -Path $RunState.effective.ExportPath -Parent
-    if ($dir -and -not (Test-Path -LiteralPath $dir)) { [void](Ensure-Directory -Path $dir) }
-    $RunState.result | ConvertTo-Json -Depth 6 | Set-Content -Path $RunState.effective.ExportPath -Encoding UTF8
-  }
 }
-function Invoke-Capability39MainPhase04 {
-  param([hashtable]$RunState)
-  if ($RunState.effective.ExportCsvBasePath) {
-    if (-not (Test-Path -LiteralPath $RunState.effective.ExportCsvBasePath)) {
-      [void](Ensure-Directory -Path $RunState.effective.ExportCsvBasePath)
-    }
 
-    ($RunState.result.Summary | Select-Object * ) |
-      Export-Csv -Path (Join-Path $RunState.effective.ExportCsvBasePath 'summary.csv') -NoTypeInformation -Encoding UTF8
-
-    ($RunState.result.Findings) |
-      Export-Csv -Path (Join-Path $RunState.effective.ExportCsvBasePath 'findings.csv') -NoTypeInformation -Encoding UTF8
-  }
-
-  # -----------------------------
-  # Console summary (host-only) + return object (pipeline)
-  # -----------------------------
-
-  if ($RunState.effective.ShowSummary) {
-    Write-PrettySummary -Result $RunState.result -RunState $RunState
-  }
-}
 function Invoke-Capability39Main {
-  param($EntryCmdlet, [hashtable]$RunState)
-  $script:__EntryCmdlet = $EntryCmdlet
-  . Invoke-Capability39MainPhase01 -RunState $RunState
-  . Invoke-Capability39MainPhase02 -RunState $RunState
-  . Invoke-Capability39MainPhase03 -RunState $RunState
-  . Invoke-Capability39MainPhase04 -RunState $RunState
+  param($EntryCmdlet, [hashtable]$RunState, [System.Collections.IDictionary]$Bound)
+  Require-Admin
+  $RunState.entry = $EntryCmdlet
+  $RunState.findings = Get-FindingsList
+  $RunState.explicit = @{}
+  $RunState.changes = New-Object System.Collections.Generic.List[string]
+  $RunState.previousValues = @()
+  $RunState.configError = $null
+  $RunState.rebootRequired = $false
+  $RunState.registryWriteFailed = $false
+  Initialize-Capability39Settings -RunState $RunState -Bound $Bound
+  $RunState.settings = @(Get-Capability39Setting -RunState $RunState)
+  foreach ($setting in $RunState.settings) { Add-Capability39SettingFinding -RunState $RunState -Setting $setting }
+  Add-Capability39LockNote -RunState $RunState
+  $before = Get-Capability39State
+  if ($Mode -eq 'Remediate') { Invoke-Capability39Remediation -RunState $RunState }
+  Add-Capability39RuntimeFinding -RunState $RunState
+  $RunState.result = New-Capability39Result -RunState $RunState -Before $before -After (Get-Capability39State)
+  Invoke-ReportExport -FindingList $RunState.findings -Summary $RunState.result.Summary -Export { Export-Capability39Result -RunState $RunState }
+  if ($RunState.effective.ShowSummary -and -not $Quiet) { Write-PrettySummary -Result $RunState.result -RunState $RunState }
 }
-. Invoke-Capability39Main -EntryCmdlet $PSCmdlet -RunState $RunState
+. Invoke-Capability39Main -EntryCmdlet $PSCmdlet -RunState $RunState -Bound $PSBoundParameters
 
 # V2 output contract
 function Get-Capability39ResultToken {
   param([hashtable]$RunState)
-  return (Get-OpenFindingResultToken -Findings @($Findings) -Strict:([bool]$Strict) -Failed:([bool]$RunState.registryWriteFailed))
+  return (Get-OpenFindingResultToken -Findings @($RunState.findings) -Strict:([bool]$Strict) -Failed:([bool]($RunState.registryWriteFailed -or $RunState.configError)))
 }
 $resultToken = Get-Capability39ResultToken -RunState $RunState
-$v2Result = Get-V2ResultObject -ScriptName '39-CredentialGuard-VBS-AuditRemediate.ps1' -Mode $Mode -Result $resultToken -Findings (ConvertTo-ObjectArray -InputObject $Findings.ToArray()) -Summary $RunState.result.Summary -Metadata @{ Current = $RunState.result.Current; After = $RunState.result.After; Config = $RunState.result.Config }
+$v2Result = Get-V2ResultObject -ScriptName '39-CredentialGuard-VBS-AuditRemediate.ps1' -Mode $Mode -Result $resultToken -Findings (ConvertTo-ObjectArray -InputObject $RunState.findings.ToArray()) -Summary $RunState.result.Summary -Metadata @{ Current = $RunState.result.Current; After = $RunState.result.After; Config = $RunState.result.Config; PreviousValues = @($RunState.previousValues) }
 Write-ResultObject -ResultObject $v2Result -OutputFormat $OutputFormat -OutputPath $OutputPath
 if ($PassThru) { $v2Result }
 exit (Get-V2ExitCode -Result $resultToken)

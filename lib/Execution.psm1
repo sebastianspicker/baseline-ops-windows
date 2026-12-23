@@ -78,7 +78,7 @@ function Add-OptionArgumentToken {
   [CmdletBinding()]
   param(
     [Parameter(Mandatory)][hashtable]$NamedArguments,
-    [Parameter(Mandatory)][string[]]$ArgumentTokens,
+    [Parameter(Mandatory)][AllowEmptyString()][string[]]$ArgumentTokens,
     [Parameter(Mandatory)][ref]$Index,
     [Parameter(Mandatory)][string]$OptionPattern,
     [Parameter(Mandatory)][string]$InlineValuePattern

@@ -155,8 +155,8 @@ accept bare Git only from the standard Program Files locations and enumerate
 `git ls-files --cached --others --exclude-standard`. If trusted Git is not
 available, the fallback may also scan ignored local files. Use an exact staged
 or package surface for release evidence; do not weaken the executable-path
-policy. The documentation checker uses the Git application found on `PATH` and
-fails when repository discovery cannot complete.
+policy. The documentation checker accepts the same Git locations and fails in a
+checkout when repository discovery cannot complete.
 
 ### Install a protected Windows copy
 
@@ -167,8 +167,8 @@ as a privileged execution root.
 
 `00-Copy-Local.ps1` cannot bootstrap trust from an untrusted directory. It
 validates its own source before importing it. When using this synchronization
-tool, set `-RepoRef` to the full source commit from the verified release
-provenance. It refuses an omitted reference, branch name, or tag before
+tool, pass `-Mode Remediate`, because Audit installs nothing, and set `-RepoRef`
+to the full source commit from the verified release provenance. It refuses an omitted reference, branch name, or tag before
 synchronization. `-WhatIf` remains a no-mutation preview and does not require a
 ref.
 

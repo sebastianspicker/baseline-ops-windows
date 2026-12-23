@@ -294,7 +294,7 @@ fn verify_security_options_behavior(case: &Value) -> Result<()> {
     let observed = serde_json::json!({"observation": {"values": case["observation"]}});
     let result = plan_observed("v3.security-options.drift", &case["desired"], &observed);
     if outcome == "rejected" {
-        return verify_security_options_rejection(case, &result);
+        return verify_rejection(&case["expected"], &result);
     }
     let SemanticPlan::SecurityOptions(plan) = result.map_err(anyhow::Error::msg)? else {
         bail!("Rust returned the wrong Security Options plan variant");
@@ -302,17 +302,24 @@ fn verify_security_options_behavior(case: &Value) -> Result<()> {
     verify_security_options_plan(case, outcome, &plan)
 }
 
-fn verify_security_options_rejection(
-    case: &Value,
-    result: &std::result::Result<SemanticPlan, String>,
+/// A rejection counts only when it is the expected one: any error would also accept a typo
+/// in the input.
+fn verify_rejection<T>(
+    expected: &Value,
+    result: &std::result::Result<T, impl std::fmt::Display>,
 ) -> Result<()> {
-    if result.is_ok() {
-        bail!("Security Options input expected to be rejected was accepted");
+    let wanted = expected["rust_error"]
+        .as_str()
+        .filter(|text| !text.trim().is_empty())
+        .context("rejected case lacks rust_error")?;
+    if expected["intentional_safe_parity_difference"].is_null() {
+        bail!("rejection difference is not evidenced");
     }
-    if case["expected"]["intentional_safe_parity_difference"].is_null() {
-        bail!("Security Options rejection difference is not evidenced");
+    match result {
+        Ok(_) => bail!("input expected to be rejected was accepted"),
+        Err(error) if error.to_string().contains(wanted) => Ok(()),
+        Err(error) => bail!("input was rejected for another reason: {error}"),
     }
-    Ok(())
 }
 
 fn verify_security_options_plan(
@@ -352,22 +359,9 @@ fn verify_windows_update_behavior(case: &Value) -> Result<()> {
         .as_str()
         .context("Windows Update case lacks rust_outcome")?;
     if expected_outcome == "rejected" {
-        return verify_windows_update_rejection(case, &resolved);
+        return verify_rejection(&case["expected"], &resolved);
     }
     verify_windows_update_plan(case, expected_outcome, resolved?)
-}
-
-fn verify_windows_update_rejection(
-    case: &Value,
-    resolved: &Result<WindowsUpdateConfig>,
-) -> Result<()> {
-    if resolved.is_ok() {
-        bail!("Windows Update input expected to be rejected was accepted");
-    }
-    if case["expected"]["intentional_safe_parity_difference"].is_null() {
-        bail!("Windows Update rejection difference is not evidenced");
-    }
-    Ok(())
 }
 
 fn verify_windows_update_plan(
@@ -501,4 +495,23 @@ fn oracle_arrays<'a>(
         bail!("oracle inventory must match the capability registry");
     }
     Ok((manifests, fixtures))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rejection_must_be_the_expected_one() {
+        let expected = serde_json::json!({
+            "rust_error": "invalid type",
+            "intentional_safe_parity_difference": "Rust rejects it.",
+        });
+        let rejected = |message: &str| Err::<(), String>(message.into());
+        verify_rejection(&expected, &rejected("invalid type: string")).expect("expected error");
+        assert!(verify_rejection(&expected, &rejected("unknown field `typo`")).is_err());
+        assert!(verify_rejection(&expected, &Ok::<(), String>(())).is_err());
+        let unstated = serde_json::json!({"intentional_safe_parity_difference": "x"});
+        assert!(verify_rejection(&unstated, &rejected("invalid type")).is_err());
+    }
 }

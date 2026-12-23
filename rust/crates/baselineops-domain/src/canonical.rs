@@ -11,7 +11,10 @@ mod hex;
 
 /// Lowercase, 32-byte SHA-256 digest used to bind profiles, plans, and evidence.
 #[derive(Clone, Copy, Debug, Eq, Hash, JsonSchema, Ord, PartialEq, PartialOrd)]
-#[schemars(with = "String")]
+#[schemars(
+    with = "String",
+    extend("pattern" = "^[0-9a-f]{64}$", "maxLength" = 64)
+)]
 pub struct Sha256Digest([u8; 32]);
 
 impl Sha256Digest {

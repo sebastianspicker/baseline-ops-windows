@@ -4,7 +4,10 @@
 //! only this desired state; it cannot supply registry paths, types, commands,
 //! action safety metadata, or reboot classifications.
 use crate::office_browser_policy::PolicyValueSnapshot;
+use crate::parameter_merge::merged;
+use crate::policy_audit::{PolicyAudit, drift, unreadable};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::BTreeMap;
 
 /// Maximum UTF-8 size of one bounded policy string.
@@ -50,12 +53,29 @@ pub struct WindowsUpdateObservation {
 
 /// Strict profile parameters with explicit desired-over-config precedence.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(default, rename_all = "snake_case", deny_unknown_fields)]
+#[serde(try_from = "RawParameters")]
 pub struct WindowsUpdateParameters {
     /// Optional configuration-catalog defaults.
     pub config: Option<WindowsUpdateConfig>,
-    /// Optional explicit desired state, which takes precedence over `config`.
+    /// Optional explicit desired state; its fields take precedence over `config`.
     pub desired: Option<WindowsUpdateConfig>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "snake_case", deny_unknown_fields)]
+struct RawParameters {
+    config: Option<Value>,
+    desired: Option<Value>,
+}
+
+impl TryFrom<RawParameters> for WindowsUpdateParameters {
+    type Error = serde_json::Error;
+
+    fn try_from(raw: RawParameters) -> Result<Self, Self::Error> {
+        let desired = merged(raw.config.as_ref(), raw.desired.as_ref())?;
+        let config = raw.config.map(serde_json::from_value).transpose()?;
+        Ok(Self { config, desired })
+    }
 }
 
 /// Bounded Windows Update for Business desired state.
@@ -233,6 +253,25 @@ fn validate_target_release(target: &TargetRelease) -> Result<(), String> {
 
 fn valid_policy_string(value: &str) -> bool {
     !value.is_empty() && value.len() <= MAX_POLICY_STRING_BYTES && !value.contains('\0')
+}
+
+/// Judges the observed values against the desired state.
+#[must_use]
+pub fn evaluate(
+    observation: WindowsUpdateObservation,
+    desired: &WindowsUpdateConfig,
+) -> PolicyAudit<WindowsUpdateObservation> {
+    let findings = expected_values(desired)
+        .into_iter()
+        .filter_map(|(field, wanted)| match observation.values.get(&field) {
+            None => Some(unreadable("WU-EvidenceIncomplete", field, "not captured")),
+            Some(value) => (*value != wanted).then(|| drift("WU-Drift", field, value, wanted)),
+        })
+        .collect();
+    PolicyAudit {
+        observation,
+        findings,
+    }
 }
 
 /// Builds finite proposed differences from fixed observed policy values.

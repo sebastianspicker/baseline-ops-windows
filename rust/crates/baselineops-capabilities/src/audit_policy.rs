@@ -4,6 +4,7 @@ use baselineops_domain::{FindingStatus, JsonMap, Severity};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeSet;
+use std::net::IpAddr;
 
 /// A deterministic finding before run/action identities and timestamps are attached by the engine.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -101,7 +102,12 @@ fn evaluate_resolvers(name_servers: &[String], findings: &mut Vec<PolicyFinding>
     let known = known_doh_resolvers();
     let mut unknown_resolvers = Vec::new();
     for server in name_servers {
-        let recognized = known.contains(server.as_str());
+        // IPv6 text has several spellings, so addresses are compared, not strings.
+        let recognized = server.parse::<IpAddr>().is_ok_and(|address| {
+            known
+                .iter()
+                .any(|entry| entry.parse::<IpAddr>() == Ok(address))
+        });
         if !recognized {
             unknown_resolvers.push(server.clone());
         }
@@ -432,6 +438,16 @@ mod tests {
                 .iter()
                 .any(|finding| finding.code == "DOH-FallbackAllowed")
         );
+    }
+
+    #[test]
+    fn doh_resolvers_are_compared_as_addresses() {
+        let audit = evaluate_doh(&DohObservation {
+            enable_auto_doh: Some(2),
+            name_servers: vec!["2620:FE::FE".into(), "2620:00fe:0::0009".into()],
+            ..DohObservation::default()
+        });
+        assert!(audit.unknown_resolvers.is_empty());
     }
 
     #[test]

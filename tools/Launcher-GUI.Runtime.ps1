@@ -40,6 +40,8 @@ try {
 $script:CurrentProcess = $null
 $script:CurrentProcessJob = $null
 $script:CurrentOperation = $null
+$script:CurrentMode = 'Audit'
+$script:StateDetail = ''
 $script:RunStarted = $null
 $script:StopRequested = $false
 $script:CloseAfterStop = $false
@@ -112,6 +114,7 @@ and stopping cannot leave conflicting actions enabled.
 function Write-LauncherState {
   param([ValidateSet('Ready', 'Validating', 'Running', 'Stopping', 'Completed', 'Warning', 'Failed', 'Stopped')][string]$State, [string]$Detail)
   $script:State = $State
+  $script:StateDetail = $Detail
   $statusLabel.Text = if ([string]::IsNullOrWhiteSpace($Detail)) { $State } else { "$State - $Detail" }
   $statusLabel.AccessibleName = "Launcher status: $($statusLabel.Text)"
   $active = $State -in @('Validating', 'Running', 'Stopping')
@@ -221,7 +224,7 @@ function Write-RunHeader {
   Add-LauncherLine ("Operation: {0}" -f $Operation)
   Add-LauncherLine ("Target: {0}" -f $Target)
   Add-LauncherLine ("Mode: {0}" -f $Mode)
-  Add-LauncherLine ("Arguments: {0}" -f ($(if ($Arguments.Count -eq 0) { '(none)' } else { $Arguments -join ' ' })))
+  Add-LauncherLine ("Arguments: {0}" -f (Format-LauncherArgumentText -ArgumentTokens $Arguments))
   Add-LauncherLine ("Strict: {0}; Require valid signature: {1}; Expected hash supplied: {2}; Hash algorithm: {3}" -f $chkStrict.Checked, $chkRequireSigned.Checked, (-not [string]::IsNullOrWhiteSpace($txtExpectedHash.Text)), $cmbHashAlgorithm.SelectedItem)
   Add-LauncherLine 'Exported logs may contain sensitive endpoint evidence.'
   Add-LauncherLine ('=' * 72)
@@ -249,6 +252,7 @@ function Invoke-LauncherProcess {
   $script:CurrentProcess = $process
   $script:CurrentProcessJob = $processJob
   $script:CurrentOperation = $Purpose
+  $script:CurrentMode = [string]$Manifest.mode
   $script:RunStarted = Get-Date
   $script:StopRequested = $false
   if ($Purpose -eq 'validation') { Write-LauncherState -State Validating -Detail 'Validating profile…' } else { Write-LauncherState -State Running -Detail 'Worker started' }
@@ -275,7 +279,7 @@ function Open-LauncherGuiTrustedClosure {
     (Join-Path $PSScriptRoot '../lib/Validation.psm1')
   )
   if ($Manifest.operation -in @('validate-profile', 'run-profile')) { $launcherFiles += [string]$Manifest.target }
-  return Enter-LauncherTrustedClosure -RootPath ([string]$Manifest.root) -AdditionalPaths $launcherFiles -Operation ([string]$Manifest.operation) -SelectedExecutionPath $selected
+  return Enter-LauncherTrustedClosure -RootPath ([string]$Manifest.root) -AdditionalPaths $launcherFiles -Operation ([string]$Manifest.operation) -SelectedExecutionPath $selected -ArgumentTokens @($Manifest.argumentTokens)
 }
 
 function Start-LauncherWorkerProcess {

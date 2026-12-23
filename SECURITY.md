@@ -64,13 +64,14 @@ it may import repository code and run the requested operation. PowerShell and
 the CLR have already started at that point; the Job Object does not contain
 that earlier startup work.
 
-On Windows, `tools/verify.ps1` and `tools/secret-scan.ps1` accept a bare `git`
-command only when it resolves to a standard Program Files location. Otherwise,
-they inspect files recursively, as they would in an extracted package. In a
+On Windows, `tools/verify.ps1`, `tools/secret-scan.ps1` and
+`tools/Test-Documentation.ps1` accept a bare `git` command only when it resolves
+to a standard Program Files location. Otherwise, the first two inspect files
+recursively, as they would in an extracted package. In a
 checkout, that fallback may include ignored local files. Do not substitute a
 per-user Git shim to bypass this restriction.
 
-`tools/Test-Documentation.ps1` uses the Git executable found on `PATH` for repository file discovery. It does not execute endpoint scripts.
+`tools/Test-Documentation.ps1` stops in a checkout when it cannot use Git. It does not execute endpoint scripts.
 
 ## Sensitive artifacts
 
@@ -79,6 +80,8 @@ Treat these files as sensitive endpoint data:
 - JSON and CSV results
 - Support bundles and collected evidence
 - Script-specific exports and proof files
+- Everything below `%ProgramData%\BaselineOpsForWindows`, where elevated runs
+  keep evidence, support bundles, quarantined task definitions, and backups
 - Saved launcher output and temporary launcher logs
 - Test-result XML, which can include host name, user name, and working directory
 

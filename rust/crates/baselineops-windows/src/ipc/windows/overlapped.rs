@@ -189,8 +189,7 @@ fn cancel_and_drain(
     } else {
         unsafe { GetLastError() }
     };
-    let mut drained = completed_status(handle, operation, true);
-    drained.timed_out = true;
+    let drained = completed_status(handle, operation, true).after_timeout();
     if !cancelled && cancel_error != ERROR_NOT_FOUND {
         return Err(native_error("CancelIoEx", cancel_error));
     }

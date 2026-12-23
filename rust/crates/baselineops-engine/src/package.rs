@@ -424,3 +424,7 @@ mod tests {
         assert!(is_safe_manifest_path("bin/baselineops.exe"));
     }
 }
+
+#[cfg(test)]
+#[path = "package_verify_tests.rs"]
+mod verify_tests;

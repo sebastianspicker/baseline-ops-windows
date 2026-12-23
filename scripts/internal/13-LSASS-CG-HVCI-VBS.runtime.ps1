@@ -12,22 +12,11 @@ function Initialize-CredentialAudit {
   $RunState.eventBadId = 3610
   $RunState.eventErrId = 3611
 
-  $RunState.cfgLoad = Try-LoadJsonConfig -Path $RunState.ConfigPath
-  $RunState.cfg = $RunState.cfgLoad.Config
-
-  # Apply config-driven defaults only if caller did not supply explicit parameters
-  if ($RunState.BoundParameters.ContainsKey('Strict') -eq $false) {
-    $RunState.Strict = [bool]$RunState.cfg.Strict
-  }
-  if ($RunState.BoundParameters.ContainsKey('RequireBlockList') -eq $false) {
-    $RunState.RequireBlockList = [bool]$RunState.cfg.RequireBlockList
-  }
-
-  $RunState.source = [string]$RunState.cfg.EventSource
-  $RunState.logName = [string]$RunState.cfg.EventLog
-  if (-not (Ensure-EventSource -Source $RunState.source -Log $RunState.logName)) {
-    Write-Warning "EventSource could not be registered. EventLog tracing will be unavailable."
-  }
+  $RunState.cfg = Get-CredentialDefaultConfig
+  $RunState.explicit = @{}
+  $RunState.source = 'WinSecBaseline'
+  $RunState.logName = 'Application'
+  $null = Ensure-EventSource -Source $RunState.source -Log $RunState.logName -Mode $Mode -WhatIf:$WhatIfPreference
 
   $RunState.sanitizedConfigPath = $(if ([string]::IsNullOrWhiteSpace($RunState.ConfigPath)) {
       $null
@@ -36,17 +25,33 @@ function Initialize-CredentialAudit {
       '[configured path]'
     })
 
-  $RunState.result = Get-EmptyResult -Strict $RunState.Strict -RequireBlockList $RunState.RequireBlockList -Remediate $RunState.Remediate -IsAdmin (Test-IsAdmin) -ConfigPath $RunState.sanitizedConfigPath -ConfigLoaded $RunState.cfgLoad.Loaded -ConfigLoadReason $RunState.cfgLoad.Reason
+  $RunState.result = Get-EmptyResult -Strict $RunState.Strict -RequireBlockList $RunState.RequireBlockList -Remediate $RunState.Remediate -IsAdmin (Test-IsAdmin) -ConfigPath $RunState.sanitizedConfigPath -ConfigLoaded $false -ConfigLoadReason 'Not loaded'
   $RunState.result.EventSource = $RunState.source
   $RunState.result.EventLog = $RunState.logName
+}
 
-
+function Set-CredentialConfiguration {
+  param($RunState)
+  $load = Read-CredentialConfig -Path $RunState.ConfigPath
+  $RunState.cfg = $load.Config
+  $RunState.explicit = $load.Explicit
+  # Apply config-driven defaults only if caller did not supply explicit parameters
+  if ($RunState.BoundParameters.ContainsKey('Strict') -eq $false) {
+    $RunState.Strict = [bool]$RunState.cfg.Strict
+  }
+  if ($RunState.BoundParameters.ContainsKey('RequireBlockList') -eq $false) {
+    $RunState.RequireBlockList = [bool]$RunState.cfg.RequireBlockList
+  }
+  $RunState.result.Strict = $RunState.Strict
+  $RunState.result.RequireBlockList = $RunState.RequireBlockList
+  $RunState.result.ConfigLoaded = $load.Loaded
+  $RunState.result.ConfigLoadReason = $load.Reason
 }
 
 function Write-CredentialHealthEvent {
   param($RunState)
   # Exit/event decision
-  if ($RunState.result.Compliant) {
+  if ($RunState.result.Compliant -and -not $RunState.writeFailed) {
     $RunState.result.ExitCode = 0
     $RunState.result.EventId = $RunState.eventOkId
   }
@@ -71,10 +76,11 @@ function Write-CredentialAuditError {
   param($RunState, $ErrorRecord)
 
   $RunState.result.Compliant = $false
-  $RunState.result.ExitCode = 2
+  $RunState.result.ExitCode = 1
   $RunState.result.EventId = $RunState.eventErrId
   $RunState.result.Issues += ("Unhandled error: {0}" -f $ErrorRecord.Exception.Message)
 
+  Add-Finding -FindingList $script:Findings -Code 'CRED-Error' -Severity 'High' -Message $ErrorRecord.Exception.Message
   $errText = ("LSASS/CG/HVCI/VBS/Blocklist Check: error: {0}" -f $ErrorRecord.Exception.Message)
   Write-HealthEvent -Id $RunState.eventErrId -Msg $errText -Level 'Error' -Source $RunState.source
   Write-UiLine $errText -ForegroundColor (Get-ConsoleColorSafe -Name ([string]$RunState.cfg.ColorBad) -Fallback 'Red')
@@ -84,11 +90,14 @@ function Invoke-CredentialAudit {
   param($RunState)
   Initialize-CredentialAudit -RunState $RunState
   try {
+    Set-CredentialConfiguration -RunState $RunState
     Read-CredentialRegistry -RunState $RunState
     Read-CredentialRuntime -RunState $RunState
-    Test-CredentialCompliance -RunState $RunState
     Test-CredentialRemediationGate -RunState $RunState
     Invoke-CredentialRemediation -RunState $RunState
+    # Compliance is judged on what is in the registry now, not on what was there before the changes.
+    if ($RunState.result.RemediationPerformed) { Read-CredentialRegistry -RunState $RunState }
+    Test-CredentialCompliance -RunState $RunState
     Write-CredentialHealthEvent -RunState $RunState
     Write-PrettySummary -Result $RunState.result -Cfg $RunState.cfg -SanitizedConfigPath $RunState.sanitizedConfigPath
   }
@@ -107,8 +116,10 @@ function New-CredentialRunState {
     eventOkId = $null
     eventBadId = $null
     eventErrId = $null
-    cfgLoad = $null
     cfg = $null
+    explicit = $null
+    bootTime = $null
+    writeFailed = $false
     source = $null
     logName = $null
     sanitizedConfigPath = $null

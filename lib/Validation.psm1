@@ -264,6 +264,74 @@ function Assert-TrustedWindowsPathAcl {
 
 <#
 .SYNOPSIS
+  Creates the directory rule for data that only administrators may change.
+.DESCRIPTION
+  Owner Administrators, no inheritance, full control for SYSTEM and Administrators only.
+#>
+function Get-ProtectedDirectorySecurity {
+  $administrators = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')
+  $security = New-Object System.Security.AccessControl.DirectorySecurity
+  $security.SetOwner($administrators)
+  $security.SetAccessRuleProtection($true, $false)
+  $inheritance = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
+  foreach ($sid in @($administrators, (New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')))) {
+    [void]$security.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sid,
+          [System.Security.AccessControl.FileSystemRights]::FullControl, $inheritance,
+          [System.Security.AccessControl.PropagationFlags]::None, [System.Security.AccessControl.AccessControlType]::Allow)))
+  }
+  return $security
+}
+
+function New-ProtectedDirectoryItem {
+  # The protection is part of the creation, so there is no moment without it.
+  param([Parameter(Mandatory)][string]$Path)
+
+  if ([System.Environment]::OSVersion.Platform -ne [System.PlatformID]::Win32NT) { [void][System.IO.Directory]::CreateDirectory($Path); return }
+  $security = Get-ProtectedDirectorySecurity
+  if ($PSVersionTable.PSEdition -eq 'Desktop') { [void][System.IO.Directory]::CreateDirectory($Path, $security) }
+  else { [void][System.IO.FileSystemAclExtensions]::CreateDirectory($security, $Path) }
+}
+
+<#
+.SYNOPSIS
+  Returns a directory that only administrators can change, and creates it when it is missing.
+.DESCRIPTION
+  An existing directory is checked and never repaired: whoever created it may still hold an open handle that
+  can change its access list again. A directory that another account prepared is therefore refused.
+.PARAMETER Path
+  Full path of the directory.
+.PARAMETER Base
+  Existing system directory above it, for example the common application data directory.
+#>
+function Initialize-ProtectedDirectory {
+  [CmdletBinding()]
+  [OutputType([string])]
+  param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Base)
+
+  if (-not (Test-Path -LiteralPath $Base -PathType Container)) { throw "The base directory does not exist: $Base" }
+  # Without a trailing separator, because the levels below end at exactly this path.
+  $root = Get-NormalizedReparseRoot -Root (Resolve-Path -LiteralPath $Base -ErrorAction Stop).ProviderPath
+  $full = [System.IO.Path]::GetFullPath((Join-Path $root ([System.IO.Path]::GetFullPath($Path).Substring([System.IO.Path]::GetFullPath($Base).TrimEnd('\', '/').Length).TrimStart('\', '/')))).TrimEnd('\', '/')
+  if (-not (Test-PathUnderRoot -Path $full -Root $root) -or $full -eq $root) { throw "The directory is not below $($root): $Path" }
+  $levels = New-Object System.Collections.Generic.List[string]
+  for ($current = $full; $current -ne $root; $current = Split-Path -Parent $current) { $levels.Insert(0, $current) }
+  # Each level is checked before anything is created in it. The base may let users create folders, so with the
+  # first level it is only checked that nobody else can replace what is below it.
+  foreach ($level in $levels) { Initialize-ProtectedDirectoryLevel -Path $level -Root $root -CheckAncestors:($level -eq $levels[0]) }
+  return $full
+}
+
+function Initialize-ProtectedDirectoryLevel {
+  param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Root, [switch]$CheckAncestors)
+
+  if (-not (Test-Path -LiteralPath $Path)) { New-ProtectedDirectoryItem -Path $Path }
+  if (-not (Test-Path -LiteralPath $Path -PathType Container) -or (Test-PathContainsReparsePoint -Path $Path -Root $Root)) { throw "The directory is a link or not a directory: $Path" }
+  try { [void](Assert-TrustedWindowsPathAcl -Path $Path -CheckAncestors:$CheckAncestors) }
+  catch { throw "The directory was prepared by another account or can be changed by one: $Path. Check its content, remove it, and run again." }
+}
+
+<#
+.SYNOPSIS
   Tests whether a root or any path component beneath it is a reparse point.
 .DESCRIPTION
   Walks the lexical root-to-leaf path instead of checking only the final item.
@@ -297,6 +365,24 @@ function Test-ReparsePointPathSegments {
     if ((Get-Item -LiteralPath $currentPath -Force -ErrorAction Stop).Attributes -band [System.IO.FileAttributes]::ReparsePoint) { return $true }
   }
   return $false
+}
+
+<#
+.SYNOPSIS
+Tests whether a full path lies on a drive of this computer.
+
+.DESCRIPTION
+Network shares, mapped network drives, device paths and relative paths are not local.
+#>
+function Test-LocalDrivePath {
+  [CmdletBinding()]
+  [OutputType([bool])]
+  param([Parameter(Mandatory)][string]$Path)
+
+  if ($Path -match '^[\\/]{2}' -or -not [IO.Path]::IsPathRooted($Path)) { return $false }
+  $root = [IO.Path]::GetPathRoot($Path)
+  if ($root -notmatch '^[A-Za-z]:[\\/]$') { return $root -eq '/' }
+  return ([IO.DriveInfo]::new($root)).DriveType -ne [IO.DriveType]::Network
 }
 
 function Test-PathContainsReparsePoint {
@@ -632,12 +718,14 @@ function Get-TextSha256 {
 }
 
 Export-ModuleMember -Function `
+  Initialize-ProtectedDirectory, `
   Test-PathTraversal, `
   Assert-NoPathTraversal, `
   Test-SafeScriptName, `
   Test-ValidGitRef, `
   Test-PathUnderRoot, `
   Test-PathContainsReparsePoint, `
+  Test-LocalDrivePath, `
   Test-SafeOutputFilePath, `
   Initialize-SafeOutputFilePath, `
   Resolve-FileSystemProviderPath, `

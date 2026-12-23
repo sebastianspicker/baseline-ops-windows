@@ -5,6 +5,9 @@ use baselineops_capabilities::{
     EventLogObservation, EventLogQueryParameters, validate_event_query,
 };
 
+#[cfg(any(windows, test))]
+mod xml;
+
 /// Query local Windows Event Log channels without export, command execution, or remote sessions.
 ///
 /// # Errors
@@ -36,10 +39,11 @@ mod platform {
 #[cfg(windows)]
 mod platform {
     #![allow(unsafe_code, unsafe_op_in_unsafe_fn)]
+    use super::xml::parse_record;
     use super::{EventLogObservation, EventLogQueryParameters};
     use baselineops_capabilities::{EventLogRecord, Observation};
     use windows::Win32::Foundation::{
-        ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_ITEMS,
+        ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_ITEMS, ERROR_TIMEOUT,
     };
     use windows::Win32::System::EventLog::{
         EVT_HANDLE, EvtClose, EvtNext, EvtQuery, EvtQueryChannelPath, EvtQueryReverseDirection,
@@ -124,7 +128,8 @@ mod platform {
             Ok(()) => Ok(None),
             Err(error) if code(&error) == ERROR_NO_MORE_ITEMS.0 => Ok(None),
             Err(error) if code(&error) == ERROR_ACCESS_DENIED.0 => Err(Observation::AccessDenied),
-            Err(_) => Err(Observation::TimedOut),
+            Err(error) if code(&error) == ERROR_TIMEOUT.0 => Err(Observation::TimedOut),
+            Err(_) => Err(Observation::Unparsed),
         }
     }
 
@@ -167,7 +172,7 @@ mod platform {
             return Observation::Unparsed;
         };
         let text = text.trim_end_matches('\0').to_owned();
-        parse_xml(text).map_or(Observation::Unparsed, Observation::Present)
+        parse_record(text).map_or(Observation::Unparsed, Observation::Present)
     }
 
     fn valid_render_length(required: u32, limit: u32) -> bool {
@@ -188,51 +193,6 @@ mod platform {
         }
     }
 
-    fn parse_xml(xml: String) -> Option<EventLogRecord> {
-        let (provider, event_id, level, time_created, record_id) = record_fields(&xml)?;
-        Some(EventLogRecord {
-            provider,
-            event_id,
-            level,
-            time_created,
-            record_id,
-            xml: Observation::Present(xml),
-            message: None,
-        })
-    }
-
-    fn record_fields(xml: &str) -> Option<(String, u32, u8, String, u64)> {
-        let (provider, time_created) = text_fields(xml)?;
-        let (event_id, level, record_id) = numeric_fields(xml)?;
-        Some((provider, event_id, level, time_created, record_id))
-    }
-
-    fn text_fields(xml: &str) -> Option<(String, String)> {
-        Some((
-            attribute(xml, "Provider", "Name")?,
-            attribute(xml, "TimeCreated", "SystemTime")?,
-        ))
-    }
-
-    fn numeric_fields(xml: &str) -> Option<(u32, u8, u64)> {
-        Some((
-            tag(xml, "EventID")?.parse().ok()?,
-            tag(xml, "Level")?.parse().ok()?,
-            tag(xml, "EventRecordID")?.parse().ok()?,
-        ))
-    }
-    fn tag<'a>(xml: &'a str, name: &str) -> Option<&'a str> {
-        let start = xml.find(&format!("<{name}>"))? + name.len() + 2;
-        let end = xml[start..].find(&format!("</{name}>"))? + start;
-        Some(&xml[start..end])
-    }
-    fn attribute(xml: &str, tag_name: &str, attribute_name: &str) -> Option<String> {
-        let start = xml.find(&format!("<{tag_name}"))?;
-        let rest = &xml[start..xml[start..].find('>')? + start];
-        let marker = format!("{attribute_name}=\"");
-        let value = rest.find(&marker)? + marker.len();
-        Some(rest[value..].split('"').next()?.to_owned())
-    }
     fn wide(value: &str) -> Vec<u16> {
         value.encode_utf16().chain(std::iter::once(0)).collect()
     }
@@ -253,19 +213,33 @@ mod platform {
 
 #[cfg(test)]
 mod tests {
+    fn latest_system_event() -> baselineops_capabilities::EventLogQueryParameters {
+        baselineops_capabilities::EventLogQueryParameters {
+            channel: "System".into(),
+            xpath: "*".into(),
+            max_records: 1,
+            timeout_ms: 30_000,
+            max_xml_bytes: 64 * 1024,
+            max_message_bytes: 0,
+        }
+    }
+
+    #[cfg(not(windows))]
     #[test]
     fn non_windows_event_log_is_explicitly_unsupported() {
-        #[cfg(not(windows))]
         assert!(matches!(
-            super::audit_event_log(&baselineops_capabilities::EventLogQueryParameters {
-                channel: "Application".into(),
-                xpath: "*".into(),
-                max_records: 1,
-                timeout_ms: 1,
-                max_xml_bytes: 1,
-                max_message_bytes: 0
-            }),
+            super::audit_event_log(&latest_system_event()),
             Err(super::PlatformError::UnsupportedPlatform)
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn every_windows_host_has_a_readable_system_event() {
+        let log = super::audit_event_log(&latest_system_event()).expect("System channel");
+        assert!(matches!(
+            log.records.as_slice(),
+            [baselineops_capabilities::Observation::Present(_)]
         ));
     }
 }

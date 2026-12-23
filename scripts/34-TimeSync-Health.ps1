@@ -16,20 +16,23 @@ Best-practice goals (PowerShell 5.1, 2025):
 Base path/filename for export. Example: C:\Temp\TimeHealth.csv -> _summary.csv/_findings.csv and _*.txt.
 
 .PARAMETER AutoStartService
-Attempts to start w32time if not running (may require admin rights).
+With -Mode Remediate, starts w32time if it is not running (may require admin rights). In Audit mode the
+service is not started and a finding reports that.
 
 .PARAMETER ConfigJsonPath
-Optional JSON file path supplied with $ConfigJsonPath. If missing or invalid, defaults apply.
+Optional JSON file path supplied with $ConfigJsonPath. Without a path the defaults apply. A file that is given
+but cannot be used fails the run and nothing is checked or started.
 
 .PARAMETER NoConsoleSummary
 Suppresses the formatted console summary; pipeline output is still returned.
 
 
 .PARAMETER Mode
-  Execution mode. 'Audit' reports only; 'Remediate' applies changes.
+  'Audit' reports only. 'Remediate' allows the service start that -AutoStartService requests; without that
+  switch nothing is changed and a finding reports it.
 
 .PARAMETER ConfigPath
-  Path to JSON configuration file.
+  Same file as -ConfigJsonPath. Two different files fail the run.
 
 .PARAMETER OutputFormat
   Output format: Console, Json, Csv, or None.
@@ -62,47 +65,34 @@ param(
   [string]$ExportPath,
   [switch]$AutoStartService,
   [string]$ConfigJsonPath,
-  [switch]$NoConsoleSummary
-
-,
+  [switch]$NoConsoleSummary,
   [ValidateSet('Audit','Remediate')][string]$Mode = 'Audit',
   [string]$ConfigPath,
   [ValidateSet('Console','Json','Csv','None')][string]$OutputFormat = 'Console',
   [string]$OutputPath,
-  [switch]$PassThru,
-  [switch]$Strict,
-  [switch]$Quiet,
-  [switch]$NoColor
+  [switch]$PassThru, [switch]$Strict,
+  [switch]$Quiet, [switch]$NoColor
 )
 
 . (Join-Path $PSScriptRoot '_lib/Bootstrap.ps1')
-function Initialize-Capability34Runtime {
-  param($EntryBoundParameters)
-  $RunState = @{
-
-  }
 Import-Module (Join-Path $script:LibPath 'Output.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'Console.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'Common.psm1') -Force -DisableNameChecking
 Import-Module (Join-Path $script:LibPath 'Registry.psm1') -Force -DisableNameChecking
 Import-Module (Join-Path $script:LibPath 'Results.psm1') -Force
-Import-Module (Join-Path $script:LibPath 'External.psm1') -Force
-Import-Module (Join-Path $script:LibPath Serialization.psm1) -Force
-
+Import-Module (Join-Path $script:LibPath 'JsonCatalog.psm1') -Force
+Import-Module (Join-Path $script:LibPath 'External.psm1') -Force -DisableNameChecking
+Import-Module (Join-Path $script:LibPath 'Validation.psm1') -Force
+Import-Module (Join-Path $script:LibPath 'Serialization.psm1') -Force
 
 Set-StrictMode -Version Latest
-$script:__V2Context = Initialize-V2Context -ScriptName '34-TimeSync-Health.ps1' -BoundParameters $EntryBoundParameters `
+$script:__V2Context = Initialize-V2Context -ScriptName '34-TimeSync-Health.ps1' -BoundParameters $PSBoundParameters `
   -Values @{ Mode = $Mode; ConfigPath = $ConfigPath; OutputFormat = $OutputFormat; OutputPath = $OutputPath; PassThru = $PassThru; Strict = $Strict; Quiet = $Quiet; NoColor = $NoColor; DeriveRemediate = $false }
 if ($script:__V2Context.Quiet) { $InformationPreference = 'SilentlyContinue'; $VerbosePreference = 'SilentlyContinue' }
 $script:NoColor = [bool]$script:__V2Context.NoColor
 $ErrorActionPreference = 'Stop'
 
-$RunState.isWindowsHost = ($env:OS -eq 'Windows_NT')
-  $script:RunState = $RunState
-}
-
-. Initialize-Capability34Runtime -EntryBoundParameters $PSBoundParameters
-if (-not $RunState.isWindowsHost) {
+if ($env:OS -ne 'Windows_NT') {
   $summary = [pscustomobject]@{
     ComputerName = $env:COMPUTERNAME
     Timestamp    = Get-Date
@@ -118,78 +108,8 @@ if (-not $RunState.isWindowsHost) {
 }
 
 # ----------------------------
-# Helpers
+# Configuration
 # ----------------------------
-
-function Invoke-NativeCommandSoftSection01 {
-  param([hashtable]$RunState)
-$native = Invoke-NativeCommand -Command $RunState.FilePath -Arguments $RunState.Arguments -CaptureOutput -Quiet -TimeoutSeconds 30 -MaxOutputBytes 262144
-  $RunState.complete = ($null -ne $native -and $native.Success -and -not $native.TimedOut -and -not $native.OutputTruncated -and -not $native.StderrTruncated)
-}
-
-function Invoke-NativeCommandSoftSection02 {
-  param([hashtable]$RunState)
-$RunState.failureReason = if ($null -eq $native) {
-    'start failure'
-  } elseif ($native.TimedOut) {
-    'timeout'
-  } elseif ($native.OutputTruncated -or $native.StderrTruncated) {
-    'truncated output'
-  } elseif (-not $native.Success) {
-    'non-zero exit code'
-  } else {
-    $null
-  }
-}
-
-function Invoke-NativeCommandSoftSection03 {
-  param([hashtable]$RunState)
-[pscustomobject]@{
-    FilePath  = $RunState.FilePath
-    Arguments = ($RunState.Arguments -join ' ')
-    ExitCode  = if ($null -ne $native) { $native.ExitCode } else { -1 }
-    Text      = if ($null -ne $native) { [string]$native.Output } else { '' }
-    Complete  = [bool]$RunState.complete
-    FailureReason = $RunState.failureReason
-  }
-}
-
-function Invoke-NativeCommandSoft {
-  [CmdletBinding()]
-  param(
-    [Parameter(Mandatory)][string]$FilePath,
-    [Parameter(Mandatory)][string[]]$Arguments
-  , [hashtable]$RunState)
-  $RunState.Arguments = $Arguments
-  $RunState.FilePath = $FilePath
-
-    . Invoke-NativeCommandSoftSection01 -RunState $RunState
-    . Invoke-NativeCommandSoftSection02 -RunState $RunState
-    . Invoke-NativeCommandSoftSection03 -RunState $RunState
-}
-
-function Parse-W32tmField {
-  [CmdletBinding()]
-  param(
-    [Parameter(Mandatory)][string]$Text,
-    [Parameter(Mandatory)][string]$FieldName
-  )
-
-  if (-not $Text) { return $null }
-  $m = [regex]::Match($Text, "(?m)^\s*$([regex]::Escape($FieldName))\s*:\s*(.+?)\s*$")
-  if ($m.Success) { return $m.Groups[1].Value.Trim() }
-  $null
-}
-
-function Parse-SecondsValue {
-  [CmdletBinding()]
-  param([string]$ValueText)
-
-  if (-not $ValueText) { return $null }
-  $m = [regex]::Match($ValueText, '([-+]?\d+(?:\.\d+)?)\s*s', 'IgnoreCase')
-  if ($m.Success) { return [double]$m.Groups[1].Value }
-  $null
-}
 
 function Get-DefaultConfig {
   [pscustomobject]@{
@@ -207,296 +127,331 @@ function Get-DefaultConfig {
   }
 }
 
-function Load-Config {
-  [CmdletBinding()]
-  param([string]$Path)
-
-  $result = [pscustomobject]@{
-    Config     = (Get-DefaultConfig)
-    LoadState  = 'DefaultUsed'  # DefaultUsed | Loaded
-    LoadDetail = $null
-  }
-
-  if (-not $Path) {
-    $result.LoadDetail = 'No JSON config path provided.'
-    return $result
-  }
-
-  if (-not (Test-Path -LiteralPath $Path)) {
-    $result.LoadDetail = 'JSON config not found at [configured path].'
-    return $result
-  }
-
-  try {
-    $raw = Get-BoundedUtf8FileContent -Path $Path -MaximumBytes 1048576
-    $obj = $raw | ConvertFrom-Json -ErrorAction Stop
-  } catch {
-    $result.LoadDetail = 'JSON config could not be loaded/parsed; using defaults.'
-    return $result
-  }
-
-  try {
-    Merge-TimeSyncConfig -Defaults $result.Config -Config $obj
-  } catch {
-    $result.LoadDetail = 'JSON config contained invalid values; using defaults.'
-    return $result
-  }
-
-  $result.LoadState  = 'Loaded'
-  $result.LoadDetail = 'JSON config loaded successfully from [configured path].'
-  return $result
+function Set-TimeSyncSetting {
+  param($Setting, $Source)
+  $value = Get-OptionalProperty -Object $Source -Name $Setting.Name
+  if ($null -eq $value) { return }
+  $valid = if ($Setting.Value -is [bool]) { $value -is [bool] } else { $value.GetType().Name -in 'Int32', 'Int64', 'Double', 'Decimal' }
+  if (-not $valid) { throw "Configuration file cannot be used: $($Setting.Name) has the wrong type." }
+  $Setting.Value = $value
 }
-function Set-TimeSyncConfigProperties {
-  param($Target, $Source, [string[]]$Names, [type]$ValueType)
-  if ($null -eq $Source) { return }
-  foreach ($name in $Names) {
-    $property = $Source.PSObject.Properties[$name]
-    if ($null -ne $property) { $Target.$name = $property.Value -as $ValueType }
-  }
-}
+
 function Merge-TimeSyncConfig {
   param($Defaults, $Config)
-  Set-TimeSyncConfigProperties -Target $Defaults.Thresholds -Source $Config.Thresholds -Names @('RootDispersionSecondsWarn','PhaseOffsetSecondsWarn') -ValueType ([double])
-  Set-TimeSyncConfigProperties -Target $Defaults.Behavior -Source $Config.Behavior -Names @('TreatW32tmFailureAsHighFinding','AlwaysRunW32tmEvenIfServiceStopped') -ValueType ([bool])
-  Set-TimeSyncConfigProperties -Target $Defaults.Console -Source $Config.Console -Names @('UseWriteInformation') -ValueType ([bool])
-}
-
-function Get-CountSafe {
-  param($Value)
-  @($Value).Count
-}
-
-function Get-OutputFolderAndBase {
-  [CmdletBinding()]
-  param([Parameter(Mandatory)][string]$ExportPath)
-
-  $folder = Split-Path -Path $ExportPath -Parent
-  if (-not $folder) { $folder = (Get-Location).Path }
-
-  [pscustomobject]@{
-    Folder = $folder
-    Base   = [IO.Path]::GetFileNameWithoutExtension($ExportPath)
+  foreach ($section in $Defaults.PSObject.Properties) {
+    $source = Get-OptionalProperty -Object $Config -Name $section.Name
+    if ($null -eq $source) { continue }
+    if ($source -isnot [System.Management.Automation.PSCustomObject]) { throw "Configuration file cannot be used: $($section.Name) must be a JSON object." }
+    foreach ($setting in $section.Value.PSObject.Properties) { Set-TimeSyncSetting -Setting $setting -Source $source }
   }
 }
 
+function Read-TimeSyncConfig {
+  param([string]$JsonPath, [string]$CommonPath)
+  if ($JsonPath -and $CommonPath -and $JsonPath -ne $CommonPath) { throw '-ConfigPath and -ConfigJsonPath name different files.' }
+  $config = Get-DefaultConfig
+  $path = if ($JsonPath) { $JsonPath } else { $CommonPath }
+  $user = Read-RequiredJsonFile -Path $path
+  $state = 'DefaultUsed'
+  if ($null -ne $user) {
+    Merge-TimeSyncConfig -Defaults $config -Config $user
+    $state = 'Loaded'
+  }
+  [pscustomobject]@{ Config = $config; LoadState = $state }
+}
 
+function Get-TimeSyncConfigState {
+  param($Findings, [string]$JsonPath, [string]$CommonPath)
+  try {
+    $read = Read-TimeSyncConfig -JsonPath $JsonPath -CommonPath $CommonPath
+  } catch {
+    Add-Finding -FindingList $Findings -Code 'CFG-Invalid' -Severity 'High' -Message ("Nothing was checked or changed. {0}" -f $_.Exception.Message)
+    return [pscustomobject]@{ Config = $null; LoadState = 'Invalid'; LoadDetail = $_.Exception.Message }
+  }
+  $code = 'CFG-DefaultUsed'
+  $detail = 'No JSON config path provided.'
+  if ($read.LoadState -eq 'Loaded') { $code = 'CFG-Loaded'; $detail = 'JSON config loaded successfully from [configured path].' }
+  Add-Finding -FindingList $Findings -Code $code -Severity 'Info' -Message $detail
+  [pscustomobject]@{ Config = $read.Config; LoadState = $read.LoadState; LoadDetail = $detail }
+}
+
+# ----------------------------
+# Service and registry
+# ----------------------------
+
+function Get-TimeService {
+  param($Findings)
+  try {
+    return Get-Service -Name 'w32time' -ErrorAction Stop
+  } catch {
+    Add-Finding -FindingList $Findings -Code 'TIME-ServiceQueryFailed' -Severity 'High' -Message ("The w32time service could not be checked: {0}" -f $_.Exception.Message)
+    return $null
+  }
+}
+
+# A declined or simulated start reports nothing: the "not running" finding stays open.
+function Start-TimeService {
+  param($Findings, $Service, $NotRunning, [System.Management.Automation.PSCmdlet]$Cmdlet)
+  if (-not $Cmdlet.ShouldProcess('w32time', 'Start service')) { return $Service }
+  try {
+    Start-Service -Name 'w32time' -ErrorAction Stop
+    $current = Get-Service -Name 'w32time' -ErrorAction Stop
+  } catch {
+    Add-Finding -FindingList $Findings -Code 'TIME-ServiceStartException' -Severity 'High' -Message ("Start-Service w32time failed: {0}" -f $_.Exception.Message)
+    return $Service
+  }
+  if ($current.Status -ne 'Running') {
+    Add-Finding -FindingList $Findings -Code 'TIME-ServiceStartFailed' -Severity 'High' -Message ("Start-Service executed but service is still {0}." -f $current.Status)
+    return $current
+  }
+  $NotRunning | Add-Member -NotePropertyName Resolved -NotePropertyValue $true -Force
+  Add-Finding -FindingList $Findings -Code 'TIME-ServiceAutoStarted' -Severity 'Info' -Message ("w32time service was started (AutoStartService). Previous status: {0}." -f $Service.Status)
+  return $current
+}
+
+function Add-TimeModeFindings {
+  param($Findings, [bool]$Remediate, [bool]$StartRequested)
+  if ($StartRequested -and -not $Remediate) {
+    Add-Finding -FindingList $Findings -Code 'TIME-AutoStartSkipped' -Severity 'Medium' -Message '-AutoStartService needs -Mode Remediate; the service was not started.'
+  }
+  if ($Remediate -and -not $StartRequested) {
+    Add-Finding -FindingList $Findings -Code 'TIME-ModeDowngradeToAudit' -Severity 'Medium' -Message 'Remediate mode only starts the service with -AutoStartService; running in audit behavior.'
+  }
+}
+
+function Update-TimeService {
+  param($Findings, [bool]$Remediate, [bool]$StartRequested, [System.Management.Automation.PSCmdlet]$Cmdlet)
+  Add-TimeModeFindings -Findings $Findings -Remediate $Remediate -StartRequested $StartRequested
+  $service = Get-TimeService -Findings $Findings
+  if ($null -eq $service -or $service.Status -eq 'Running') { return $service }
+  Add-Finding -FindingList $Findings -Code 'TIME-ServiceNotRunning' -Severity 'High' -Message ("w32time service is {0}." -f $service.Status)
+  if (-not ($Remediate -and $StartRequested)) { return $service }
+  $notRunning = $Findings[$Findings.Count - 1]
+  return Start-TimeService -Findings $Findings -Service $service -NotRunning $notRunning -Cmdlet $Cmdlet
+}
+
+# A value from Group Policy wins over the one of the service.
+function Get-TimeRegistryValue {
+  param([Parameter(Mandatory)][string]$Key, [Parameter(Mandatory)][string]$Name)
+  $value = Get-RegValue -Path "HKLM:\SOFTWARE\Policies\Microsoft\W32Time\$Key" -Name $Name
+  if ($null -ne $value) { return $value }
+  return (Get-RegValue -Path "HKLM:\SYSTEM\CurrentControlSet\Services\W32Time\$Key" -Name $Name)
+}
+
+function Get-TimeRegistryState {
+  param($Findings)
+  $state = [pscustomobject]@{
+    Type             = Get-TimeRegistryValue -Key 'Parameters' -Name 'Type'
+    NtpServer        = Get-TimeRegistryValue -Key 'Parameters' -Name 'NtpServer'
+    NtpClientEnabled = Get-TimeRegistryValue -Key 'TimeProviders\NtpClient' -Name 'Enabled'
+  }
+  # Windows always has this value, so a missing one means the settings could not be read.
+  if ($null -eq $state.Type) {
+    Add-Finding -FindingList $Findings -Code 'TIME-RegistryUnreadable' -Severity 'Medium' -Message 'The W32Time registry settings could not be checked.'
+  }
+  return $state
+}
+
+function Test-TimeRegistryState {
+  param($Findings, $State)
+  if ($State.Type -eq 'NoSync') {
+    Add-Finding -FindingList $Findings -Code 'TIME-TypeNoSync' -Severity 'High' -Message 'Registry Type=NoSync: time service will not synchronize.'
+  }
+  if ($State.Type -eq 'NTP' -and -not $State.NtpServer) {
+    Add-Finding -FindingList $Findings -Code 'TIME-TypeNtpButNoServer' -Severity 'Medium' -Message 'Registry Type=NTP but NtpServer is empty/unreadable.'
+  }
+  if ($null -ne $State.NtpClientEnabled -and [int]$State.NtpClientEnabled -eq 0) {
+    Add-Finding -FindingList $Findings -Code 'TIME-NtpClientDisabled' -Severity 'High' -Message 'NtpClient provider is disabled (TimeProviders\\NtpClient\\Enabled=0).'
+  }
+}
+
+# ----------------------------
+# w32tm evidence
+# ----------------------------
+
+function Get-NativeFailureReason {
+  param($Native)
+  if ($null -eq $Native) { return 'start failure' }
+  if ($Native.TimedOut) { return 'timeout' }
+  if ($Native.OutputTruncated -or $Native.StderrTruncated) { return 'truncated output' }
+  if (-not $Native.Success) { return 'non-zero exit code' }
+  return $null
+}
+
+function Invoke-W32tmQuery {
+  param($Findings, [Parameter(Mandatory)][string[]]$Arguments, [string]$Severity)
+  $native = Invoke-NativeCommand -Command 'w32tm.exe' -Arguments $Arguments -CaptureOutput -Quiet -TimeoutSeconds 30 -MaxOutputBytes 262144
+  $text = if ($null -ne $native) { ([string]$native.Stdout).Trim() } else { '' }
+  $reason = Get-NativeFailureReason -Native $native
+  if (-not $reason) { return [pscustomobject]@{ Text = $text; Complete = $true } }
+  $exitCode = if ($null -ne $native) { $native.ExitCode } else { -1 }
+  Add-Finding -FindingList $Findings -Code 'TIME-W32tmCommandFailed' -Severity $Severity -Message ("w32tm evidence is incomplete: w32tm.exe {0} ({1}; ExitCode={2})." -f ($Arguments -join ' '), $reason, $exitCode) -Extra @{ Data = $text }
+  return [pscustomobject]@{ Text = $text; Complete = $false }
+}
+
+# The labels are translated; the order of the lines and the numbers are not.
+function Get-W32tmValue {
+  param([string[]]$Lines, [int]$Position, [string]$Pattern)
+  if ($Lines.Count -lt $Position) { return $null }
+  $match = [regex]::Match($Lines[$Position - 1], $Pattern)
+  if (-not $match.Success) { return $null }
+  return [double]::Parse($match.Groups[1].Value.Replace(',', '.'), [Globalization.CultureInfo]::InvariantCulture)
+}
+
+function Get-W32tmStatusFields {
+  param([string]$Text)
+  $lines = @($Text -split '\r?\n' | Where-Object { $_.Trim() })
+  $seconds = ':\s*([-+]?\d+(?:[.,]\d+)?)s\b'
+  [pscustomobject]@{
+    LeapIndicator  = Get-W32tmValue -Lines $lines -Position 1 -Pattern ':\s*([0-3])(?!\d)'
+    RootDispersion = Get-W32tmValue -Lines $lines -Position 5 -Pattern $seconds
+    PhaseOffset    = Get-W32tmValue -Lines $lines -Position 10 -Pattern $seconds
+    LastSyncError  = Get-W32tmValue -Lines $lines -Position 15 -Pattern ':\s*(\d+)(?!\d)'
+  }
+}
+
+function Test-W32tmOffsets {
+  param($Findings, $Fields, $Thresholds)
+  if ($null -ne $Fields.RootDispersion -and $Fields.RootDispersion -ge $Thresholds.RootDispersionSecondsWarn) {
+    Add-Finding -FindingList $Findings -Code 'TIME-RootDispersionHigh' -Severity 'Medium' -Message ("Root Dispersion is high ({0}s >= {1}s)." -f $Fields.RootDispersion, $Thresholds.RootDispersionSecondsWarn)
+  }
+  if ($null -ne $Fields.PhaseOffset -and [math]::Abs($Fields.PhaseOffset) -ge $Thresholds.PhaseOffsetSecondsWarn) {
+    Add-Finding -FindingList $Findings -Code 'TIME-PhaseOffsetHigh' -Severity 'Medium' -Message ("Phase Offset is high ({0}s >= {1}s)." -f [math]::Abs($Fields.PhaseOffset), $Thresholds.PhaseOffsetSecondsWarn)
+  }
+}
+
+function Test-W32tmStatus {
+  param($Findings, [string]$Text, $Thresholds)
+  $fields = Get-W32tmStatusFields -Text $Text
+  $missing = @($fields.PSObject.Properties | Where-Object { $null -eq $_.Value } | ForEach-Object { $_.Name })
+  if ($missing.Count -gt 0) {
+    Add-Finding -FindingList $Findings -Code 'TIME-StatusNotParsed' -Severity 'Medium' -Message ("w32tm status could not be checked, not found: {0}." -f ($missing -join ', '))
+  }
+  if ($fields.LeapIndicator -eq 3) {
+    Add-Finding -FindingList $Findings -Code 'TIME-LeapUnsync' -Severity 'High' -Message 'Leap Indicator = 3 (not synchronized).'
+  }
+  if ($fields.LastSyncError) {
+    Add-Finding -FindingList $Findings -Code 'TIME-LastSyncError' -Severity 'Medium' -Message ("Last Sync Error is non-zero: {0}" -f $fields.LastSyncError)
+  }
+  Test-W32tmOffsets -Findings $Findings -Fields $fields -Thresholds $Thresholds
+}
+
+function Test-W32tmSource {
+  param($Findings, [string]$Source, [string]$Status)
+  # 0x4C4F434C is the reference id "LOCL" of the local clock in every language.
+  if ($Source -match 'Free-running System Clock|Local CMOS Clock' -or $Status -match '0x4C4F434C') {
+    Add-Finding -FindingList $Findings -Code 'TIME-FreeRunning' -Severity 'High' -Message ("Time source is the local clock, no NTP/domain sync: {0}" -f $Source)
+  }
+}
+
+function Get-W32tmEvidence {
+  param($Findings, $Service, $Config)
+  $evidence = [pscustomobject]@{ SourceText = $null; StatusVerboseText = $null; ConfigText = $null }
+  if ($null -ne $Service -and $Service.Status -ne 'Running' -and -not $Config.Behavior.AlwaysRunW32tmEvenIfServiceStopped) {
+    Add-Finding -FindingList $Findings -Code 'TIME-W32tmSkipped' -Severity 'Medium' -Message 'w32tm queries skipped because w32time is not running.'
+    return $evidence
+  }
+  $severity = if ($Config.Behavior.TreatW32tmFailureAsHighFinding) { 'High' } else { 'Medium' }
+  $source = Invoke-W32tmQuery -Findings $Findings -Arguments @('/query','/source') -Severity $severity
+  $status = Invoke-W32tmQuery -Findings $Findings -Arguments @('/query','/status','/verbose') -Severity $severity
+  $configuration = Invoke-W32tmQuery -Findings $Findings -Arguments @('/query','/configuration') -Severity $severity
+  $evidence.SourceText = $source.Text
+  $evidence.StatusVerboseText = $status.Text
+  $evidence.ConfigText = $configuration.Text
+  Test-W32tmSource -Findings $Findings -Source $source.Text -Status $status.Text
+  if ($status.Complete) { Test-W32tmStatus -Findings $Findings -Text $status.Text -Thresholds $Config.Thresholds }
+  return $evidence
+}
+
+# ----------------------------
+# Output
+# ----------------------------
+
+function Export-TimeSyncText {
+  param([string]$Path, [string]$Text)
+  if (-not $Text) { return }
+  if (-not (Initialize-SafeOutputFilePath -Path $Path)) { throw "Export path is not a safe local file: $Path" }
+  [IO.File]::WriteAllText((Resolve-FileSystemProviderPath -Path $Path), $Text, (New-Object System.Text.UTF8Encoding($true)))
+}
+
+function Export-TimeSyncReport {
+  param([string]$ExportPath, $Summary, [object[]]$Findings, $Raw)
+  $prefix = $ExportPath -replace '\.[^\\/.]*$', ''
+  Save-Csv -InputObject @($Summary) -Path ($prefix + '_summary.csv')
+  Save-Csv -InputObject $Findings -Path ($prefix + '_findings.csv')
+  Export-TimeSyncText -Path ($prefix + '_source.txt') -Text $Raw.SourceText
+  Export-TimeSyncText -Path ($prefix + '_status.txt') -Text $Raw.StatusVerboseText
+  Export-TimeSyncText -Path ($prefix + '_config.txt') -Text $Raw.ConfigText
+}
+
+function Get-TimeHealthLabel {
+  param([object[]]$Findings)
+  if (@($Findings | Where-Object { $_.Severity -eq 'High' }).Count -gt 0) { return 'ATTENTION REQUIRED' }
+  if (@($Findings | Where-Object { $_.Severity -eq 'Medium' }).Count -gt 0) { return 'WARNINGS' }
+  return 'OK'
+}
+
+function Write-TimeSyncSummary {
+  param($Summary, [object[]]$Findings, [string]$LoadState)
+  $customFields = [ordered]@{
+    'W32Time'    = [string]$Summary.W32TimeServiceState
+    'Source'     = $(if ($Summary.Source) { $Summary.Source } else { '<n/a>' })
+    'Type'       = $(if ($Summary.Type) { $Summary.Type } else { '<n/a>' })
+    'NtpServer'  = $(if ($Summary.NtpServer) { $Summary.NtpServer } else { '<n/a>' })
+    'ConfigLoad' = $LoadState
+    'Health'     = Get-TimeHealthLabel -Findings $Findings
+  }
+  Write-ConsoleSummary -Summary $Summary -Findings (ConvertTo-ArrayList -InputObject $Findings) `
+    -Title 'TimeSync Health Summary' -CustomFields $customFields
+}
+
+function Publish-TimeSyncAudit {
+  param($Audit, [string]$ExportPath, [bool]$NoSummary, [bool]$Quiet)
+  if ($ExportPath) { Invoke-ReportExport -FindingList $Audit.Findings -Summary $Audit.Summary -Export { Export-TimeSyncReport -ExportPath $ExportPath -Summary $Audit.Summary -Findings $Audit.Findings -Raw $Audit.Raw } }
+  if (-not ($NoSummary -or $Quiet)) { Write-TimeSyncSummary -Summary $Audit.Summary -Findings $Audit.Findings -LoadState $Audit.ConfigMeta.LoadState }
+}
 
 # ----------------------------
 # Main
 # ----------------------------
 
-function Invoke-Capability34MainPhase01 {
-  param([hashtable]$RunState)
-  Ensure-Exe -Name 'w32tm.exe'
-
-  $script:Findings = Get-FindingsList
-
-  $configLoad = Load-Config -Path $ConfigJsonPath
-  $RunState.ConfigUsed = $configLoad.Config
-  $configPathLabel = $(if ($ConfigJsonPath) { '[configured path]' } else { $null })
-
-  if ($configLoad.LoadState -eq 'Loaded') {
-    Add-Finding -FindingList $script:Findings -Code 'CFG-Loaded' -Severity 'Low' -Message $configLoad.LoadDetail -Extra @{ Data = $configPathLabel }
-  } else {
-    Add-Finding -FindingList $script:Findings -Code 'CFG-DefaultUsed' -Severity 'Low' -Message $configLoad.LoadDetail -Extra @{ Data = $configPathLabel }
+function Invoke-TimeSyncAudit {
+  param([string]$JsonPath, [string]$CommonPath, [bool]$Remediate, [bool]$StartRequested, [System.Management.Automation.PSCmdlet]$Cmdlet)
+  $findings = Get-FindingsList
+  $configState = Get-TimeSyncConfigState -Findings $findings -JsonPath $JsonPath -CommonPath $CommonPath
+  $service = $null
+  $registry = [pscustomobject]@{ Type = $null; NtpServer = $null; NtpClientEnabled = $null }
+  $raw = [pscustomobject]@{ SourceText = $null; StatusVerboseText = $null; ConfigText = $null }
+  if ($null -ne $configState.Config) {
+    Ensure-Exe -Name 'w32tm.exe' | Out-Null
+    $service = Update-TimeService -Findings $findings -Remediate $Remediate -StartRequested $StartRequested -Cmdlet $Cmdlet
+    $registry = Get-TimeRegistryState -Findings $findings
+    Test-TimeRegistryState -Findings $findings -State $registry
+    $raw = Get-W32tmEvidence -Findings $findings -Service $service -Config $configState.Config
   }
-
-  $RunState.svc = Get-Service -Name 'w32time' -ErrorAction Stop
-}
-function Invoke-Capability34MainPhase02 {
-  param([hashtable]$RunState)
-  if ($RunState.svc.Status -ne 'Running') {
-    Add-Finding -FindingList $script:Findings -Code 'TIME-ServiceNotRunning' -Severity 'High' -Message ("w32time service is {0}." -f $RunState.svc.Status)
-
-    if ($AutoStartService) {
-      try {
-        if ($script:__EntryCmdlet.ShouldProcess('w32time', 'Start service')) {
-          Start-Service -Name 'w32time' -ErrorAction Stop
-          $RunState.svc = Get-Service -Name 'w32time' -ErrorAction Stop
-
-          if ($RunState.svc.Status -eq 'Running') {
-            Add-Finding -FindingList $script:Findings -Code 'TIME-ServiceAutoStarted' -Severity 'Low' -Message 'w32time service was started automatically (AutoStartService).'
-          } else {
-            Add-Finding -FindingList $script:Findings -Code 'TIME-ServiceStartFailed' -Severity 'High' -Message ("Start-Service executed but service is still {0}." -f $RunState.svc.Status)
-          }
-        }
-      } catch {
-        Add-Finding -FindingList $script:Findings -Code 'TIME-ServiceStartException' -Severity 'High' -Message ("Start-Service w32time failed: {0}" -f $_.Exception.Message)
-      }
-    }
-  }
-
-  $regParams    = 'HKLM:\SYSTEM\CurrentControlSet\Services\W32Time\Parameters'
-  $regNtpClient = 'HKLM:\SYSTEM\CurrentControlSet\Services\W32Time\TimeProviders\NtpClient'
-
-  $RunState.typeValue        = Get-RegValue -Path $regParams -Name 'Type'
-  $RunState.ntpServerValue   = Get-RegValue -Path $regParams -Name 'NtpServer'
-  $RunState.ntpClientEnabled = Get-RegValue -Path $regNtpClient -Name 'Enabled'
-}
-function Invoke-Capability34MainPhase03 {
-  param([hashtable]$RunState)
-  if ($RunState.typeValue -eq 'NoSync') {
-    Add-Finding -FindingList $script:Findings -Code 'TIME-TypeNoSync' -Severity 'High' -Message 'Registry Type=NoSync: time service will not synchronize.'
-  }
-  if ($RunState.typeValue -eq 'NTP' -and -not $RunState.ntpServerValue) {
-    Add-Finding -FindingList $script:Findings -Code 'TIME-TypeNtpButNoServer' -Severity 'Medium' -Message 'Registry Type=NTP but NtpServer is empty/unreadable.'
-  }
-  if ($null -ne $RunState.ntpClientEnabled -and [int]$RunState.ntpClientEnabled -eq 0) {
-    Add-Finding -FindingList $script:Findings -Code 'TIME-NtpClientDisabled' -Severity 'High' -Message 'NtpClient provider is disabled (TimeProviders\\NtpClient\\Enabled=0).'
-  }
-
-  $RunState.srcText  = $null
-  $RunState.statText = $null
-  $RunState.cfgText  = $null
-}
-function Invoke-Capability34MainPhase04 {
-  param([hashtable]$RunState)
-  $RunState.shouldRunW32tm = ($RunState.svc.Status -eq 'Running') -or $RunState.ConfigUsed.Behavior.AlwaysRunW32tmEvenIfServiceStopped
-}
-function Invoke-Capability34MainPhase05Step01 {
-  param([hashtable]$RunState)
-$srcR  = Invoke-NativeCommandSoft -FilePath 'w32tm.exe' -Arguments @('/query','/source') -RunState $RunState
-    $statR = Invoke-NativeCommandSoft -FilePath 'w32tm.exe' -Arguments @('/query','/status','/verbose') -RunState $RunState
-    $cfgR  = Invoke-NativeCommandSoft -FilePath 'w32tm.exe' -Arguments @('/query','/configuration') -RunState $RunState
-
-    $RunState.srcText  = $srcR.Text
-    $RunState.statText = $statR.Text
-    $RunState.cfgText  = $cfgR.Text
-
-    foreach ($r in @($srcR, $statR, $cfgR)) {
-      if (-not $r.Complete) {
-        $sev = if ($RunState.ConfigUsed.Behavior.TreatW32tmFailureAsHighFinding) { 'High' } else { 'Medium' }
-        Add-Finding -FindingList $script:Findings -Code 'TIME-W32tmCommandFailed' -Severity $sev -Message ("w32tm evidence is incomplete: {0} {1} ({2}; ExitCode={3})." -f $r.FilePath, $r.Arguments, $r.FailureReason, $r.ExitCode) -Extra @{ Data = $r.Text }
-      }
-    }
-
-    if ($RunState.srcText -and ($RunState.srcText -match 'Free-running System Clock')) {
-      Add-Finding -FindingList $script:Findings -Code 'TIME-FreeRunning' -Severity 'High' -Message 'Time source is "Free-running System Clock" (no NTP/domain sync).'
-    }
-}
-
-function Invoke-Capability34MainPhase05Step02 {
-  param([hashtable]$RunState)
-if ($RunState.statText -and ($RunState.statText -match '(?m)^\s*Leap Indicator\s*:\s*3\b')) {
-      Add-Finding -FindingList $script:Findings -Code 'TIME-LeapUnsync' -Severity 'High' -Message 'Leap Indicator = 3 (not synchronized).'
-    }
-
-    $lastSyncError = Parse-W32tmField -Text $RunState.statText -FieldName 'Last Sync Error'
-    if ($lastSyncError -and ($lastSyncError -notmatch '^\s*0\s*\(')) {
-      Add-Finding -FindingList $script:Findings -Code 'TIME-LastSyncError' -Severity 'Medium' -Message ("Last Sync Error is non-zero: {0}" -f $lastSyncError)
-    }
-
-    $phaseOffsetText    = Parse-W32tmField -Text $RunState.statText -FieldName 'Phase Offset'
-    $rootDispersionText = Parse-W32tmField -Text $RunState.statText -FieldName 'Root Dispersion'
-
-    $RunState.phaseOffsetSec    = Parse-SecondsValue -ValueText $phaseOffsetText
-    $RunState.rootDispersionSec = Parse-SecondsValue -ValueText $rootDispersionText
-}
-
-function Invoke-Capability34MainPhase05Step03 {
-  param([hashtable]$RunState)
-if ($null -ne $RunState.rootDispersionSec -and $RunState.rootDispersionSec -ge $RunState.ConfigUsed.Thresholds.RootDispersionSecondsWarn) {
-      Add-Finding -FindingList $script:Findings -Code 'TIME-RootDispersionHigh' -Severity 'Medium' -Message ("Root Dispersion is high ({0}s >= {1}s)." -f $RunState.rootDispersionSec, $RunState.ConfigUsed.Thresholds.RootDispersionSecondsWarn)
-    }
-
-    if ($null -ne $RunState.phaseOffsetSec -and ([math]::Abs($RunState.phaseOffsetSec) -ge $RunState.ConfigUsed.Thresholds.PhaseOffsetSecondsWarn)) {
-      Add-Finding -FindingList $script:Findings -Code 'TIME-PhaseOffsetHigh' -Severity 'Medium' -Message ("Phase Offset is high ({0}s >= {1}s)." -f ([math]::Abs($RunState.phaseOffsetSec)), $RunState.ConfigUsed.Thresholds.PhaseOffsetSecondsWarn)
-    }
-}
-
-function Invoke-Capability34MainPhase05 {
-  param([hashtable]$RunState)
-  if ($RunState.shouldRunW32tm) {
-    . Invoke-Capability34MainPhase05Step01 -RunState $RunState
-. Invoke-Capability34MainPhase05Step02 -RunState $RunState
-. Invoke-Capability34MainPhase05Step03 -RunState $RunState
-  } else {
-    Add-Finding -FindingList $script:Findings -Code 'TIME-W32tmSkipped' -Severity 'Medium' -Message 'w32tm queries skipped because w32time is not running.'
-  }
-}
-function Invoke-Capability34MainPhase06 {
-  param([hashtable]$RunState)
-  $Findings = @($script:Findings.ToArray())
-  $findingsCount = Get-CountSafe $Findings
-
-  $result = [pscustomobject]@{
-    Summary = [pscustomobject]@{
+  [pscustomobject]@{
+    Findings   = $findings
+    Summary    = [pscustomobject]@{
       ComputerName        = $env:COMPUTERNAME
       Timestamp           = Get-Date
-      W32TimeServiceState = $RunState.svc.Status
-      Type                = $RunState.typeValue
-      NtpServer           = $RunState.ntpServerValue
-      NtpClientEnabled    = $RunState.ntpClientEnabled
-      Source              = $RunState.srcText
-      FindingsCount       = $findingsCount
+      W32TimeServiceState = $(if ($service) { $service.Status } else { $null })
+      Type                = $registry.Type
+      NtpServer           = $registry.NtpServer
+      NtpClientEnabled    = $registry.NtpClientEnabled
+      Source              = $raw.SourceText
+      FindingsCount       = $findings.Count
     }
-    Findings   = $Findings
-    Raw        = [pscustomobject]@{
-      SourceText        = $RunState.srcText
-      StatusVerboseText = $RunState.statText
-      ConfigText        = $RunState.cfgText
-    }
-    ConfigUsed = $RunState.ConfigUsed
-    ConfigMeta = [pscustomobject]@{
-      LoadState  = $configLoad.LoadState
-      LoadDetail = $configLoad.LoadDetail
-    }
-  }
-
-  if ($ExportPath) {
-    $out = Get-OutputFolderAndBase -ExportPath $ExportPath
-    if (-not (Test-Path -LiteralPath $out.Folder)) {
-      New-Item -Path $out.Folder -ItemType Directory -Force | Out-Null
-    }
-
-    $result.Summary  | Export-Csv -Path (Join-Path $out.Folder ($out.Base + "_summary.csv"))  -NoTypeInformation -Encoding UTF8
-    $result.Findings | Export-Csv -Path (Join-Path $out.Folder ($out.Base + "_findings.csv")) -NoTypeInformation -Encoding UTF8
-
-    if ($result.Raw.SourceText)        { Set-Content -Path (Join-Path $out.Folder ($out.Base + "_source.txt")) -Value $result.Raw.SourceText        -Encoding UTF8 }
-    if ($result.Raw.StatusVerboseText) { Set-Content -Path (Join-Path $out.Folder ($out.Base + "_status.txt")) -Value $result.Raw.StatusVerboseText -Encoding UTF8 }
-    if ($result.Raw.ConfigText)        { Set-Content -Path (Join-Path $out.Folder ($out.Base + "_config.txt")) -Value $result.Raw.ConfigText        -Encoding UTF8 }
+    Raw        = $raw
+    ConfigUsed = $configState.Config
+    ConfigMeta = [pscustomobject]@{ LoadState = $configState.LoadState; LoadDetail = $configState.LoadDetail }
   }
 }
-function Invoke-Capability34MainPhase07 {
-  if (-not $NoConsoleSummary) {
-    $healthLabel = if (@($Findings | Where-Object { $_.Severity -eq 'High' }).Count -gt 0) { 'ATTENTION REQUIRED' }
-      elseif (@($Findings | Where-Object { $_.Severity -eq 'Medium' }).Count -gt 0) { 'WARNINGS' }
-      else { 'OK' }
 
-    $customFields = [ordered]@{
-      'W32Time'    = [string]$result.Summary.W32TimeServiceState
-      'Source'     = $(if ($result.Summary.Source) { $result.Summary.Source } else { '<n/a>' })
-      'Type'       = $(if ($result.Summary.Type) { $result.Summary.Type } else { '<n/a>' })
-      'NtpServer'  = $(if ($result.Summary.NtpServer) { $result.Summary.NtpServer } else { '<n/a>' })
-      'ConfigLoad' = $result.ConfigMeta.LoadState
-      'Health'     = $healthLabel
-    }
+$audit = Invoke-TimeSyncAudit -JsonPath $ConfigJsonPath -CommonPath $ConfigPath -Remediate ($Mode -eq 'Remediate') -StartRequested ([bool]$AutoStartService) -Cmdlet $PSCmdlet
+Publish-TimeSyncAudit -Audit $audit -ExportPath $ExportPath -NoSummary ([bool]$NoConsoleSummary) -Quiet ([bool]$Quiet)
 
-    $findingsAL = ConvertTo-ArrayList -InputObject $Findings
-    Write-ConsoleSummary -Summary $result.Summary -Findings $findingsAL `
-      -Title 'TimeSync Health Summary' `
-      -CustomFields $customFields
-  }
-}
-function Invoke-Capability34Main {
-  param($EntryCmdlet, [hashtable]$RunState)
-  $script:__EntryCmdlet = $EntryCmdlet
-  . Invoke-Capability34MainPhase01 -RunState $RunState
-  . Invoke-Capability34MainPhase02 -RunState $RunState
-  . Invoke-Capability34MainPhase03 -RunState $RunState
-  . Invoke-Capability34MainPhase04 -RunState $RunState
-  . Invoke-Capability34MainPhase05 -RunState $RunState
-  . Invoke-Capability34MainPhase06 -RunState $RunState
-  . Invoke-Capability34MainPhase07
-}
-. Invoke-Capability34Main -EntryCmdlet $PSCmdlet -RunState $RunState
-
-function Get-Capability34ResultToken {
-  $resultToken = if ($Strict -and $findingsCount -gt 0) { 'FAIL' } elseif ($findingsCount -gt 0) { 'WARN' } else { 'OK' }
-  return $resultToken
-}
-$resultToken = Get-Capability34ResultToken
-$v2Result = Get-V2ResultObject -ScriptName '34-TimeSync-Health.ps1' -Mode $Mode -Result $resultToken -Findings $Findings -Summary $result.Summary -Metadata @{ Raw = $result.Raw; ConfigUsed = $result.ConfigUsed; ConfigMeta = $result.ConfigMeta }
+$resultToken = Get-OpenFindingResultToken -Findings $audit.Findings -Strict:$Strict -Failed:($audit.ConfigMeta.LoadState -eq 'Invalid')
+$v2Result = Get-V2ResultObject -ScriptName '34-TimeSync-Health.ps1' -Mode $Mode -Result $resultToken -Findings $audit.Findings -Summary $audit.Summary -Metadata @{ Raw = $audit.Raw; ConfigUsed = $audit.ConfigUsed; ConfigMeta = $audit.ConfigMeta }
 Write-ResultObject -ResultObject $v2Result -OutputFormat $OutputFormat -OutputPath $OutputPath
 if ($PassThru) { $v2Result }
 exit (Get-V2ExitCode -Result $resultToken)

@@ -264,3 +264,61 @@ fn successful_write_keeps_the_file() {
     assert!(discard_partial_file(&path, Ok(())).is_ok());
     assert!(path.exists());
 }
+
+fn fresh_store() -> (tempfile::TempDir, PathBuf, EvidenceStore) {
+    let root = tempfile::tempdir().expect("root");
+    let path = root.path().join("evidence");
+    let store = EvidenceStore::create(&path, roomy_limits(), Arc::new(Protection)).expect("store");
+    (root, path, store)
+}
+
+#[test]
+fn reopening_after_a_crash_frees_the_locator_and_keeps_the_leftover() {
+    let (_root, evidence_root, mut store) = fresh_store();
+    store
+        .write(request("nested/kept.txt"), b"kept")
+        .expect("write");
+    // The crash happened after the artifact was written and before the manifest was.
+    fs::write(evidence_root.join("nested/lost.txt"), b"half").expect("orphan");
+
+    let mut reopened =
+        EvidenceStore::open(&evidence_root, roomy_limits(), Arc::new(Protection)).expect("reopen");
+    reopened
+        .write(request("nested/lost.txt"), b"whole")
+        .expect("retry");
+
+    assert_eq!(reopened.read("nested/kept.txt").expect("kept"), b"kept");
+    let leftovers = fs::read_dir(evidence_root.join("nested"))
+        .expect("list")
+        .map(|entry| entry.expect("entry").path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "orphan")
+        })
+        .map(|path| fs::read(path).expect("leftover"))
+        .collect::<Vec<_>>();
+    assert_eq!(leftovers, [b"half"]);
+}
+
+#[test]
+fn ambiguous_locators_and_oversized_files_are_refused() {
+    let (_root, evidence_root, mut store) = fresh_store();
+    for locator in ["a//b", "a/./b", "trailing.", "nul.txt"] {
+        assert!(
+            matches!(
+                store.write(request(locator), b"x"),
+                Err(EvidenceError::UnsafeLocator(_))
+            ),
+            "{locator}"
+        );
+    }
+    fs::write(
+        evidence_root.join(MANIFEST_NAME),
+        vec![b' '; usize::try_from(MAX_MANIFEST_BYTES).expect("size") + 1],
+    )
+    .expect("grow");
+    assert!(matches!(
+        EvidenceStore::open(evidence_root, roomy_limits(), Arc::new(Protection)),
+        Err(EvidenceError::InvalidManifest)
+    ));
+}

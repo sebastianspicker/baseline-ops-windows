@@ -12,6 +12,7 @@ indicators to determine whether the device is booting securely.
 Findings:
 - FAIL if Secure Boot is disabled.
 - WARN if UEFI firmware is detected but Secure Boot is not enforced.
+- WARN if the firmware type or the Secure Boot state could not be read.
 - INFO for legacy BIOS systems where Secure Boot is not applicable.
 
 Pipeline output: structured objects only.
@@ -108,109 +109,92 @@ if (-not $isWindowsHost) {
 # Main
 # ----------------------------
 
+function Get-SecureBootFirmwareType {
+  param([string]$StateKey)
+  switch (Get-RegDwordOrNull -Path 'HKLM:\SYSTEM\CurrentControlSet\Control' -Name 'PEFirmwareType') {
+    1 { return 'Legacy BIOS' }
+    2 { return 'UEFI' }
+  }
+  if (Test-Path -LiteralPath $StateKey) { return 'UEFI' }
+  return 'Unknown'
+}
+
 function Invoke-Capability46MainPhase01 {
   param([hashtable]$RunState)
   $script:Findings = Get-FindingsList
+  if ($ConfigPath) {
+    Add-Finding -FindingList $script:Findings -Code 'SB-ConfigPathIgnored' -Severity 'Medium' `
+      -Message 'This audit reads no configuration file; -ConfigPath was ignored.'
+  }
 
   $RunState.secureBootEnabled   = $null
   $RunState.secureBootUefiError = $null
   $RunState.firmwareType        = 'Unknown'
   $RunState.sbRegPath           = 'HKLM:\SYSTEM\CurrentControlSet\Control\SecureBoot\State'
-  $RunState.sbRegValue          = $null
-  $RunState.platformSBEnabled   = $null
-
-  # 1. Check Secure Boot via Confirm-SecureBootUEFI
-  try {
-    $RunState.secureBootEnabled = Confirm-SecureBootUEFI
-  } catch {
-    $RunState.secureBootEnabled   = $false
-    $RunState.secureBootUefiError = $_.Exception.Message
-  }
+  $RunState.sbRegValue          = Get-RegDwordOrNull -Path $RunState.sbRegPath -Name 'UEFISecureBootEnabled'
+  $RunState.platformSBEnabled   = Get-RegDwordOrNull -Path $RunState.sbRegPath -Name 'PlatformSecureBootEnabled'
 }
 function Invoke-Capability46MainPhase02 {
   param([hashtable]$RunState)
+  $reason = 'PEFirmwareType is not set and there is no SecureBoot state key.'
   try {
-    # Method 1: Registry BiosFirmwareType (most reliable; 1=BIOS, 2=UEFI)
-    $biosFwType = (Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\SystemInformation' -Name 'BiosFirmwareType' -ErrorAction SilentlyContinue).BiosFirmwareType
-    if ($biosFwType -eq 2) {
-      $RunState.firmwareType = 'UEFI'
-    } elseif ($biosFwType -eq 1) {
-      $RunState.firmwareType = 'Legacy BIOS'
-    } else {
-      # Method 2: Check for SecureBoot\State key (present on UEFI systems)
-      if (Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Control\SecureBoot\State') {
-        $RunState.firmwareType = 'UEFI'
-      } else {
-        # Method 3: Check if BootDevice pattern indicates UEFI
-        $fwEnv = Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop
-        if ($fwEnv -and $fwEnv.BootDevice -match 'HarddiskVolume') {
-          $RunState.firmwareType = 'UEFI'
-        } else {
-          $RunState.firmwareType = 'Legacy BIOS'
-        }
-      }
-    }
+    $RunState.firmwareType = Get-SecureBootFirmwareType -StateKey $RunState.sbRegPath
   } catch {
+    $reason = $_.Exception.Message
+  }
+  if ($RunState.firmwareType -eq 'Unknown') {
     Add-Finding -FindingList $script:Findings -Code 'SB-FirmwareQueryFailed' -Severity 'Medium' `
-      -Message ("Could not determine firmware type: {0}" -f $_.Exception.Message)
+      -Message ("Could not determine firmware type: {0}" -f $reason)
   }
 }
 function Invoke-Capability46MainPhase03 {
   param([hashtable]$RunState)
+  if ($RunState.firmwareType -eq 'Legacy BIOS') { return }
   try {
-    $RunState.sbRegValue = Get-RegValue -Path $RunState.sbRegPath -Name 'UEFISecureBootEnabled'
+    $RunState.secureBootEnabled = [bool](Confirm-SecureBootUEFI)
   } catch {
-    # Key may not exist on legacy BIOS
-    $RunState.sbRegValue = $null
-  }
-
-  # 4. Platform Secure Boot
-  try {
-    $RunState.platformSBEnabled = Get-RegValue -Path $RunState.sbRegPath -Name 'PlatformSecureBootEnabled'
-  } catch {
-    $RunState.platformSBEnabled = $null
+    # A refused query is not a disabled Secure Boot; only the registry value can still answer.
+    $RunState.secureBootUefiError = $_.Exception.Message
+    if ($null -ne $RunState.sbRegValue) { $RunState.secureBootEnabled = ($RunState.sbRegValue -eq 1) }
   }
 }
-function Invoke-Capability46MainPhase04Step01 {
+function Add-SecureBootStateFinding {
   param([hashtable]$RunState)
-if (-not $RunState.secureBootEnabled) {
-      $msg = 'Secure Boot is disabled on this UEFI system.'
-      if ($RunState.secureBootUefiError) {
-        $msg = "Secure Boot is not enabled. Confirm-SecureBootUEFI error: $($RunState.secureBootUefiError)"
-      }
-      Add-Finding -FindingList $script:Findings -Code 'SB-Disabled' -Severity 'High' -Message $msg
-    } else {
-      Add-Finding -FindingList $script:Findings -Code 'SB-Enabled' -Severity 'Low' `
-        -Message 'Secure Boot is enabled.'
-    }
-
-    if ($null -ne $RunState.sbRegValue -and [int]$RunState.sbRegValue -ne 1) {
-      Add-Finding -FindingList $script:Findings -Code 'SB-RegNotEnforced' -Severity 'Medium' `
-        -Message ("Registry UEFISecureBootEnabled = {0} (expected 1)." -f $RunState.sbRegValue)
-    }
+  $source = if ($RunState.secureBootUefiError) { " Confirm-SecureBootUEFI failed: $($RunState.secureBootUefiError)" } else { '' }
+  if ($null -eq $RunState.secureBootEnabled) {
+    Add-Finding -FindingList $script:Findings -Code 'SB-NotChecked' -Severity 'Medium' `
+      -Message ("Secure Boot state could not be checked.{0}" -f $source)
+  } elseif (-not $RunState.secureBootEnabled) {
+    Add-Finding -FindingList $script:Findings -Code 'SB-Disabled' -Severity 'High' `
+      -Message ("Secure Boot is disabled on this system.{0}" -f $source)
+  } else {
+    Add-Finding -FindingList $script:Findings -Code 'SB-Enabled' -Severity 'Info' `
+      -Message ("Secure Boot is enabled.{0}" -f $source)
+  }
 }
-
-function Invoke-Capability46MainPhase04Step02 {
+function Add-SecureBootRegistryFinding {
   param([hashtable]$RunState)
-if ($null -ne $RunState.platformSBEnabled -and [int]$RunState.platformSBEnabled -ne 1) {
-      Add-Finding -FindingList $script:Findings -Code 'SB-PlatformNotEnabled' -Severity 'Medium' `
-        -Message ("Platform Secure Boot is not enabled (PlatformSecureBootEnabled = {0})." -f $RunState.platformSBEnabled)
-    } elseif ($null -eq $RunState.platformSBEnabled) {
-      Add-Finding -FindingList $script:Findings -Code 'SB-PlatformUnknown' -Severity 'Low' `
-        -Message 'PlatformSecureBootEnabled registry value not found; platform Secure Boot status unknown.'
-    }
+  if ($null -ne $RunState.sbRegValue -and $RunState.sbRegValue -ne 1) {
+    Add-Finding -FindingList $script:Findings -Code 'SB-RegNotEnforced' -Severity 'Medium' `
+      -Message ("Registry UEFISecureBootEnabled = {0} (expected 1)." -f $RunState.sbRegValue)
+  }
+  if ($null -eq $RunState.platformSBEnabled) {
+    Add-Finding -FindingList $script:Findings -Code 'SB-PlatformUnknown' -Severity 'Info' `
+      -Message 'PlatformSecureBootEnabled registry value not found; platform Secure Boot status unknown.'
+  } elseif ($RunState.platformSBEnabled -ne 1) {
+    Add-Finding -FindingList $script:Findings -Code 'SB-PlatformNotEnabled' -Severity 'Medium' `
+      -Message ("Platform Secure Boot is not enabled (PlatformSecureBootEnabled = {0})." -f $RunState.platformSBEnabled)
+  }
 }
-
 function Invoke-Capability46MainPhase04 {
   param([hashtable]$RunState)
   if ($RunState.firmwareType -eq 'Legacy BIOS') {
-    Add-Finding -FindingList $script:Findings -Code 'SB-LegacyBIOS' -Severity 'Low' `
+    Add-Finding -FindingList $script:Findings -Code 'SB-LegacyBIOS' -Severity 'Info' `
       -Message 'System uses Legacy BIOS firmware. Secure Boot is not applicable.'
-  } else {
-    # UEFI system
-    . Invoke-Capability46MainPhase04Step01 -RunState $RunState
-. Invoke-Capability46MainPhase04Step02 -RunState $RunState
+    return
   }
+  Add-SecureBootStateFinding -RunState $RunState
+  Add-SecureBootRegistryFinding -RunState $RunState
 }
 function Invoke-Capability46MainPhase05 {
   param([hashtable]$RunState)
@@ -249,14 +233,7 @@ function Invoke-Capability46Main {
 
 . Invoke-Capability46Main
 
-function Get-Capability46ResultToken {
-  $resultToken = if ($Strict -and $findingsCount -gt 0) { 'FAIL' }
-    elseif (@($Findings | Where-Object { $_.Severity -eq 'High' }).Count -gt 0) { 'FAIL' }
-    elseif ($findingsCount -gt 0) { 'WARN' }
-    else { 'OK' }
-  return $resultToken
-}
-$resultToken = Get-Capability46ResultToken
+$resultToken = Get-OpenFindingResultToken -Findings $Findings -Strict:$Strict -Failed:([bool]($Findings | Where-Object { $_.Severity -eq 'High' }))
 $v2Result = Get-V2ResultObject -ScriptName '46-SecureBoot-UEFI-Audit.ps1' -Mode $Mode `
   -Result $resultToken -Findings $Findings -Summary $RunState.summary `
   -Metadata @{ SecureBootUefiError = $RunState.secureBootUefiError }

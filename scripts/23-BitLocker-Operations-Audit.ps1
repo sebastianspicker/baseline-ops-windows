@@ -7,7 +7,9 @@ Audits BitLocker state for a single volume and returns one structured result obj
 .DESCRIPTION
 This script collects BitLocker operational data for a target volume using a structured PowerShell API first and then uses a command-line fallback to cross-check protection state.
 
-The script always emits exactly one PSCustomObject to the pipeline. This makes it safe to use with common PowerShell tooling such as Export-Csv, ConvertTo-Json, Where-Object, and logging pipelines.
+With -PassThru the script emits one v2 result object to the pipeline; the volume data is in its Summary. Without it nothing is emitted.
+
+The volume is fine only when it is FullyEncrypted, unlocked and protection is On. Any other state is a finding, and a volume that cannot be read ends as FAIL.
 
 Console output (banners, colors, readability formatting) is written separately using host/information output so it does not interfere with pipeline processing.
 
@@ -16,7 +18,7 @@ Data sources and behavior:
 - Secondary: manage-bde status text capture (optional).
 - Secondary: manage-bde protection check (exit code based) to derive a boolean protection indicator when possible.
 
-If a JSON config file is supplied but cannot be loaded or parsed, the script automatically falls back to built-in defaults and continues.
+A JSON config file that is supplied but cannot be used (missing, empty, invalid, or a value of the wrong type) ends the run as FAIL.
 
 .PARAMETER MountPoint
 The target volume mount point to audit.
@@ -53,14 +55,14 @@ The JSON can override defaults such as:
 - Whether to include key protector IDs and protector count
 - Whether to run the manage-bde protection exit-code check
 
-If the file is missing, empty, unreadable, or invalid JSON, built-in defaults are used automatically.
+Switches must be true or false and ManageBdeMaxChars a number of 0 or more. A file that cannot be used ends the run as FAIL.
 
 .INPUTS
 None. This script does not accept pipeline input.
 
 
 .PARAMETER Mode
-  Execution mode. 'Audit' reports only; 'Remediate' applies changes.
+  Accepted for the common interface. The script has no remediation and only audits in both modes.
 
 .PARAMETER OutputFormat
   Output format: Console, Json, Csv, or None.
@@ -83,7 +85,7 @@ None. This script does not accept pipeline input.
 .OUTPUTS
 System.Management.Automation.PSCustomObject
 
-The returned object includes (best-effort) fields such as:
+The Summary of the result includes (best-effort) fields such as:
 - ComputerName, MountPoint, Timestamp
 - VolumeType, VolumeStatus, ProtectionStatus
 - EncryptionPercentage, EncryptionMethod, LockStatus
@@ -106,7 +108,7 @@ Recommended usage pattern:
 .EXAMPLE
 .\23-BitLocker-Operations-Audit.ps1
 
-Runs an audit for the system drive and prints a console summary (default behavior), while also returning one result object to the pipeline.
+Runs an audit for the system drive and prints a console summary.
 
 .EXAMPLE
 .\23-BitLocker-Operations-Audit.ps1 -MountPoint D:
@@ -121,11 +123,11 @@ Audits the default volume and writes a CSV export to the given path.
 .EXAMPLE
 .\23-BitLocker-Operations-Audit.ps1 -ConfigPath $ConfigPath
 
-Runs the audit using JSON-provided defaults (if available). If the JSON cannot be loaded, built-in defaults are used.
+Runs the audit using the defaults of the JSON file.
 
 .EXAMPLE
 # Troubleshooting run: include manage-bde text in the returned object
-.\23-BitLocker-Operations-Audit.ps1 -IncludeManageBdeText | ConvertTo-Json -Depth 4
+.\23-BitLocker-Operations-Audit.ps1 -IncludeManageBdeText -PassThru | ConvertTo-Json -Depth 4
 
 Adds manage-bde status text (truncated) to the output object and converts it to JSON for support or log ingestion.
 #>
@@ -168,8 +170,7 @@ if ($script:__V2Context.Quiet) { $InformationPreference = 'SilentlyContinue'; $V
 $script:NoColor = [bool]$script:__V2Context.NoColor
 $ErrorActionPreference = 'Stop'
 
-$isWindowsHost = ($env:OS -eq 'Windows_NT')
-if (-not $isWindowsHost) {
+if ($env:OS -ne 'Windows_NT') {
   $summary = [pscustomobject]@{
     ComputerName = $env:COMPUTERNAME
     Timestamp    = Get-Date
@@ -221,35 +222,26 @@ function Get-DefaultConfig {
   }
 }
 
-function Import-JsonConfigOrDefault {
+function Import-BitLockerConfig {
   param([string]$Path)
 
   $cfg = Get-DefaultConfig
-  if ([string]::IsNullOrWhiteSpace($Path)) { return $cfg }
+  $parsed = Read-RequiredJsonFile -Path $Path
+  if ($null -eq $parsed) { return $cfg }
 
-  $read = Read-JsonFileWithStatus -Path $Path
-  if (-not $read.Meta.Loaded) { return $cfg }
-  $parsed = $read.Data
-
-  try {
-    Set-BitLockerBooleanConfigDefaults -Defaults $cfg -Parsed $parsed
-    $cfg.ExportPathDefault = Resolve-OperatorControlledOutputPath -DefaultPath $cfg.ExportPathDefault `
-      -ConfiguredPath $parsed.ExportPathDefault -SettingName 'ExportPathDefault'
-
-    Set-BitLockerManageBdeLimit -Defaults $cfg -Parsed $parsed
-
-    return $cfg
-  } catch {
-    return $cfg
-  }
+  Set-BitLockerBooleanConfigDefaults -Defaults $cfg -Parsed $parsed
+  $cfg.ExportPathDefault = Resolve-OperatorControlledOutputPath -DefaultPath $cfg.ExportPathDefault `
+    -ConfiguredPath ([string](Get-OptionalProperty -Object $parsed -Name 'ExportPathDefault')) -SettingName 'ExportPathDefault'
+  Set-BitLockerManageBdeLimit -Defaults $cfg -Parsed $parsed
+  return $cfg
 }
 function Set-BitLockerManageBdeLimit {
   param($Defaults, $Parsed)
-  if ($null -eq $Parsed.ManageBdeMaxChars) { return }
+  $property = $Parsed.PSObject.Properties['ManageBdeMaxChars']
+  if ($null -eq $property) { return }
   $value = 0
-  if ([int]::TryParse([string]$Parsed.ManageBdeMaxChars, [ref]$value) -and $value -ge 0) {
-    $Defaults.ManageBdeMaxChars = $value
-  }
+  if (-not [int]::TryParse([string]$property.Value, [ref]$value) -or $value -lt 0) { throw 'Configuration file cannot be used: ManageBdeMaxChars must be a number of 0 or more.' }
+  $Defaults.ManageBdeMaxChars = $value
 }
 function Set-BitLockerBooleanConfigDefaults {
   param($Defaults, $Parsed)
@@ -263,7 +255,9 @@ function Set-BitLockerBooleanConfigDefaults {
       'UseManageBdeProtectionExitCode'
     )) {
     $property = $Parsed.PSObject.Properties[$name]
-    if ($null -ne $property) { $Defaults.$name = [bool]$property.Value }
+    if ($null -eq $property) { continue }
+    if ($property.Value -isnot [bool]) { throw "Configuration file cannot be used: $name must be true or false." }
+    $Defaults.$name = $property.Value
   }
 }
 
@@ -394,10 +388,8 @@ function Invoke-Capability23MainPhase01 {
   param([hashtable]$RunState)
   Require-Admin
 
-  $cfg = Import-JsonConfigOrDefault -Path $ConfigPath
+  $cfg = Import-BitLockerConfig -Path $ConfigPath
   $mp  = Normalize-MountPoint -Value $MountPoint
-
-  Ensure-Cmdlet -Name 'Get-BitLockerVolume'
 
   $RunState.effectiveIncludeManageBdeText = $IncludeManageBdeText.IsPresent -or $cfg.IncludeManageBdeTextDefault
 
@@ -412,7 +404,7 @@ function Invoke-Capability23MainPhase01 {
   $RunState.vol = $null
   $RunState.gbvErrorText = $null
   try {
-    $RunState.vol = Get-BitLockerVolume -MountPoint $mp  # Structured source.
+    $RunState.vol = Get-BitLockerVolume -MountPoint $mp -ErrorAction Stop | Select-Object -First 1
   } catch {
     $RunState.gbvErrorText = $_.Exception.Message
   }
@@ -504,23 +496,33 @@ function Invoke-Capability23MainPhase06 {
     }
   }
 }
-function Invoke-Capability23MainPhase07 {
-  param([hashtable]$RunState)
-  $RunState.findings = Get-FindingsList
+function Add-BitLockerVolumeFinding {
+  param([Parameter(Mandatory)]$Volume, $Findings)
+
+  if ([string](Get-OptionalProperty -Object $Volume -Name 'LockStatus') -eq 'Locked') {
+    Add-Finding -FindingList $Findings -Code 'BLKR-VolumeLocked' -Severity 'High' -Message 'Volume is locked, so its encryption state cannot be confirmed.'
+  }
+  if ([string]$Volume.VolumeStatus -ne 'FullyEncrypted') {
+    Add-Finding -FindingList $Findings -Code 'BLKR-NotFullyEncrypted' -Severity 'High' -Message "Volume is not fully encrypted (status '$($Volume.VolumeStatus)', protection '$($Volume.ProtectionStatus)')."
+  } elseif ([string]$Volume.ProtectionStatus -eq 'Off') {
+    Add-Finding -FindingList $Findings -Code 'BLKR-ProtectionSuspended' -Severity 'High' -Message "Volume is fully encrypted but protection is OFF (likely suspended)."
+  } elseif ([string]$Volume.ProtectionStatus -ne 'On') {
+    Add-Finding -FindingList $Findings -Code 'BLKR-ProtectionUnknown' -Severity 'High' -Message "Volume protection could not be confirmed (protection '$($Volume.ProtectionStatus)')."
+  }
+  if ([string]$Volume.VolumeType -eq 'OperatingSystem' -and @($Volume.KeyProtector | Where-Object { $_ }).Count -eq 0) {
+    Add-Finding -FindingList $Findings -Code 'BLKR-NoKeyProtectors' -Severity 'High' -Message "No key protectors detected for OS volume (unexpected configuration or query failure)."
+  }
 }
 function Invoke-Capability23MainPhase08 {
   param([hashtable]$RunState)
   if ($RunState.vol) {
-    if ($RunState.vol.VolumeStatus -eq 'FullyEncrypted' -and $RunState.vol.ProtectionStatus -eq 'Off') {
-      Add-Finding -FindingList $RunState.findings -Code 'BLKR-ProtectionSuspended' -Severity 'High' -Message "Volume is fully encrypted but protection is OFF (likely suspended)."
-    }
-    if (($RunState.vol.VolumeType -eq 'OperatingSystem') -and ($RunState.keyProtectorCount -eq 0)) {
-      Add-Finding -FindingList $RunState.findings -Code 'BLKR-NoKeyProtectors' -Severity 'High' -Message "No key protectors detected for OS volume (unexpected configuration or query failure)."
-    }
+    Add-BitLockerVolumeFinding -Volume $RunState.vol -Findings $RunState.findings
   } else {
-    if (-not [string]::IsNullOrWhiteSpace($RunState.gbvErrorText)) {
-      Add-Finding -FindingList $RunState.findings -Code 'BLKR-GetBitLockerVolumeFailed' -Severity 'Medium' -Message "Get-BitLockerVolume failed; rely on manage-bde output for troubleshooting."
-    }
+    $reason = if ($RunState.gbvErrorText) { $RunState.gbvErrorText } else { 'No volume was returned.' }
+    Add-Finding -FindingList $RunState.findings -Code 'BLKR-GetBitLockerVolumeFailed' -Severity 'High' -Message "The BitLocker state of $mp could not be checked: $reason"
+  }
+  if ($RunState.manageBdeErrorText) {
+    Add-Finding -FindingList $RunState.findings -Code 'BLKR-ManageBdeStatusFailed' -Severity 'Medium' -Message "manage-bde status could not be read: $($RunState.manageBdeErrorText)"
   }
 }
 function Invoke-Capability23MainPhase09 {
@@ -593,21 +595,22 @@ function Get-BitLockerFindingText {
   if ($Findings.Count -eq 0) { return '' }
   return (($Findings | ForEach-Object { $_.Message }) -join ' | ')
 }
+function Export-BitLockerCsv {
+  param([hashtable]$RunState)
+  try {
+    Save-Csv -InputObject @($RunState.result) -Path $RunState.effectiveExportPath
+  } catch {
+    Add-Finding -FindingList $RunState.findings -Code 'BLKR-ExportFailed' -Severity 'Medium' -Message "CSV export to '$($RunState.effectiveExportPath)' failed: $($_.Exception.Message)"
+  }
+}
 function Invoke-Capability23MainPhase12 {
   param([hashtable]$RunState)
   if ($RunState.effectiveIncludeManageBdeText) {
     $RunState.result | Add-Member -NotePropertyName ManageBdeStatusText -NotePropertyValue $RunState.manageBdeText
   }
 
-  # -------------------------
-  # Optional CSV export
-  # -------------------------
   if (-not [string]::IsNullOrWhiteSpace($RunState.effectiveExportPath)) {
-    $dir = Split-Path -Path $RunState.effectiveExportPath -Parent
-    if ($dir -and -not (Test-Path -LiteralPath $dir)) {
-      New-Item -Path $dir -ItemType Directory -Force | Out-Null
-    }
-    $RunState.result | Export-Csv -Path $RunState.effectiveExportPath -NoTypeInformation -Encoding UTF8
+    Export-BitLockerCsv -RunState $RunState
   }
 
   # -------------------------
@@ -619,34 +622,32 @@ function Invoke-Capability23MainPhase12 {
   }
 }
 function Invoke-Capability23Main {
-  param()
-  $RunState = @{
-
+  param([hashtable]$RunState)
+  try {
+    . Invoke-Capability23MainPhase01 -RunState $RunState
+    . Invoke-Capability23MainPhase02 -RunState $RunState
+    . Invoke-Capability23MainPhase03 -RunState $RunState
+    . Invoke-Capability23MainPhase04 -RunState $RunState
+    . Invoke-Capability23MainPhase05 -RunState $RunState
+    . Invoke-Capability23MainPhase06 -RunState $RunState
+    . Invoke-Capability23MainPhase08 -RunState $RunState
+    . Invoke-Capability23MainPhase09 -RunState $RunState
+    . Invoke-Capability23MainPhase10 -RunState $RunState
+    . Invoke-Capability23MainPhase11 -RunState $RunState
+    . Invoke-Capability23MainPhase12 -RunState $RunState
+  } catch {
+    $RunState.failed = $true
+    Add-Finding -FindingList $RunState.findings -Code 'BLKR-RunFailed' -Severity 'High' -Message "BitLocker audit failed: $($_.Exception.Message)"
+    $RunState.result = [pscustomobject]@{ ComputerName = $env:COMPUTERNAME; MountPoint = $MountPoint; Error = $_.Exception.Message }
   }
-  . Invoke-Capability23MainPhase01 -RunState $RunState
-  . Invoke-Capability23MainPhase02 -RunState $RunState
-  . Invoke-Capability23MainPhase03 -RunState $RunState
-  . Invoke-Capability23MainPhase04 -RunState $RunState
-  . Invoke-Capability23MainPhase05 -RunState $RunState
-  . Invoke-Capability23MainPhase06 -RunState $RunState
-  . Invoke-Capability23MainPhase07 -RunState $RunState
-  . Invoke-Capability23MainPhase08 -RunState $RunState
-  . Invoke-Capability23MainPhase09 -RunState $RunState
-  . Invoke-Capability23MainPhase10 -RunState $RunState
-  . Invoke-Capability23MainPhase11 -RunState $RunState
-  . Invoke-Capability23MainPhase12 -RunState $RunState
-  $script:RunState = $RunState
 }
 
-. Invoke-Capability23Main
+$RunState = @{ result = $null; vol = $null; failed = $false; findings = Get-FindingsList }
+Invoke-Capability23Main -RunState $RunState
 
 # V2 output contract
-function Get-Capability23ResultToken {
-  param([hashtable]$RunState)
-  $resultToken = if ($Strict -and $RunState.findings.Count -gt 0) { 'FAIL' } elseif ($RunState.findings.Count -gt 0) { 'WARN' } else { 'OK' }
-  return $resultToken
-}
-$resultToken = Get-Capability23ResultToken -RunState $RunState
+# A volume that could not be read is a failed audit, not a warning.
+$resultToken = Get-OpenFindingResultToken -Findings $RunState.findings -Strict:$Strict -Failed:($RunState.failed -or -not $RunState.vol)
 $v2Result = Get-V2ResultObject -ScriptName '23-BitLocker-Operations-Audit.ps1' -Mode $Mode -Result $resultToken -Findings (ConvertTo-ObjectArray -InputObject $RunState.findings) -Summary $RunState.result -Metadata @{}
 Write-ResultObject -ResultObject $v2Result -OutputFormat $OutputFormat -OutputPath $OutputPath
 if ($PassThru) { $v2Result }

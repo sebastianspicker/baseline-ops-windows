@@ -4,7 +4,7 @@
 //! no catalog, path, package, KB, service, task, feed, command, or repair
 //! setting.  The only evidence identities are compiled into this module.
 
-use crate::{Observation, PolicyFinding, ServiceObservation};
+use crate::{Observation, PolicyFinding, ServiceObservation, ServiceStartMode};
 use baselineops_domain::{FindingStatus, JsonMap, Severity};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -167,7 +167,7 @@ pub struct UpdateHealthObservation {
 pub struct UpdateHealthAudit {
     /// The untouched native evidence.
     pub observation: UpdateHealthObservation,
-    /// Incomplete-evidence findings only; no service/task health is inferred.
+    /// Disabled, incomplete-evidence, and not-evaluated findings.
     pub findings: Vec<PolicyFinding>,
 }
 
@@ -183,13 +183,13 @@ pub struct UpdateHealthReadOnlyPlan {
 
 /// Evaluate fixed evidence without Windows I/O.
 ///
-/// A present stopped/disabled service or task is evidence, not an instruction
-/// to start, stop, enable, disable, repair, reset, or reboot it.  Only absent
-/// or incomplete evidence generates a finding, so callers cannot mistake this
-/// bounded collector for a full update-health assertion.
+/// A disabled Update Health service or update task is a finding, never an
+/// instruction to enable, start, repair, reset, or reboot.  Stopped services are
+/// normal.  Versions are not read and are reported as not evaluated, so callers
+/// cannot mistake this bounded collector for a full update-health assertion.
 #[must_use]
 pub fn evaluate_update_health(observation: UpdateHealthObservation) -> UpdateHealthAudit {
-    let mut findings = Vec::new();
+    let mut findings = vec![version_not_evaluated()];
 
     evaluate_service_findings(&observation.services, &mut findings);
     evaluate_task_findings(&observation.tasks, &mut findings);
@@ -207,7 +207,9 @@ fn evaluate_service_findings(
 ) {
     for service in FIXED_UPDATE_HEALTH_SERVICES {
         match services.get(&service) {
-            Some(Observation::Present(_)) => {}
+            Some(Observation::Present(observed)) => {
+                evaluate_disabled_service(service, observed, findings);
+            }
             Some(value) => incomplete(
                 findings,
                 "UPDATE-ServiceEvidenceIncomplete",
@@ -217,6 +219,23 @@ fn evaluate_service_findings(
             ),
             None => missing(findings, "service", service.name()),
         }
+    }
+}
+
+/// Only Update Health Tools has no other component that would switch it back on.
+fn evaluate_disabled_service(
+    service: UpdateHealthService,
+    observed: &ServiceObservation,
+    findings: &mut Vec<PolicyFinding>,
+) {
+    if service == UpdateHealthService::UpdateHealth
+        && observed.start_mode == ServiceStartMode::Disabled
+    {
+        findings.push(disabled(
+            "UPDATE-ServiceDisabled",
+            "service",
+            service.name(),
+        ));
     }
 }
 
@@ -246,6 +265,14 @@ fn evaluate_task_snapshot_findings(
     snapshot: &UpdateHealthTaskSnapshot,
     findings: &mut Vec<PolicyFinding>,
 ) {
+    if matches!(snapshot.enabled, Observation::Present(false))
+        || matches!(
+            snapshot.state,
+            Observation::Present(UpdateHealthTaskState::Disabled)
+        )
+    {
+        findings.push(disabled("UPDATE-TaskDisabled", "task", task.path()));
+    }
     if !matches!(snapshot.enabled, Observation::Present(_)) {
         incomplete(
             findings,
@@ -289,6 +316,30 @@ pub fn build_update_health_read_only_plan(
     UpdateHealthReadOnlyPlan {
         audit: evaluate_update_health(observation),
         mutation_count: 0,
+    }
+}
+
+fn disabled(code: &'static str, kind: &'static str, identity: &'static str) -> PolicyFinding {
+    PolicyFinding {
+        code,
+        status: FindingStatus::Fail,
+        severity: Severity::High,
+        message: format!("Windows Update {kind} is disabled: {identity}."),
+        evidence: JsonMap::from([
+            ("read_only".into(), json!(true)),
+            ("identity_kind".into(), json!(kind)),
+            ("identity".into(), json!(identity)),
+        ]),
+    }
+}
+
+fn version_not_evaluated() -> PolicyFinding {
+    PolicyFinding {
+        code: "UPDATE-VersionNotEvaluated",
+        status: FindingStatus::Warning,
+        severity: Severity::Low,
+        message: "The servicing stack and Update Health Tools versions are not evaluated.".into(),
+        evidence: JsonMap::from([("read_only".into(), json!(true))]),
     }
 }
 

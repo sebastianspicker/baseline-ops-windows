@@ -6,6 +6,7 @@ use serde_json::Value;
 use crate::{DomainError, DomainResult, PlanV3, ProfileV3};
 
 mod bounds;
+mod unique;
 
 /// Bounds applied before decoding any untrusted JSON document.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -37,6 +38,20 @@ impl Default for JsonLoadLimits {
     }
 }
 
+impl JsonLoadLimits {
+    /// Bounds for a result document. It holds the full observation of up to one profile's
+    /// steps twice (action and finding), far more than a profile or plan.
+    #[must_use]
+    pub fn result_document() -> Self {
+        Self {
+            max_bytes: 64 * 1024 * 1024,
+            max_array_entries: 4 * 1024,
+            max_nodes: 4 * 1024 * 1024,
+            ..Self::default()
+        }
+    }
+}
+
 /// Decodes bounded UTF-8 JSON into a strict serde contract.
 ///
 /// Types in this crate use `deny_unknown_fields`; callers should use a typed
@@ -55,6 +70,7 @@ pub fn load_json<T: DeserializeOwned>(bytes: &[u8], limits: JsonLoadLimits) -> D
     let text = std::str::from_utf8(bytes)?;
     let value: Value = serde_json::from_str(text)?;
     bounds::validate_json_bounds(&value, limits, 0, &mut 0)?;
+    unique::reject_duplicate_keys(text)?;
     Ok(serde_json::from_value(value)?)
 }
 

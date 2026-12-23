@@ -32,9 +32,7 @@ function Read-ArtifactRunCatalog {
     $RunState.cat = Get-BaseClone $DefaultCatalog
   }
   Initialize-ArtifactRegexRules -Catalog $RunState.cat
-  if (-not (Ensure-EventSource)) {
-    Write-Warning "EventSource could not be registered. EventLog tracing will be unavailable."
-  }
+  $null = Ensure-EventSource -Source 'Suspicious-Artifact-Grabber' -Mode $Mode -WhatIf:$WhatIfPreference
 
   $RunState.base = Assert-ArtifactEvidenceOutputBase -OutputBase ([string]$RunState.cat.OutputBase)
 
@@ -44,9 +42,13 @@ function Read-ArtifactRunCatalog {
 function Write-ArtifactNoTrigger {
   param($RunState)
   $msg = "IR Grabber: no trigger set (registry/fileflag), aborted. Hint: run with -Force."
-  Write-HealthEvent 10021 $msg 'Warning'
+  Write-HealthEvent 10021 $msg 'Warning' -Source 'Suspicious-Artifact-Grabber'
+  Set-ArtifactEmptySummary -RunState $RunState
+}
 
-  $RunState.summary = [ordered]@{
+function New-ArtifactSummary {
+  param($RunState, $WorkDir, $Zip, [string[]]$Notes = @())
+  return [ordered]@{
     Host = $env:COMPUTERNAME
     Time = (Get-Date).ToString('s')
     Reason = $RunState.tr.Reason
@@ -55,16 +57,19 @@ function Write-ArtifactNoTrigger {
       FileFlag = [string]$RunState.cat.Trigger.FileFlag
       Force = [bool]$RunState.Force
     }
-    Output = @{ WorkDir = $null
-      Zip = $null
+    Output = @{ WorkDir = $WorkDir
+      Zip = $Zip
     }
     Counts = @{}
     Errors = @()
-    Notes = @()
+    Notes = @($Notes)
     Samples = @()
   }
+}
 
-
+function Set-ArtifactEmptySummary {
+  param($RunState, [string[]]$Notes = @())
+  $RunState.summary = New-ArtifactSummary -RunState $RunState -Notes $Notes
 }
 
 function Initialize-ArtifactBundle {
@@ -76,25 +81,17 @@ function Initialize-ArtifactBundle {
 
   [void](Ensure-Directory $RunState.work)
 
-  $RunState.summary = [ordered]@{
-    Host = $env:COMPUTERNAME
-    Time = (Get-Date).ToString('s')
-    Reason = $RunState.tr.Reason
-    Trigger = @{
-      Registry = [string]$RunState.cat.Trigger.Registry
-      FileFlag = [string]$RunState.cat.Trigger.FileFlag
-      Force = [bool]$RunState.Force
-    }
-    Output = @{ WorkDir = $RunState.work
-      Zip = $RunState.zip
-    }
-    Counts = @{}
-    Errors = @()
-    Notes = @()
-    Samples = @()
-  }
+  $RunState.summary = New-ArtifactSummary -RunState $RunState -WorkDir $RunState.work -Zip $RunState.zip
 
 
+}
+
+function Test-ArtifactArchive {
+  param([string]$Path)
+  Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop
+  $archive = [System.IO.Compression.ZipFile]::OpenRead($Path)
+  try { return ($null -ne $archive.GetEntry('Summary.json')) }
+  finally { $archive.Dispose() }
 }
 
 function Save-ArtifactBundle {
@@ -108,10 +105,14 @@ function Save-ArtifactBundle {
     if (Test-Path -LiteralPath $RunState.zip) {
       Remove-Item -LiteralPath $RunState.zip -Force -ErrorAction SilentlyContinue
     }
-    Compress-Archive -Path (Join-Path $RunState.work '*') -DestinationPath $RunState.zip -Force
+    Compress-Archive -Path (Join-Path $RunState.work '*') -DestinationPath $RunState.zip -Force -ErrorAction Stop
+    if (-not (Test-ArtifactArchive -Path $RunState.zip)) {
+      throw 'The archive does not contain Summary.json.'
+    }
   }
   catch {
     [void]$RunState.errors.Add("zip: " + $_.Exception.Message)
+    $RunState.summary.Output.Zip = $null
     $RunState.ok = $false
   }
 
@@ -120,7 +121,8 @@ function Save-ArtifactBundle {
 
 function Write-ArtifactBundleEvent {
   param($RunState)
-  $msg = "IR Grabber: bundle created -> " + $RunState.zip
+  $msg = if ($RunState.ok) { "IR Grabber: bundle created -> " + $RunState.zip }
+  else { "IR Grabber: bundle not created; the request stays pending. Evidence folder: " + $RunState.work }
   if ($RunState.errors.Count -gt 0) {
     $msg = $msg + " | Errors: " + (@($RunState.errors) -join " | ")
   }
@@ -133,7 +135,7 @@ function Write-ArtifactBundleEvent {
     $level = 'Warning'
   }
 
-  Write-HealthEvent $eventId $msg $level
+  Write-HealthEvent $eventId $msg $level -Source 'Suspicious-Artifact-Grabber'
 
 }
 
@@ -156,7 +158,8 @@ function Complete-ArtifactRunError {
   elseif ($isRegexTimeout) {
     $RunState.summary['IncompleteEvidence'] = $true
   }
-  Write-HealthEvent 10021 $errMsg 'Error'
+  [void](Add-Finding -FindingList $script:Findings -Code 'Grabber-Failed' -Severity 'High' -Message $errMsg)
+  Write-HealthEvent 10021 $errMsg 'Error' -Source 'Suspicious-Artifact-Grabber'
 
 }
 
@@ -184,8 +187,14 @@ function Invoke-ArtifactCollection {
   try {
     Read-ArtifactRunCatalog -RunState $RunState
     $RunState.tr = Read-Trigger -cat $RunState.cat -Force:$RunState.Force -CollectSamples:$RunState.CollectSamples
+    if ($RunState.tr.Unreadable) {
+      [void](Add-Finding -FindingList $script:Findings -Code 'Grabber-TriggerUnreadable' -Severity 'Medium' -Message "Could not be checked: $($RunState.tr.Unreadable)")
+    }
     if (-not $RunState.tr.Want) {
       Write-ArtifactNoTrigger -RunState $RunState
+    }
+    elseif ($WhatIfPreference) {
+      Set-ArtifactEmptySummary -RunState $RunState -Notes 'Skipped (-WhatIf): nothing was collected and the request stays pending.'
     }
     else {
       Invoke-ArtifactBundle -RunState $RunState
@@ -212,7 +221,25 @@ function Invoke-ArtifactBundle {
   }
   Save-ArtifactBundle -RunState $RunState
   Write-ArtifactBundleEvent -RunState $RunState
-  Reset-Trigger -cat $RunState.cat
+  # Without a checked archive the request stays, so that a later run collects again.
+  if ($RunState.ok) {
+    Complete-ArtifactTrigger -RunState $RunState
+  }
+}
+
+function Complete-ArtifactTrigger {
+  param($RunState)
+  try {
+    Reset-Trigger
+  }
+  catch {
+    [void](Add-Finding -FindingList $script:Findings -Code 'Grabber-TriggerResetFailed' -Severity 'Medium' -Message "The collection request was not reset: $($_.Exception.Message)")
+  }
+  # A file named by the catalog is never deleted here.
+  $flag = Expand-Env ([string]$RunState.cat.Trigger.FileFlag)
+  if ($flag -and (Test-Path -LiteralPath $flag)) {
+    [void](Add-Finding -FindingList $script:Findings -Code 'Grabber-FileFlagRemains' -Severity 'Low' -Message "The trigger file is still there, so the next run collects again: $flag")
+  }
 }
 
 function New-ArtifactRunState {

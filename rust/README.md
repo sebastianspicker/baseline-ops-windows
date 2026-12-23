@@ -10,7 +10,7 @@ invoke PowerShell, `cmd.exe`, or another command shell.
 The initial target is Windows 11 Pro and Enterprise x64, version 24H2 or later. Windows Home,
 Education, Server, ARM64, and older releases are outside the v3 alpha contract.
 
-Tests for the domain model, schemas, scheduler, parsers, and packaging can run on other operating
+Tests for the domain model, schemas, parsers, and packaging can run on other operating
 systems. Those tests are useful during development, but only execution on the supported Windows
 targets can establish Windows behavior.
 
@@ -57,6 +57,20 @@ from the configured publisher on all three x64 executables, a tag that exactly m
 version, all 52 completed ledger entries, and every required external test result. The `rust-v*`
 workflow stops before publication if any requirement is missing.
 
+## Exit codes
+
+| Code | Meaning |
+| ---: | --- |
+| 0 | Completed; no finding needs attention. |
+| 1 | An audit failed, or an error occurred after the approval. In the second case the host may be partly changed: keep the protected run and check the host. |
+| 2 | Completed with findings, checks that were not evaluated, or skipped steps. |
+| 3 | The host, build, or capability does not support the request. |
+| 4 | Input was refused, for example an invalid or expired profile, or a resource that no selected capability uses. Nothing was changed. |
+| 5 | The operator cancelled. |
+
+A failed profile step skips the steps that depend on it. The rest runs only when the step or the
+profile sets `continue_on_error`.
+
 ## External resources
 
 The `audit`, `plan`, and `apply` commands accept repeated `--resource logical-id=path` bindings. The
@@ -72,7 +86,7 @@ as a compatibility alias for `--resource support_bundle=DIR` on `audit`, `plan`,
 
 The three operating modes deliberately grant different authority:
 
-1. `audit` observes endpoint state. It writes only the report or evidence files the caller requests.
+1. `audit` observes endpoint state. It writes no file; the result goes to standard output.
 2. `plan` observes endpoint state and creates an expiring proposal bound to the current host.
 3. `apply` uses a short-lived elevated worker. The standard-user broker reads the profile within its
    byte limit and sends those exact bytes over authenticated IPC, so the worker does not reopen an
@@ -94,9 +108,10 @@ bounded, nonce-linked frames. Protected journal composition, exact UAC process-t
 capability mutators, signed signer-key fixtures, and the remaining Windows runtime tests are still
 incomplete. The worker therefore refuses every mutation.
 
-All 52 capabilities remain in the registry. Of those, 48 retain their existing native observation
-code. Capability 21 also has partial firewall preflight acquisition. Capabilities 09, 11, 12, and
-21 remain `in_development`; 09, 11, and 12 cannot yet acquire their required state. No capability is
+All 52 capabilities remain in the registry. Of those, 44 have complete native observation code.
+Capabilities 06, 07, 15, 19, and 21 read only part of their state and report the rest as not
+evaluated; 09, 11, and 12 cannot yet acquire their required state. All eight remain
+`in_development`: the first five can be audited, but none of them can be planned. No capability is
 marked `implemented`, no sealed mutation handler is ready for production, and Apply cannot perform
 production changes. The [implementation status](docs/implementation-status.md) describes the exact
 state and the remaining work.

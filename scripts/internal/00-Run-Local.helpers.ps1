@@ -134,7 +134,7 @@ function Test-RunLocalV2ResultShape {
   param([AllowNull()]$InputObject)
 
   if ($null -eq $InputObject -or $InputObject -is [string] -or $InputObject -is [System.ValueType]) { return $false }
-  $propertyNames = @($InputObject.PSObject.Properties.Name)
+  $propertyNames = @($InputObject.PSObject.Properties | ForEach-Object { $_.Name })
   foreach ($required in @('SchemaVersion','ScriptName','Mode','Result','Findings','Summary','Metadata')) {
     if ($propertyNames -notcontains $required) { return $false }
   }

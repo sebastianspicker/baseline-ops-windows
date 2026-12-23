@@ -9,13 +9,13 @@
 function Write-ConsoleSummary {
   [CmdletBinding()]
   param(
-    [Parameter(Mandatory)][object[]]$AllItems,
+    [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$AllItems,
     [Parameter(Mandatory)][object]$CatalogInfo,
     [Parameter(Mandatory)][string]$ProofPath,
     [Parameter(Mandatory)][bool]$IsAdmin,
     [Parameter(Mandatory)][bool]$Remediate,
     [Parameter(Mandatory)][bool]$Strict,
-    [Parameter(Mandatory)][string[]]$Notes
+    [Parameter(Mandatory)][AllowEmptyCollection()][string[]]$Notes
   )
 
   $safe = @($AllItems | ForEach-Object { Ensure-ProofItemLike $_ })
@@ -59,7 +59,7 @@ function Write-ConsoleSummary {
   Write-UiLine ("Proof JSON written to: {0}" -f $ProofPath) -ForegroundColor Cyan
   Write-UiLine ""
 
-  Write-OfficeBrowserTotals -Items $safe -Strict:$Strict
+  Write-OfficeBrowserTotals -Items $safe
 
 }
 
@@ -78,19 +78,19 @@ function Write-OfficeBrowserDriftSample {
 }
 
 function Write-OfficeBrowserTotals {
-  param($Items, [bool]$Strict)
+  param($Items)
   $total = $Items.Count
   $nonCompliant = @($Items | Where-Object { (Bool-Prop $_ 'Compliant' $true) -eq $false }).Count
   $changed = @($Items | Where-Object { (Bool-Prop $_ 'Changed' $false) -eq $true }).Count
 
   $overallOk = ($nonCompliant -eq 0)
-  $finalColor = if ($overallOk -and -not $Strict) {
+  $finalColor = if ($overallOk) {
     'Green'
   }
   else {
     'Red'
   }
-  $finalText = if ($overallOk -and -not $Strict) {
+  $finalText = if ($overallOk) {
     'HARDENING OK'
   }
   else {

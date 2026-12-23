@@ -151,7 +151,7 @@ function Assert-SysmonHintSelectsOne($Files) {
 }
 function Get-SysmonConfigRank($File) {
   $match = [regex]::Match($File.Name,'v(\d+\.\d+(\.\d+)?)')
-  $score = $(if ($match.Success) { [double]($match.Groups[1].Value -replace '\.','') } else { 0 })
+  $score = $(if ($match.Success) { [version]$match.Groups[1].Value } else { [version]'0.0' })
   return [pscustomobject]@{ File=$File; Score=$score; Time=$File.LastWriteTimeUtc }
 }
 function Get-ConfigSnapshot {

@@ -34,19 +34,17 @@ mod platform {
     #![allow(unsafe_code, unsafe_op_in_unsafe_fn)]
 
     use super::{DefenderRansomwareObservation, PlatformError};
+    use crate::wmi_value;
     use baselineops_capabilities::{
         ControlledFolderAccessState, NetworkProtectionState, Observation,
     };
-    use windows::Win32::Foundation::E_ACCESSDENIED;
     use windows::Win32::System::Com::{
         CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
         CoSetProxyBlanket, CoUninitialize, EOAC_NONE, RPC_C_AUTHN_LEVEL_CALL,
         RPC_C_IMP_LEVEL_IMPERSONATE,
     };
     use windows::Win32::System::SystemInformation::{GetVersionExW, OSVERSIONINFOEXW};
-    use windows::Win32::System::Variant::{
-        VARIANT, VARIANT_0_0, VT_BOOL, VT_I2, VT_I4, VT_UI2, VT_UI4, VariantClear,
-    };
+    use windows::Win32::System::Variant::{VARIANT, VARIANT_0_0, VT_BOOL, VariantClear};
     use windows::Win32::System::Wmi::{
         IEnumWbemClassObject, IWbemClassObject, IWbemLocator, WBEM_E_NOT_FOUND,
         WBEM_FLAG_FORWARD_ONLY, WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_INFINITE, WbemLocator,
@@ -220,9 +218,12 @@ mod platform {
         convert: impl FnOnce(u32) -> Option<T>,
     ) -> Observation<T> {
         match integer_property(object, name) {
-            Ok(Some(value)) => convert(value).map_or(Observation::Unparsed, Observation::Present),
-            Ok(None) => Observation::Missing,
-            Err(value) => incomplete(&value),
+            Observation::Present(value) => {
+                convert(value).map_or(Observation::Unparsed, Observation::Present)
+            }
+            Observation::Missing => Observation::Missing,
+            Observation::AccessDenied => Observation::AccessDenied,
+            _ => Observation::Unparsed,
         }
     }
 
@@ -239,6 +240,8 @@ mod platform {
         let body = variant_body(&value);
         let result = if body.vt == VT_BOOL {
             Observation::Present(body.Anonymous.boolVal.0 != 0)
+        } else if wmi_value::is_unset(body.vt.0) {
+            Observation::Missing
         } else {
             Observation::Unparsed
         };
@@ -246,33 +249,16 @@ mod platform {
         result
     }
 
-    unsafe fn integer_property(
-        object: &IWbemClassObject,
-        name: &str,
-    ) -> Result<Option<u32>, Observation<()>> {
+    unsafe fn integer_property(object: &IWbemClassObject, name: &str) -> Observation<u32> {
         let mut value = VARIANT::default();
         let name = wide(name);
         if let Err(error) = object.Get(PCWSTR(name.as_ptr()), 0, &raw mut value, None, None) {
-            return if error.code().0 == WBEM_E_NOT_FOUND.0 {
-                Ok(None)
-            } else {
-                Err(classify(&error))
-            };
+            return wmi_value::error_state(error.code().0);
         }
         let body = variant_body(&value);
-        let result = if body.vt == VT_UI4 {
-            Some(body.Anonymous.ulVal)
-        } else if body.vt == VT_I4 {
-            u32::try_from(body.Anonymous.lVal).ok()
-        } else if body.vt == VT_UI2 {
-            Some(u32::from(body.Anonymous.uiVal))
-        } else if body.vt == VT_I2 {
-            u32::try_from(i32::from(body.Anonymous.iVal)).ok()
-        } else {
-            None
-        };
+        let result = wmi_value::unsigned(body.vt.0, body.Anonymous.ulVal);
         let _ = VariantClear(&raw mut value);
-        Ok(result)
+        result
     }
 
     unsafe fn variant_body(value: &VARIANT) -> VARIANT_0_0 {
@@ -280,11 +266,7 @@ mod platform {
     }
 
     fn classify(error: &windows::core::Error) -> Observation<()> {
-        if error.code().0 == E_ACCESSDENIED.0 {
-            Observation::AccessDenied
-        } else {
-            Observation::Unparsed
-        }
+        wmi_value::error_state(error.code().0)
     }
 
     fn incomplete<T>(value: &Observation<()>) -> Observation<T> {

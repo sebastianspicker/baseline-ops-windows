@@ -1,11 +1,13 @@
 //! Typed profile loading, review, and read-only audit sequencing.
 
 use super::{
-    APPLY_LOCK_REASON, AuditReport, AuditState, MAX_PROFILE_BYTES, audit_supported,
-    cancelled_profile_report, invalid_profile_report, unsupported,
+    APPLY_LOCK_REASON, AuditReport, AuditState, MAX_PROFILE_BYTES, attention_summary,
+    audit_supported, cancelled_profile_report, invalid_profile_report, unsupported,
 };
 use baselineops_capabilities::{CapabilityDescriptor, CapabilityOutcome, Operation, lookup};
-use baselineops_domain::{JsonLoadLimits, ProfileStepV3, ProfileV3};
+use baselineops_domain::{
+    ActionStatus, JsonLoadLimits, NativeFindings, ProfileRun, ProfileStepV3, ProfileV3,
+};
 use chrono::Utc;
 use std::{
     path::{Path, PathBuf},
@@ -60,16 +62,18 @@ pub(super) fn audit(
     if let Err(error) = baselineops_windows::collect_host_identity() {
         return unsupported(error.to_string());
     }
-    audit_loaded(&workflow, cancelled, progress)
+    audit_loaded(&workflow, cancelled, progress, dispatch)
 }
 
-fn audit_loaded(
+pub(super) fn audit_loaded(
     workflow: &ProfileWorkflow,
     cancelled: &Arc<AtomicBool>,
     progress: &mut impl FnMut(AuditReport),
+    mut dispatch: impl FnMut(&ProfileAuditStep) -> Result<CapabilityOutcome, String>,
 ) -> AuditReport {
     let total = workflow.ordered_steps.len();
     let mut results = ProfileResults::new(total);
+    let mut run = ProfileRun::new(&workflow.profile);
     for (offset, target) in workflow.ordered_steps.iter().enumerate() {
         if cancelled.load(Ordering::Acquire) {
             return cancelled_profile_report();
@@ -79,11 +83,16 @@ fn audit_loaded(
             total,
             target.descriptor.id,
         ));
-        let outcome = dispatch(target);
-        if cancelled.load(Ordering::Acquire) {
-            return cancelled_profile_report();
-        }
-        results.record(target, outcome);
+        let status = if let Some(reason) = run.skip_reason(&target.step) {
+            results.skip(target, &reason)
+        } else {
+            let outcome = dispatch(target);
+            if cancelled.load(Ordering::Acquire) {
+                return cancelled_profile_report();
+            }
+            results.record(target, outcome)
+        };
+        run.record(&target.step, status);
     }
     results.report(workflow)
 }
@@ -103,6 +112,8 @@ struct ProfileResults {
     completed: usize,
     unavailable: usize,
     failed: usize,
+    skipped: usize,
+    adverse: usize,
 }
 
 impl ProfileResults {
@@ -112,35 +123,76 @@ impl ProfileResults {
             completed: 0,
             unavailable: 0,
             failed: 0,
+            skipped: 0,
+            adverse: 0,
         }
     }
 
-    fn record(&mut self, target: &ProfileAuditStep, outcome: Result<CapabilityOutcome, String>) {
+    fn record(
+        &mut self,
+        target: &ProfileAuditStep,
+        outcome: Result<CapabilityOutcome, String>,
+    ) -> ActionStatus {
         match outcome {
-            Ok(CapabilityOutcome::Completed { result }) => {
-                self.completed += 1;
-                self.rendered.push(format_completed(target, &result));
-            }
+            Ok(CapabilityOutcome::Completed { result }) => self.complete(target, &result),
             Ok(CapabilityOutcome::Unsupported { reason }) => {
                 self.unavailable += 1;
                 self.rendered.push(format_unsupported(target, &reason));
+                ActionStatus::Blocked
             }
             Ok(CapabilityOutcome::Failed { message, .. }) | Err(message) => {
-                self.failed += 1;
-                self.rendered.push(format_failure(target, &message));
+                self.fail(target, &message)
             }
         }
     }
 
+    fn complete(&mut self, target: &ProfileAuditStep, result: &serde_json::Value) -> ActionStatus {
+        let Some(findings) = NativeFindings::of(result) else {
+            return self.fail(target, "the capability returned a result without findings");
+        };
+        self.completed += 1;
+        self.adverse += findings.adverse;
+        self.rendered.push(format_completed(target, result));
+        if findings.adverse == 0 {
+            ActionStatus::Succeeded
+        } else {
+            ActionStatus::Findings
+        }
+    }
+
+    fn fail(&mut self, target: &ProfileAuditStep, error: &str) -> ActionStatus {
+        self.failed += 1;
+        self.rendered.push(format_failure(target, error));
+        ActionStatus::Failed
+    }
+
+    fn skip(&mut self, target: &ProfileAuditStep, reason: &str) -> ActionStatus {
+        self.skipped += 1;
+        self.rendered
+            .push(format!("{}\nSkipped: {reason}", target.descriptor.id));
+        ActionStatus::Skipped
+    }
+
     fn report(self, workflow: &ProfileWorkflow) -> AuditReport {
+        let summary = format!(
+            "{} completed, {} unavailable, {} failed, {} skipped; {}",
+            self.completed,
+            self.unavailable,
+            self.failed,
+            self.skipped,
+            attention_summary(self.adverse)
+        );
         AuditReport {
-            state: AuditState::Completed,
+            state: if self.failed + self.skipped == 0 {
+                AuditState::Completed
+            } else {
+                AuditState::Failed
+            },
             status: format!(
-                "Profile audit completed in dependency order: {} completed, {} unavailable, {} failed. {APPLY_LOCK_REASON}",
-                self.completed, self.unavailable, self.failed
+                "Profile audit ran in dependency order: {summary}. {APPLY_LOCK_REASON}"
             ),
             result: format!(
-                "Profile audit: {}\nProfile ID: {}\nOrder: {}\n\n{}",
+                "Profile audit: {}\nProfile ID: {}\nOrder: {}\nOutcome: {summary}\n\n{}",
                 workflow.profile.name,
                 workflow.profile.id,
                 ordered_ids(workflow),
@@ -184,12 +236,9 @@ fn read_profile(path: &Path) -> Result<ProfileV3, String> {
     let profile =
         baselineops_domain::load_profile_json(bytes.as_bytes(), JsonLoadLimits::default())
             .map_err(|error| format!("profile is invalid: {error}"))?;
-    if profile
-        .expires_at
-        .is_some_and(|expiry| expiry <= Utc::now())
-    {
-        return Err("profile is expired and cannot be audited or reviewed".into());
-    }
+    profile
+        .ensure_current(Utc::now())
+        .map_err(|error| error.to_string())?;
     Ok(profile)
 }
 

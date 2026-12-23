@@ -29,6 +29,48 @@ impl Default for ArchivePolicy {
     }
 }
 
+/// One regular file of an inspected archive, as its central directory describes it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ArchiveMember {
+    /// Position of the member in the archive.
+    pub index: usize,
+    /// Validated relative path with forward slashes.
+    pub path: String,
+    /// Uncompressed size that the archive declares.
+    pub size_bytes: u64,
+}
+
+/// Apply the name, link, encryption, and quota rules of extraction without writing anything.
+///
+/// # Errors
+///
+/// Returns an error when a member violates a quota or path rule, is a link or
+/// special file, is encrypted, or cannot be opened.
+pub fn inspect_zip_safely<R: Read + Seek>(
+    archive: &mut zip::ZipArchive<R>,
+    policy: ArchivePolicy,
+) -> Result<Vec<ArchiveMember>, PlatformError> {
+    reject_entry_count(archive.len(), policy)?;
+    extract::inspect(archive, policy)
+}
+
+/// Whether a `/`-separated relative name is already in the only form Windows reads it as.
+#[must_use]
+pub fn is_canonical_relative_name(name: &str) -> bool {
+    !name.contains('\\')
+        && extract::validate_entry_name(name, usize::MAX)
+            .is_ok_and(|clean| clean.to_string_lossy().replace('\\', "/") == name)
+}
+
+fn reject_entry_count(entries: usize, policy: ArchivePolicy) -> Result<(), PlatformError> {
+    if entries > policy.max_files.saturating_mul(2) {
+        return Err(PlatformError::ArchiveRejected(
+            "archive contains too many entries".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Extract a ZIP after rejecting ambiguous names, links, traversal, and quota abuse.
 ///
 /// # Errors
@@ -51,11 +93,7 @@ pub fn extract_zip_safely(
 
     let mut archive = zip::ZipArchive::new(reader)
         .map_err(|error| PlatformError::ArchiveRejected(error.to_string()))?;
-    if archive.len() > policy.max_files.saturating_mul(2) {
-        return Err(PlatformError::ArchiveRejected(
-            "archive contains too many entries".into(),
-        ));
-    }
+    reject_entry_count(archive.len(), policy)?;
 
     extract::entries(&mut archive, &destination, policy)
 }
@@ -77,6 +115,44 @@ mod tests {
             writer.finish().expect("finish");
         }
         buffer.into_inner()
+    }
+
+    #[test]
+    fn inspection_applies_the_extraction_rules_without_writing() {
+        let inspect = |name: &str| {
+            let mut archive =
+                zip::ZipArchive::new(Cursor::new(archive_with(name, b"{}"))).expect("archive");
+            inspect_zip_safely(&mut archive, ArchivePolicy::default())
+        };
+        assert_eq!(
+            inspect("eventlogs\\System.evtx").expect("member")[0].path,
+            "eventlogs/System.evtx"
+        );
+        for name in ["../escape", "..\\escape", "CON.txt", "data:stream", "a. /b"] {
+            assert!(inspect(name).is_err(), "{name}");
+        }
+    }
+
+    #[test]
+    fn inspection_rejects_a_file_that_is_also_a_directory() {
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for name in ["proofs", "proofs-x", "Proofs/a.json"] {
+            writer
+                .start_file(name, SimpleFileOptions::default())
+                .expect("member");
+        }
+        let mut archive = zip::ZipArchive::new(writer.finish().expect("finish")).expect("archive");
+        assert!(inspect_zip_safely(&mut archive, ArchivePolicy::default()).is_err());
+    }
+
+    #[test]
+    fn canonical_names_have_one_spelling() {
+        assert!(is_canonical_relative_name("nested/receipt.txt"));
+        for name in [
+            "a//b", "a/./b", "a/b.", "a/b ", "nul.txt", "a\\b", "../a", "",
+        ] {
+            assert!(!is_canonical_relative_name(name), "{name:?}");
+        }
     }
 
     #[test]

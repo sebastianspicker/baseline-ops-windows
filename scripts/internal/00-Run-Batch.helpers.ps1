@@ -25,8 +25,9 @@ function New-BatchProfileInvocationParameters {
 
   $parameters = @{ ProfilePath = $ProfilePath; Mode = $Mode; RootPath = $RootPath; OutputFormat = $OutputFormat; OutputPath = $OutputPath; Strict = $Strict; RequireSigned = $RequireSigned }
   if ($PassThru) { $parameters.PassThru = $true }
-  if ($WhatIfPreference) { $parameters.WhatIf = $true }
-  if ($PSBoundParameters.ContainsKey('Confirm')) { $parameters.Confirm = [bool]$PSBoundParameters['Confirm'] }
+  if ($Quiet) { $parameters.Quiet = $true }
+  if ($NoColor) { $parameters.NoColor = $true }
+  if (-not [string]::IsNullOrWhiteSpace($ConfigPath)) { $parameters.ConfigPath = $ConfigPath }
   return $parameters
 }
 
@@ -93,6 +94,5 @@ function Invoke-RunBatch {
     exit (Get-V2ExitCode -Result 'FAIL')
   }
   $execution.Output
-  if ($null -ne $execution.ExitCode) { exit [int]$execution.ExitCode }
-  exit (Get-V2ExitCode -Result 'OK')
+  exit $(if ($null -ne $execution.ExitCode) { [int]$execution.ExitCode } else { Get-V2ExitCode -Result 'FAIL' })
 }

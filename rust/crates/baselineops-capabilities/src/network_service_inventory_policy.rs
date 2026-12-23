@@ -34,6 +34,10 @@ pub struct NetworkInterfaceObservation {
     pub ipv6_gateways: Vec<String>,
     /// Configured DNS server addresses.
     pub dns_servers: Vec<String>,
+    /// IANA interface type (`IfType`).
+    pub if_type: u32,
+    /// Operational status (`IF_OPER_STATUS`); 1 is up.
+    pub oper_status: u32,
 }
 
 /// Bounded native network inventory before policy evaluation.
@@ -195,30 +199,43 @@ fn service_process_enumeration_incomplete(
     enumeration_incomplete || record_limit_exceeded
 }
 
+/// Protected and exiting processes are expected, so they are summarised once.
 fn evaluate_process_findings(
     processes: &[ProcessInventoryRecord],
     findings: &mut Vec<PolicyFinding>,
 ) {
-    for process in processes.iter().take(MAX_INVENTORY_RECORDS) {
-        incomplete(
-            findings,
-            "INV-ProcessImageIncomplete",
-            &process.image_path,
-            "process image",
-        );
-        incomplete(
-            findings,
-            "INV-ProcessCpuIncomplete",
-            &process.cpu_time_100ns,
-            "process CPU",
-        );
-        incomplete(
-            findings,
-            "INV-ProcessMemoryIncomplete",
-            &process.working_set_bytes,
-            "process memory",
-        );
+    let unreadable = processes
+        .iter()
+        .take(MAX_INVENTORY_RECORDS)
+        .filter(|process| process_unreadable(process))
+        .count();
+    if unreadable == 0 {
+        return;
     }
+    findings.push(PolicyFinding {
+        code: "INV-ProcessDetailsUnavailable",
+        status: FindingStatus::Info,
+        severity: Severity::Info,
+        message: format!("Details of {unreadable} processes could not be read."),
+        evidence: JsonMap::from([("unreadable_processes".into(), json!(unreadable))]),
+    });
+}
+
+/// The idle (0) and System (4) processes have no user-mode details to read.
+fn process_unreadable(process: &ProcessInventoryRecord) -> bool {
+    !matches!(process.process_id, 0 | 4)
+        && !matches!(
+            (
+                &process.image_path,
+                &process.cpu_time_100ns,
+                &process.working_set_bytes,
+            ),
+            (
+                Observation::Present(_),
+                Observation::Present(_),
+                Observation::Present(_),
+            )
+        )
 }
 
 fn evaluate_service_findings(
@@ -252,7 +269,21 @@ fn evaluate_service_findings(
     }
 }
 
+/// Loopback, tunnel, and disconnected adapters need no gateway or DNS server.
+fn expects_configuration(interface: &NetworkInterfaceObservation) -> bool {
+    const IF_TYPE_SOFTWARE_LOOPBACK: u32 = 24;
+    const IF_TYPE_TUNNEL: u32 = 131;
+    const IF_OPER_STATUS_UP: u32 = 1;
+    !matches!(
+        interface.if_type,
+        IF_TYPE_SOFTWARE_LOOPBACK | IF_TYPE_TUNNEL
+    ) && interface.oper_status == IF_OPER_STATUS_UP
+}
+
 fn evaluate_interface(interface: &NetworkInterfaceObservation, findings: &mut Vec<PolicyFinding>) {
+    if !expects_configuration(interface) {
+        return;
+    }
     let missing_dns = interface.dns_servers.is_empty();
     let missing_gateway = interface.ipv4_gateways.is_empty() && interface.ipv6_gateways.is_empty();
     if !missing_dns && !missing_gateway {

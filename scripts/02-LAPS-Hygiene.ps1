@@ -8,7 +8,7 @@
   reads the account state (exists/enabled) and the last password set timestamp, then evaluates whether the password is due for rotation
   based on the effective policy age and an optional early-rotation offset.
   The script is designed for automation:
-  - Pipeline output is exactly one structured object (PSCustomObject) for easy filtering and exporting.
+  - With -PassThru the pipeline output is exactly one v2 result object for easy filtering and exporting.
   - Human-readable console output is printed separately (not via pipeline), with optional color formatting.
   - Optional event log writing can be enabled/disabled via JSON configuration.
 .PARAMETER MinDaysBeforeRotate
@@ -17,8 +17,10 @@
   Default: 0 (rotate only when the configured maximum age is reached).
 .PARAMETER ConfigPath
   Path to an optional JSON configuration file.
-  If the file is missing, empty, or invalid JSON, the script continues with built-in safe defaults.
+  A file that was given but cannot be used (missing, empty, invalid JSON, wrong type) ends the run with FAIL.
   The JSON can override selected settings such as event log writing, console formatting, and remediation behavior.
+  The event source (LAPS-Hygiene, Application log) and the diagnostics folder
+  (%ProgramData%\BaselineOpsForWindows\LapsDiagnostics) are fixed; a file that names them gets a finding.
 .INPUTS
   None. This script does not accept pipeline input.
 .PARAMETER Mode
@@ -38,8 +40,7 @@
 .PARAMETER NoColor
   Disable colored output.
 .OUTPUTS
-  System.Management.Automation.PSCustomObject
-  The script returns exactly one object with (typical) properties:
+  None by default. With -PassThru, one v2 result object whose Summary has (typical) properties:
   - TimestampUtc (DateTime): Execution time in UTC.
   - Remediate (bool): Whether remediation mode was requested.
   - MinDaysBeforeRotate (int): Early-rotation offset used for evaluation.
@@ -59,7 +60,7 @@
   - AADJoined (bool): Whether the device is Azure AD joined (best-effort).
   - ADJoined (bool): Whether the device is Active Directory domain joined (best-effort).
   - NeedsRotate (bool): Whether rotation is considered due based on current findings.
-  - Rotated (bool): Whether a rotation attempt succeeded (only when Remediate is used and Windows LAPS is active).
+  - Rotated (bool): Whether the password date changed after a rotation (only with Remediate and active Windows LAPS).
   - RotationMethod (string): The method used (or the failure context).
   - RotationError (string/null): Error details when rotation fails.
   - DiagnosticsCollected (bool): Whether diagnostics were collected after a failed rotation attempt.
@@ -69,7 +70,7 @@
 .EXAMPLE
   .\02-LAPS-Hygiene.ps1
   Runs the hygiene check using defaults.
-  Returns one structured result object and prints a readable console summary.
+  Prints a readable console summary.
 .EXAMPLE
   .\02-LAPS-Hygiene.ps1 -MinDaysBeforeRotate 7
   Checks compliance but treats rotation as due 7 days earlier than the policy maximum age.
@@ -81,8 +82,8 @@
   .\02-LAPS-Hygiene.ps1 -ConfigPath $ConfigPath
   Uses the specified JSON file to override selected defaults (for example event log, console, remediation options).
 .EXAMPLE
-  # Automation-friendly usage (export pipeline object)
-  .\02-LAPS-Hygiene.ps1 -Mode Remediate -MinDaysBeforeRotate 3 | ConvertTo-Json -Depth 6
+  # Automation-friendly usage (export the result object)
+  .\02-LAPS-Hygiene.ps1 -Mode Remediate -MinDaysBeforeRotate 3 -PassThru | ConvertTo-Json -Depth 6
   Runs in remediation mode and exports the single result object as JSON.
 .EXAMPLE
   # CI/MDM-style check (exit code indicates health)
@@ -91,7 +92,9 @@
   Uses the script exit code (0 = OK, 2 = WARN, 1 = FAIL) for simple integration checks.
 .NOTES
   Behavior and design decisions:
-  - The pipeline output is always exactly one object; console formatting is written separately.
+  - With -PassThru the pipeline output is exactly one object; console formatting is written separately.
+  - In Audit an overdue or unknown password date and a missing managed account are findings.
+  - The result is FAIL when the check or a rotation failed, WARN for other findings.
   - Event log writing is best-effort: if permissions or source registration prevent writing, the script continues.
   - Remediation is intentionally limited to Windows LAPS; Legacy LAPS remediation is not implemented.
   - Device join detection and some account properties are best-effort and may vary by OS and available modules.
@@ -116,7 +119,9 @@ Import-Module (Join-Path $script:LibPath 'EventLog.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'Common.psm1') -Force -DisableNameChecking
 Import-Module (Join-Path $script:LibPath 'External.psm1') -Force -DisableNameChecking
 Import-Module (Join-Path $script:LibPath 'Results.psm1') -Force
+Import-Module (Join-Path $script:LibPath 'Validation.psm1') -Force
 Import-Module (Join-Path $script:LibPath Serialization.psm1) -Force
+Import-Module (Join-Path $script:LibPath 'JsonCatalog.psm1') -Force
 Set-StrictMode -Version Latest
 $script:__V2Context = Initialize-V2Context -ScriptName '02-LAPS-Hygiene.ps1' -BoundParameters $PSBoundParameters `
   -Values @{ Mode = $Mode; ConfigPath = $ConfigPath; OutputFormat = $OutputFormat; OutputPath = $OutputPath; PassThru = $PassThru; Strict = $Strict; Quiet = $Quiet; NoColor = $NoColor; DeriveRemediate = $true }
@@ -146,10 +151,8 @@ if ($env:OS -ne 'Windows_NT') {
 
 # --------------------------- Defaults / Config -------------------------------------
 function Get-LapsTerminalToken {
-  param($Summary)
-$resultToken = if (-not $Summary.OkOverall) { 'FAIL' } elseif ($script:Findings.Count -gt 0) { 'WARN' } else { 'OK' }
-if ($Strict -and $resultToken -eq 'WARN') { $resultToken = 'FAIL' }
-  return $resultToken
+  param([bool]$Failed)
+  return Get-OpenFindingResultToken -Findings $script:Findings.ToArray() -Strict:$Strict -Failed:$Failed
 }
 
 . (Join-Path $PSScriptRoot 'internal/02-LAPS-Hygiene.helpers.ps1')
@@ -158,7 +161,7 @@ $runState = New-LapsRunState -Inputs @{ Remediate = $Remediate; MinDaysBeforeRot
 . Invoke-LapsHygiene -RunState $runState
 
 # V2 output contract
-$resultToken = Get-LapsTerminalToken -Summary $runState.result
+$resultToken = Get-LapsTerminalToken -Failed $runState.failed
 $v2Result = Get-V2ResultObject -ScriptName '02-LAPS-Hygiene.ps1' -Mode $Mode -Result $resultToken -Findings (ConvertTo-ObjectArray -InputObject $script:Findings) -Summary $runState.result -Metadata @{}
 Write-ResultObject -ResultObject $v2Result -OutputFormat $OutputFormat -OutputPath $OutputPath
 if ($PassThru) { $v2Result }

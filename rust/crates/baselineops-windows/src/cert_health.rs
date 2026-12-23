@@ -40,17 +40,13 @@ fn auto_enrollment_policy()
     use baselineops_capabilities::{AutoEnrollmentPolicy, Observation, PolicyValueSnapshot};
 
     match crate::policy_registry::read_dword(AUTO_ENROLLMENT_POLICY_KEY, "AEPolicy") {
-        Ok(PolicyValueSnapshot::Dword(flags @ 0..=7)) => u8::try_from(flags)
-            .map_or(Observation::Unparsed, |flags| {
-                Observation::Present(AutoEnrollmentPolicy { flags })
-            }),
+        Ok(PolicyValueSnapshot::Dword(value)) => AutoEnrollmentPolicy::from_registry(value)
+            .map_or(Observation::Unparsed, Observation::Present),
         Ok(PolicyValueSnapshot::Missing) => Observation::Missing,
         Err(PlatformError::Io(error)) if error.kind() == std::io::ErrorKind::PermissionDenied => {
             Observation::AccessDenied
         }
-        Ok(PolicyValueSnapshot::Dword(_) | PolicyValueSnapshot::String(_)) | Err(_) => {
-            Observation::Unparsed
-        }
+        Ok(PolicyValueSnapshot::String(_)) | Err(_) => Observation::Unparsed,
     }
 }
 

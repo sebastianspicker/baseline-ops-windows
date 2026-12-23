@@ -482,4 +482,65 @@ mod tests {
         ));
         assert_eq!(detached.0.load(Ordering::Relaxed), 1);
     }
+
+    fn verify(
+        root: &Path,
+        expected: InstalledPackageExpectation<'_>,
+    ) -> Result<InstalledPackageIdentity, PackageError> {
+        verify_installed_package(
+            root,
+            expected,
+            &Detached(AtomicUsize::new(0)),
+            &Executables(AtomicUsize::new(0)),
+        )
+    }
+
+    #[test]
+    fn a_changed_or_missing_payload_is_rejected() {
+        let changed = fixture_root(false, false);
+        fs::write(changed.path().join("bin/baselineops.exe"), b"CLI").expect("change");
+        let missing = fixture_root(false, false);
+        let elsewhere = tempfile::tempdir().expect("elsewhere");
+        fs::rename(
+            missing.path().join("bin/baselineops-gui.exe"),
+            elsewhere.path().join("moved"),
+        )
+        .expect("move");
+        for (root, reason) in [(changed, "digest mismatch"), (missing, "is absent")] {
+            let error = verify(root.path(), EXPECTED).expect_err(reason);
+            assert!(error.to_string().contains(reason), "{error}");
+        }
+    }
+
+    #[test]
+    fn another_release_identity_is_rejected() {
+        let root = fixture_root(false, false);
+        let expected = InstalledPackageExpectation {
+            package_version: "3.0.0-alpha.2",
+            ..EXPECTED
+        };
+        assert!(matches!(
+            verify(root.path(), expected),
+            Err(PackageError::Signature(_))
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_among_the_payloads_is_rejected() {
+        let root = fixture_root(false, false);
+        std::os::unix::fs::symlink("baselineops.exe", root.path().join("bin/link.exe"))
+            .expect("link");
+        let error = verify(root.path(), EXPECTED).expect_err("link");
+        assert!(error.to_string().contains("reparse point"), "{error}");
+    }
+
+    // Not every test host can create two names that differ only in case.
+    #[test]
+    fn payload_paths_that_differ_only_in_case_are_rejected() {
+        let root = Path::new("root");
+        let mut files = BTreeMap::new();
+        insert_payload(root, root.join("bin/tool.exe"), &mut files).expect("first");
+        assert!(insert_payload(root, root.join("BIN/Tool.exe"), &mut files).is_err());
+    }
 }

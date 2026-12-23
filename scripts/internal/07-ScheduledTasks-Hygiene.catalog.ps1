@@ -27,11 +27,39 @@ function Get-TaskPathRootOrFallback {
   return $Value
 }
 
+function Resolve-TaskDotSegment {
+  # Resolved as text, so that C:\Windows\..\x does not count as a path below C:\Windows.
+  param([string]$Path)
+  if ($Path -notmatch '^([A-Za-z]:)?[\\/]') { return $Path }
+  $parts = New-Object System.Collections.Generic.List[string]
+  foreach ($part in ($Path -split '[\\/]')) {
+    if ($part -eq '.') { continue }
+    if ($part -ne '..') { $parts.Add($part) }
+    elseif ($parts.Count -gt 1) { $parts.RemoveAt($parts.Count - 1) }
+  }
+  return ($parts -join '\')
+}
+
+function Expand-TaskUserVariable {
+  # The task's account is not the auditing account: these always mean a folder that the user can write.
+  param([string]$Path)
+  $expanded = $Path
+  foreach ($entry in @(
+      @{ Pattern = '%APPDATA%'; Value = 'C:\Users\user\AppData\Roaming' },
+      @{ Pattern = '%LOCALAPPDATA%'; Value = 'C:\Users\user\AppData\Local' },
+      @{ Pattern = '%(?:TEMP|TMP)%'; Value = 'C:\Users\user\AppData\Local\Temp' },
+      @{ Pattern = '%USERPROFILE%|%HOMEDRIVE%%HOMEPATH%'; Value = 'C:\Users\user' }
+    )) {
+    $expanded = [regex]::Replace($expanded, $entry.Pattern, $entry.Value, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase, ([TimeSpan]::FromMilliseconds(100)))
+  }
+  return $expanded
+}
+
 function Expand-NormalizePath {
   param([string]$Path)
   if ([string]::IsNullOrWhiteSpace($Path)) { return $null }
   $roots = Get-TaskTrustedPathRoots
-  $p2 = $Path
+  $p2 = Expand-TaskUserVariable -Path $Path.Trim().Trim('"')
   foreach ($entry in @(
       @{ Pattern = '%(?:SystemRoot|WINDIR)%'; Value = $roots.Windows },
       @{ Pattern = '%ProgramFiles%'; Value = $roots.ProgramFiles },
@@ -42,10 +70,21 @@ function Expand-NormalizePath {
       $p2 = [regex]::Replace($p2, $entry.Pattern, $replacement, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase, ([TimeSpan]::FromMilliseconds(100)))
     }
   }
+  $p2 = [Environment]::ExpandEnvironmentVariables($p2)
   if ($p2 -match '^[\\/](System32|SysWOW64)[\\/]' ) {
     $p2 = "{0}\{1}" -f $roots.Windows.TrimEnd('\'),$p2.TrimStart('\','/')
   }
-  return $p2
+  return (Resolve-TaskDotSegment -Path $p2)
+}
+
+function Resolve-TaskCommandPath {
+  # A bare file name counts as the System32 file only when that file exists.
+  param([string]$Command)
+  $path = Expand-NormalizePath $Command
+  if (-not $path -or $path -match '[\\/:]') { return $path }
+  $system = '{0}\System32\{1}' -f (Get-TaskTrustedPathRoots).Windows.TrimEnd('\'), $path
+  if (Test-Path -LiteralPath $system -PathType Leaf) { return $system }
+  return $path
 }
 
 function Match-AnyRegex {
@@ -59,13 +98,13 @@ function Match-AnyRegex {
 
 function New-TaskCatalogRegex { param([string]$Pattern,[string]$Label); if ($Pattern.Length -gt 1024) { throw "Tasks $Label regex exceeds the 1024-character limit." }; try { New-Object System.Text.RegularExpressions.Regex($Pattern, [System.Text.RegularExpressions.RegexOptions]::CultureInvariant, ([TimeSpan]::FromMilliseconds(250))) } catch { throw "Tasks $Label regex is invalid: $($_.Exception.Message)" } }
 
-function Initialize-TaskCatalogRegex { param($Catalog); foreach ($name in @('CriticalTasks','AllowTaskExact','DenyActionPathRegex','DenyCommandLineRegex','AllowPublisherOrgRegex')) { $patterns = @($Catalog.$name | Where-Object { $null -ne $_ }); if ($patterns.Count -gt 256) { throw "Tasks $name supports at most 256 patterns." }; $compiled = foreach ($pattern in $patterns) { if ($pattern -isnot [string]) { throw "Tasks $name must contain strings." }; New-TaskCatalogRegex -Pattern $pattern -Label $name }; $Catalog | Add-Member -NotePropertyName $name -NotePropertyValue @($compiled) -Force } }
+function Initialize-TaskCatalogRegex { param($Catalog); foreach ($name in @('CriticalTasks','AllowTaskExact','DenyActionPathRegex','DenyCommandLineRegex','AllowPublisherOrgRegex')) { $patterns = @($Catalog.$name | Where-Object { $null -ne $_ }); if ($patterns.Count -gt 256) { throw "Tasks $name supports at most 256 patterns." }; $compiled = foreach ($pattern in $patterns) { if ($pattern -isnot [string]) { throw "Tasks $name must contain strings." }; New-TaskCatalogRegex -Pattern $(if ($name -in @('CriticalTasks','AllowTaskExact')) { "^(?:$pattern)`$" } else { $pattern }) -Label $name }; $Catalog | Add-Member -NotePropertyName $name -NotePropertyValue @($compiled) -Force } }
 
 function StartsWithAny {
   param([string]$Text,[object]$Prefixes)
   if ([string]::IsNullOrWhiteSpace($Text) -or $null -eq $Prefixes) { return $false }
   foreach($p in @($Prefixes)) {
-    if (-not [string]::IsNullOrWhiteSpace([string]$p) -and $Text -like "$p*") { return $true }
+    if (-not [string]::IsNullOrWhiteSpace([string]$p) -and $Text.Replace('/', '\').StartsWith(([string]$p).Replace('/', '\'), [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
   }
   return $false
 }
@@ -122,6 +161,8 @@ function Add-MissingTaskCatalogOutputs {
   if ($null -eq (Get-PropValue $Catalog 'PurgeUnapproved' $null)) {
     $Catalog | Add-Member -NotePropertyName 'PurgeUnapproved' -NotePropertyValue $false -Force
   }
+  # "false" as text would read as true and disable tasks.
+  if ($Catalog.PurgeUnapproved -isnot [bool]) { throw 'Tasks PurgeUnapproved must be true or false.' }
   if ([string]::IsNullOrWhiteSpace([string](Get-PropValue $Catalog 'QuarantineDir' $null))) {
     $Catalog | Add-Member -NotePropertyName 'QuarantineDir' -NotePropertyValue (Get-PropValue $Fallback 'QuarantineDir' $null) -Force
   }

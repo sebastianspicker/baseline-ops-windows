@@ -14,6 +14,7 @@ function Read-CredentialRegistry {
     $RunState.result.OsCaption = $os.Caption
     $RunState.result.OsBuildNumber = $os.BuildNumber
     $RunState.result.OsVersion = $os.Version
+    if ($os.PSObject.Properties['LastBootUpTime']) { $RunState.bootTime = $os.LastBootUpTime }
   }
 
   # Registry paths
@@ -26,23 +27,24 @@ function Read-CredentialRegistry {
   $RunState.result.PolicyDeviceGuardPresent = Test-Path -LiteralPath $RunState.result.PolicyDeviceGuardKey
 
   # Registry checks
-  $RunState.result.Lsa_RunAsPPL = Get-RegDword -Path $RunState.lsaKey -Name 'RunAsPPL'
-  $RunState.result.Lsa_RunAsPPLBoot = Get-RegDword -Path $RunState.lsaKey -Name 'RunAsPPLBoot'
-  $RunState.result.Lsa_PplConfigured = (($RunState.result.Lsa_RunAsPPL -in @(1, 2)) -or ($RunState.result.Lsa_RunAsPPLBoot -eq 1))
+  $RunState.result.Lsa_RunAsPPL = Get-RegDwordOrNull -Path $RunState.lsaKey -Name 'RunAsPPL'
+  $RunState.result.Lsa_RunAsPPLBoot = Get-RegDwordOrNull -Path $RunState.lsaKey -Name 'RunAsPPLBoot'
+  # RunAsPPL decides. The value 2 (no UEFI lock) is only enforced from build 22621 on.
+  $RunState.result.Lsa_PplConfigured = (($RunState.result.Lsa_RunAsPPL -eq 1) -or (($RunState.result.Lsa_RunAsPPL -eq 2) -and ([int]$RunState.result.OsBuildNumber -ge 22621)))
 
   # Credential Guard uses LsaCfgFlags (1/2) per Microsoft documentation
-  $RunState.result.Lsa_LsaCfgFlags = Get-RegDword -Path $RunState.lsaKey -Name 'LsaCfgFlags'
+  $RunState.result.Lsa_LsaCfgFlags = Get-RegDwordOrNull -Path $RunState.lsaKey -Name 'LsaCfgFlags'
   $RunState.result.Cg_RegistryConfigured = ($RunState.result.Lsa_LsaCfgFlags -in 1, 2)
 
   # VBS/HVCI registry keys (EnableVbs, RequirePlatformSecurityFeatures, Locked, HVCI Enabled/Locked)
-  $RunState.result.Dg_EnableVbs = Get-RegDword -Path $RunState.dgRoot -Name 'EnableVirtualizationBasedSecurity'
-  $RunState.result.Dg_RequirePlatformSec = Get-RegDword -Path $RunState.dgRoot -Name 'RequirePlatformSecurityFeatures'
-  $RunState.result.Dg_Locked = Get-RegDword -Path $RunState.dgRoot -Name 'Locked'
+  $RunState.result.Dg_EnableVbs = Get-RegDwordOrNull -Path $RunState.dgRoot -Name 'EnableVirtualizationBasedSecurity'
+  $RunState.result.Dg_RequirePlatformSec = Get-RegDwordOrNull -Path $RunState.dgRoot -Name 'RequirePlatformSecurityFeatures'
+  $RunState.result.Dg_Locked = Get-RegDwordOrNull -Path $RunState.dgRoot -Name 'Locked'
 
-  $RunState.result.Hvci_Enabled = Get-RegDword -Path $RunState.scHVCI -Name 'Enabled'
-  $RunState.result.Hvci_Locked = Get-RegDword -Path $RunState.scHVCI -Name 'Locked'
+  $RunState.result.Hvci_Enabled = Get-RegDwordOrNull -Path $RunState.scHVCI -Name 'Enabled'
+  $RunState.result.Hvci_Locked = Get-RegDwordOrNull -Path $RunState.scHVCI -Name 'Locked'
 
-  $RunState.result.Ci_Blocklist_Value = Get-RegDword -Path $RunState.ciCfg -Name 'VulnerableDriverBlocklistEnable'
+  $RunState.result.Ci_Blocklist_Value = Get-RegDwordOrNull -Path $RunState.ciCfg -Name 'VulnerableDriverBlocklistEnable'
   $RunState.result.Ci_Blocklist_Active = ($RunState.result.Ci_Blocklist_Value -in 1, 2)
 
 

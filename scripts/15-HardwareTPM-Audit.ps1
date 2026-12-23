@@ -5,13 +5,13 @@
 
 .DESCRIPTION
   This script performs a local hardware security audit and produces:
-  - A single structured result object on the success output stream (pipeline-friendly).
+  - With -PassThru, a single v2 result object on the success output stream.
   - A human-readable, colorized console summary (written via Write-UiLine/Write-Information only).
   - A JSON “proof” file containing the full structured result.
   - A Windows Event Log entry in the Application log for monitoring/alerting.
 
-  The baseline (expected values) is taken from a "catalog" JSON. If no catalog is provided or it cannot be loaded,
-  built-in defaults are used automatically.
+  The baseline (expected values) is taken from a "catalog" JSON. Without -CatalogPath and -ConfigPath, built-in
+  defaults apply. A file that is given but cannot be used ends the run as FAIL.
 
   Checks performed:
   - TPM:
@@ -28,7 +28,9 @@
 
 .PARAMETER CatalogPath
   Optional path to a compliance catalog JSON file.
-  If provided, it is the first source used for baseline settings.
+  If provided, it is used instead of the catalog that the configuration file names.
+  A setting that the catalog leaves out or sets to null keeps its built-in default. With AllowFirmware set to false
+  in a catalog, a TPM type that Windows does not report is a finding.
 
   Expected catalog schema (example):
   {
@@ -46,20 +48,18 @@
   }
 
 .PARAMETER ConfigPath
-  Optional path to a configuration JSON file.
-  If present and readable, the script looks for:
+  Optional path to a configuration JSON file. It must name a catalog on a local drive in:
     Hardware.CatalogPath
-  and uses that catalog if found.
 
   This provides a central indirection so that the catalog location can be controlled without changing the script.
 
 .PARAMETER Strict
-  When set, any detected drift forces the script to write a Warning event (EventId 4900).
-  Without -Strict, a fully compliant result writes an Information event (EventId 4890) and a non-compliant result writes a Warning event (EventId 4900).
+  Every open finding ends as FAIL instead of WARN.
+  A compliant result writes an Information event (EventId 4890), a non-compliant one a Warning event (EventId 4900).
 
 
 .PARAMETER Mode
-  Execution mode. 'Audit' reports only; 'Remediate' applies changes.
+  Execution mode. The script only audits: 'Remediate' changes nothing.
 
 .PARAMETER OutputFormat
   Output format: Console, Json, Csv, or None.
@@ -79,21 +79,10 @@
 .OUTPUTS
   System.Management.Automation.PSCustomObject
 
-  The script writes exactly one object to the pipeline, with the following top-level properties:
-  - Time     (string): Timestamp of the run.
-  - Hostname (string): Computer name.
-  - Context  (object): Execution context (user, admin status, PowerShell version, etc.).
-  - Results  (object): Per-check results (TPM/SecureBoot/BitLocker/BIOS) plus:
-      - OverallOk (bool): True when all required baseline checks pass.
-      - Drifts    (string[]): Human-readable list of failed checks / deviations.
-      - Notes     (string[]): Additional context (e.g., checks not implemented or data not available).
-  - Errors   (string[]): Reserved for captured internal errors (when used).
-
-  Example pipeline usage:
-    $r = .\15-HardwareTPM-Audit.ps1
-    $r.Results.OverallOk
-    $r | ConvertTo-Json -Depth 10
-    $r.Results.Drifts | Where-Object { $_ -match 'BitLocker' }
+  With -PassThru, one v2 result object. Its Summary holds ComputerName, Timestamp, Drifts, Errors,
+  FatalComplianceFailure, EventSourceSucceeded and EventWriteSucceeded.
+  The full observation (Time, Hostname, Context, Results with TPM, SecureBoot, BitLocker, BIOS, OverallOk, Drifts
+  and Notes, and Errors) is written to the proof file.
 
 .NOTES
   Event logging:
@@ -106,16 +95,12 @@
 
   Platform variability:
   - Some TPM provider properties (e.g., PCRBanks, firmware hint flags) are not guaranteed to exist on all systems.
-    The script treats these as optional and records Notes when a requirement cannot be evaluated.
+    A required value that cannot be read is a drift; the other limits are recorded in Notes.
 
 .EXAMPLE
   PS> .\15-HardwareTPM-Audit.ps1
 
-  Runs with built-in default baseline settings and writes:
-  - One result object to the pipeline
-  - A console summary
-  - A proof JSON file
-  - An event log entry
+  Runs with built-in default baseline settings and writes a console summary, the proof JSON file and an event.
 
 .EXAMPLE
   PS> .\15-HardwareTPM-Audit.ps1 -CatalogPath $CatalogPath
@@ -125,17 +110,16 @@
 .EXAMPLE
   PS> .\15-HardwareTPM-Audit.ps1 -ConfigPath $ConfigPath
 
-  Runs using the catalog referenced by Hardware.CatalogPath inside the config JSON (if present),
-  otherwise falls back to built-in defaults.
+  Runs using the catalog referenced by Hardware.CatalogPath inside the config JSON.
 
 .EXAMPLE
   PS> .\15-HardwareTPM-Audit.ps1 -Strict
 
-  Runs with stricter event semantics: any drift results in a Warning event (EventId 4900).
+  Ends as FAIL on any drift.
 
 .EXAMPLE
-  PS> $result = .\15-HardwareTPM-Audit.ps1
-  PS> if (-not $result.Results.OverallOk) { $result.Results.Drifts }
+  PS> $result = .\15-HardwareTPM-Audit.ps1 -PassThru
+  PS> $result.Summary.Drifts
 
   Integrates the script into a larger automation pipeline without parsing console text.
 
@@ -164,6 +148,8 @@ function Import-HardwareAuditServices {
   Import-Module (Join-Path $script:LibPath 'Console.psm1') -Force
   Import-Module (Join-Path $script:LibPath 'EventLog.psm1') -Force
   Import-Module (Join-Path $script:LibPath 'Results.psm1') -Force
+  Import-Module (Join-Path $script:LibPath 'Validation.psm1') -Force
+  Import-Module (Join-Path $script:LibPath 'JsonCatalog.psm1') -Force
   Import-Module (Join-Path $script:LibPath Serialization.psm1) -Force
 
 
@@ -232,16 +218,8 @@ Invoke-HardwareAudit -RunState $runState
 
 function Get-HardwareResultToken {
   param($RunState)
-  $token = if ($RunState.errors.Count -gt 0 -or $RunState.fatalComplianceFailure) {
-    'FAIL'
-  }
-  elseif ($script:Findings.Count -gt 0) {
-    'WARN'
-  }
-  else {
-    'OK'
-  }
-  return $token
+  $failed = $RunState.errors.Count -gt 0 -or $RunState.fatalComplianceFailure
+  return Get-OpenFindingResultToken -Findings @($script:Findings) -Strict:$Strict -Failed:$failed
 }
 
 function Write-HardwareV2Result {

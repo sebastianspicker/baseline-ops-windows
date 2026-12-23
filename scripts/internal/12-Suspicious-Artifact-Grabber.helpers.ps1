@@ -31,16 +31,14 @@ function Assert-ArtifactEvidenceOutputBase {
   if (-not $candidateRoot.Equals($evidenceRoot, $comparison)) {
     throw "Catalog.OutputBase is restricted to the protected local evidence root: $evidenceRoot"
   }
-  if (-not (Ensure-Directory $evidenceRoot)) {
-    throw "Unable to create protected local evidence root: $evidenceRoot"
+  # Portable tests keep their evidence root below the temp directory.
+  $base = if ([System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT) {
+    [System.Environment]::GetFolderPath([System.Environment+SpecialFolder]::CommonApplicationData)
   }
-  if (Test-PathContainsReparsePoint -Path $evidenceRoot -Root $evidenceRoot) {
-    throw "Protected local evidence root contains a reparse point: $evidenceRoot"
+  else {
+    [System.IO.Path]::GetTempPath().TrimEnd([System.IO.Path]::DirectorySeparatorChar)
   }
-  if ([System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT) {
-    Assert-TrustedWindowsPathAcl -Path $evidenceRoot -CheckAncestors | Out-Null
-  }
-  return $evidenceRoot
+  return (Initialize-ProtectedDirectory -Path $evidenceRoot -Base $base)
 }
 function Safe-ToBool {
   param([object]$Value, [bool]$Default = $false)
@@ -64,7 +62,7 @@ function Get-PSObjectPropertyValue {
     if ($null -eq $Obj) {
       return $null
     }
-    if ($Obj.PSObject.Properties.Name -contains $Name) {
+    if ($null -ne $Obj.PSObject.Properties[$Name]) {
       return $Obj.$Name
     }
   }
@@ -111,12 +109,16 @@ function Get-ArtifactEvidenceRoot {
   # protected ProgramData root and its ACL below.
   return (Join-Path ([System.IO.Path]::GetTempPath()) 'baselineops-windows-evidence')
 }
+function Add-Unreadable([object]$res, [string]$msg) {
+  [void]$res.Unreadable.Add($msg)
+}
 function Get-ResultObject([string]$Name) {
   [pscustomobject]@{
     Name = $Name
     Counts = @{}
     Errors = (New-Object System.Collections.Generic.List[string])
     Notes = (New-Object System.Collections.Generic.List[string])
+    Unreadable = (New-Object System.Collections.Generic.List[string])
   }
 }
 function Get-ArtifactPathComparison {

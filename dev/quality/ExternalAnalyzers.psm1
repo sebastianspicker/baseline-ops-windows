@@ -48,10 +48,19 @@ function Get-QualityToolPaths {
   }
 }
 
-function Install-LizardTool {
-  param([object]$Paths)
+function Get-QualityToolVersion {
+  # Returns the version at the end of the tool's output, or nothing when the tool is not installed.
+  param([Parameter(Mandatory)][string]$Path)
 
-  if (Test-Path -LiteralPath $Paths.Lizard -PathType Leaf) { return }
+  if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return }
+  $output = @(Invoke-QualityNative -Command $Path -Arguments @('--version'))
+  if ("$($output | Select-Object -Last 1)" -match '(\d+\.\d+\.\d+)\s*$') { return $Matches[1] }
+}
+
+function Install-LizardTool {
+  param([object]$Paths, [Parameter(Mandatory)][string]$Version)
+
+  if ((Get-QualityToolVersion -Path $Paths.Lizard) -ceq $Version) { return }
   $toolRoot = Join-Path $Paths.CacheRoot 'lizard'
   [void](New-Item -ItemType Directory -Path $toolRoot -Force)
   $python = Get-Command python3 -ErrorAction SilentlyContinue
@@ -70,9 +79,9 @@ function Install-LizardTool {
 }
 
 function Install-JscpdTool {
-  param([object]$Paths)
+  param([object]$Paths, [Parameter(Mandatory)][string]$Version)
 
-  if (Test-Path -LiteralPath $Paths.Jscpd -PathType Leaf) { return }
+  if ((Get-QualityToolVersion -Path $Paths.Jscpd) -ceq $Version) { return }
   $toolRoot = Join-Path $Paths.CacheRoot 'jscpd'
   [void](New-Item -ItemType Directory -Path $toolRoot -Force)
   Copy-Item -LiteralPath (Join-Path $Paths.QualityRoot 'jscpd/package.json') -Destination $toolRoot -Force
@@ -101,13 +110,9 @@ function Install-AnalyzerModule {
 function Assert-QualityToolVersions {
   param([object]$Paths, [hashtable]$Versions)
 
-  $lizardOutput = @(Invoke-QualityNative -Command $Paths.Lizard -Arguments @('--version'))
-  $lizardVersion = $lizardOutput[-1].ToString().Trim()
-  if ($lizardVersion -cne $Versions.Lizard) { throw "Lizard version drift: $lizardVersion" }
-  $jscpdOutput = @(Invoke-QualityNative -Command $Paths.Jscpd -Arguments @('--version'))
-  $jscpdVersion = $jscpdOutput[-1].ToString().Trim()
-  if ($jscpdVersion -notmatch [regex]::Escape($Versions.Jscpd) + '$') {
-    throw "jscpd version drift: $jscpdVersion"
+  foreach ($name in 'Lizard', 'Jscpd') {
+    $actual = Get-QualityToolVersion -Path $Paths.$name
+    if ($actual -cne $Versions.$name) { throw "$name version drift: $actual" }
   }
 }
 
@@ -118,8 +123,8 @@ function Initialize-QualityTools {
   $paths = Get-QualityToolPaths -RootPath $RootPath
   [void](New-Item -ItemType Directory -Path $paths.CacheRoot -Force)
   $versions = Import-PowerShellDataFile (Join-Path $paths.QualityRoot 'tool-versions.psd1')
-  Install-LizardTool -Paths $paths
-  Install-JscpdTool -Paths $paths
+  Install-LizardTool -Paths $paths -Version $versions.Lizard
+  Install-JscpdTool -Paths $paths -Version $versions.Jscpd
   $paths | Add-Member NoteProperty AnalyzerManifest (
     Install-AnalyzerModule -Paths $paths -Version $versions.PSScriptAnalyzer
   )

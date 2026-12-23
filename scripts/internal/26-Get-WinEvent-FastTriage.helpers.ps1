@@ -22,160 +22,56 @@ function Get-LevelColor {
   }
 }
 
-function Resolve-TriageConfig {
-  [CmdletBinding()]
-  param([string]$Path)
+# Keys of the configuration file fill in what the command line does not give. An unusable file or value throws.
+function Import-TriageConfig {
+  param([AllowNull()][AllowEmptyString()][string]$Path, [Parameter(Mandatory)][System.Collections.IDictionary]$BoundParameters)
 
-  if ([string]::IsNullOrWhiteSpace($Path)) { return $null }
-
-  if (-not (Test-Path -LiteralPath $Path)) {
-    Write-Info ("Config not found: {0}. Using defaults." -f $Path)
-    return $null
-  }
-
-  try {
-    $raw = Get-BoundedUtf8FileContent -Path $Path -MaximumBytes 1048576
-    if ([string]::IsNullOrWhiteSpace($raw)) { return $null }
-    return ($raw | ConvertFrom-Json -ErrorAction Stop)
-  }
-  catch {
-    Write-Info ("Config invalid/unreadable: {0}. Using defaults." -f $Path)
-    Write-Info ("Config error: {0}" -f $_.Exception.Message)
-    return $null
-  }
-}
-
-function Apply-ConfigOverridesSection01 {
-  param([hashtable]$RunState)
-if ($null -ne $RunState.Config.LogName -and -not [string]::IsNullOrWhiteSpace([string]$RunState.Config.LogName)) {
-    $script:LogName = [string]$RunState.Config.LogName
-  }
-}
-
-function Apply-ConfigOverridesSection02 {
-  param([hashtable]$RunState)
-if ($null -ne $RunState.Config.HoursBack) {
-    $hb = 0
-    if ([int]::TryParse([string]$RunState.Config.HoursBack, [ref]$hb) -and $hb -ge 1 -and $hb -le (24*365)) {
-      $script:HoursBack = $hb
+  $config = Read-RequiredJsonFile -Path $Path
+  if ($null -eq $config) { return }
+  foreach ($property in $config.PSObject.Properties) {
+    if (-not $BoundParameters.ContainsKey($property.Name) -and $null -ne $property.Value) {
+      Set-TriageSetting -Name $property.Name -Value $property.Value
     }
   }
 }
 
-function Apply-ConfigOverridesSection03 {
-  param([hashtable]$RunState)
-if ($null -ne $RunState.Config.Level) {
-    $levels = @()
-    foreach ($l in @($RunState.Config.Level)) {
-      $parsed = $null
-      if ([int]::TryParse([string]$l, [ref]$parsed) -and $parsed -in 1,2,3,4,5) {
-        $levels += $parsed
-      }
+function Set-TriageSetting {
+  param([string]$Name, $Value)
+
+  switch ($Name) {
+    { $_ -in 'HoursBack','MaxEvents','CollapseTop' } {
+      $maximum = @{ HoursBack = 24*365; MaxEvents = 1000000; CollapseTop = 50 }[$Name]
+      Set-Variable -Name $Name -Scope Script -Value (ConvertTo-ConfigNumber -Name $Name -Value $Value -Maximum $maximum)
     }
-    if ($levels.Count -gt 0) { $script:Level = $levels }
+    { $_ -in 'Level','Id' } { Set-TriageNumberList -Name $Name -Value $Value }
+    { $_ -in 'LogName','ProviderName' } { Set-TriageText -Name $Name -Value $Value }
+    { $_ -in 'Deduplicate','Collapse','NormalizeMessage','Quiet','NoColor' } { Set-TriageFlag -Name $Name -Value $Value }
+    'ExportPath' { Write-Info 'Ignoring config ExportPath; provide the output location explicitly with -ExportPath.' }
   }
 }
 
-function Apply-ConfigOverridesSection04 {
-  param([hashtable]$RunState)
-if ($null -ne $RunState.Config.ProviderName) {
-    $p = @()
-    foreach ($x in @($RunState.Config.ProviderName)) {
-      if (-not [string]::IsNullOrWhiteSpace([string]$x)) { $p += [string]$x }
-    }
-    if ($p.Count -gt 0) { $script:ProviderName = $p }
-  }
+function Set-TriageNumberList {
+  param([string]$Name, $Value)
+
+  $maximum = @{ Level = 5; Id = 65535 }[$Name]
+  $numbers = @(foreach ($item in @($Value)) { ConvertTo-ConfigNumber -Name $Name -Value $item -Maximum $maximum })
+  if ($numbers.Count -gt 0) { Set-Variable -Name $Name -Scope Script -Value $numbers }
 }
 
-function Apply-ConfigOverridesSection05 {
-  param([hashtable]$RunState)
-if ($null -ne $RunState.Config.Id) {
-    $ids = @()
-    foreach ($x in @($RunState.Config.Id)) {
-      $parsed = $null
-      if ([int]::TryParse([string]$x, [ref]$parsed) -and $parsed -gt 0) { $ids += $parsed }
-    }
-    if ($ids.Count -gt 0) { $script:Id = $ids }
-  }
+function Set-TriageText {
+  param([string]$Name, $Value)
+
+  $texts = @(@($Value) | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } | ForEach-Object { [string]$_ })
+  if ($texts.Count -eq 0) { return }
+  if ($Name -eq 'LogName') { $script:LogName = $texts[0] } else { $script:ProviderName = $texts }
 }
 
-function Apply-ConfigOverridesSection06 {
-  param([hashtable]$RunState)
-if ($null -ne $RunState.Config.MaxEvents) {
-    $m = 0
-    if ([int]::TryParse([string]$RunState.Config.MaxEvents, [ref]$m) -and $m -ge 1 -and $m -le 1000000) {
-      $script:MaxEvents = $m
-    }
-  }
-}
+function Set-TriageFlag {
+  param([string]$Name, $Value)
 
-function Apply-ConfigOverridesSection07 {
-  param([hashtable]$RunState)
-if ($null -ne $RunState.Config.ExportPath -and -not [string]::IsNullOrWhiteSpace([string]$RunState.Config.ExportPath)) {
-    Write-Info 'Ignoring config ExportPath; provide the output location explicitly with -ExportPath.'
-  }
-
-  if ($null -ne $RunState.Config.Deduplicate) {
-    $d = $null
-    if ([bool]::TryParse([string]$RunState.Config.Deduplicate, [ref]$d)) { $script:Deduplicate = $d }
-  }
-}
-
-function Apply-ConfigOverridesSection08 {
-  param([hashtable]$RunState)
-if ($null -ne $RunState.Config.Collapse) {
-    $c = $null
-    if ([bool]::TryParse([string]$RunState.Config.Collapse, [ref]$c)) { $script:Collapse = $c }
-  }
-}
-
-function Apply-ConfigOverridesSection09 {
-  param([hashtable]$RunState)
-if ($null -ne $RunState.Config.CollapseTop) {
-    $ct = 0
-    if ([int]::TryParse([string]$RunState.Config.CollapseTop, [ref]$ct) -and $ct -ge 1 -and $ct -le 50) {
-      $script:CollapseTop = $ct
-    }
-  }
-}
-
-function Apply-ConfigOverridesSection10 {
-  param([hashtable]$RunState)
-if ($null -ne $RunState.Config.NormalizeMessage) {
-    $nm = $null
-    if ([bool]::TryParse([string]$RunState.Config.NormalizeMessage, [ref]$nm)) { $script:NormalizeMessage = $nm }
-  }
-
-  if ($null -ne $RunState.Config.Quiet) {
-    $q = $null
-    if ([bool]::TryParse([string]$RunState.Config.Quiet, [ref]$q)) { $script:Quiet = $q }
-  }
-}
-
-function Apply-ConfigOverridesSection11 {
-  param([hashtable]$RunState)
-if ($null -ne $RunState.Config.NoColor) {
-    $nc = $null
-    if ([bool]::TryParse([string]$RunState.Config.NoColor, [ref]$nc)) { $script:NoColor = $nc }
-  }
-}
-
-function Apply-ConfigOverrides {
-  [CmdletBinding()]
-  param([Parameter(Mandatory=$true)][pscustomobject]$Config, [hashtable]$RunState)
-  $RunState.Config = $Config
-
-    . Apply-ConfigOverridesSection01 -RunState $RunState
-    . Apply-ConfigOverridesSection02 -RunState $RunState
-    . Apply-ConfigOverridesSection03 -RunState $RunState
-    . Apply-ConfigOverridesSection04 -RunState $RunState
-    . Apply-ConfigOverridesSection05 -RunState $RunState
-    . Apply-ConfigOverridesSection06 -RunState $RunState
-    . Apply-ConfigOverridesSection07 -RunState $RunState
-    . Apply-ConfigOverridesSection08 -RunState $RunState
-    . Apply-ConfigOverridesSection09 -RunState $RunState
-    . Apply-ConfigOverridesSection10 -RunState $RunState
-    . Apply-ConfigOverridesSection11 -RunState $RunState
+  $flag = $false
+  if (-not [bool]::TryParse([string]$Value, [ref]$flag)) { throw "Configuration file cannot be used: $Name must be true or false." }
+  Set-Variable -Name $Name -Scope Script -Value $flag
 }
 
 function Normalize-Message {
@@ -208,20 +104,8 @@ function Get-CollapseKey {
   return ("{0}{4}{1}{4}{2}{4}{3}" -f $Event.ProviderName, $Event.Id, $Event.LevelDisplayName, $msg, $sep)
 }
 
-function Invoke-Capability26MainPhase01 {
-  param([hashtable]$RunState)
-  $RunState.config = Resolve-TriageConfig -Path $ConfigPath
-  if ($null -ne $RunState.config) { Apply-ConfigOverrides -Config $RunState.config -RunState $RunState }
-
-  if ($HoursBack -lt 1)  { $HoursBack = 6 }
-  if ($MaxEvents -lt 1)  { $MaxEvents = 500 }
-  if (-not $Level -or $Level.Count -eq 0) { $Level = @(2,3) }
-}
-
 function Invoke-Capability26MainPhase02 {
   param([hashtable]$RunState)
-  if ($CollapseTop -lt 1) { $CollapseTop = 5 }
-
   $startTime = (Get-Date).AddHours(-$HoursBack)
 
   # -------------------------
@@ -240,18 +124,15 @@ function Invoke-Capability26MainPhase02 {
 
 function Invoke-Capability26MainPhase03 {
   param([hashtable]$RunState)
+  $RunState.queryError = $null
   try {
     $RunState.eventsRaw = @(Get-WinEvent -FilterHashtable $filter -MaxEvents $MaxEvents -ErrorAction Stop)
   }
   catch {
-    if ($_.Exception.Message -match 'No events were found') {
-      $RunState.eventsRaw = @()
-    } else {
-      Write-Warning "Get-WinEvent query failed: $($_.Exception.Message)"
-      $v2Result = Get-V2ResultObject -ScriptName '26-Get-WinEvent-FastTriage.ps1' -Mode $Mode -Result 'FAIL' -Findings @() -Summary @{ Error = $_.Exception.Message } -Metadata @{}
-      Write-ResultObject -ResultObject $v2Result -OutputFormat $OutputFormat -OutputPath $OutputPath
-      if ($PassThru) { $v2Result }
-      exit (Get-V2ExitCode -Result 'FAIL')
+    # A quiet log raises an error too; only the ID tells it apart, the text is localized.
+    if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') {
+      $RunState.queryError = $_.Exception.Message
+      Write-Warning "Get-WinEvent query failed: $($RunState.queryError)"
     }
   }
 }
@@ -298,7 +179,8 @@ function Invoke-Capability26MainPhase05 {
 
 function Invoke-Capability26MainPhase06 {
   param([hashtable]$RunState)
-  if ($ExportPath) {
+  # A query that failed has nothing to export; an empty file would read as "no events".
+  if ($ExportPath -and -not $RunState.queryError) {
     try {
       if ($NormalizeMessage) {
         Save-Csv -InputObject @($RunState.events |
@@ -441,8 +323,9 @@ function Invoke-Capability26MainPhase08 {
 function Invoke-Capability26MainPhase09 {
   param([hashtable]$RunState)
   $exportRequested = -not [string]::IsNullOrWhiteSpace($ExportPath)
-  $findings = @()
-  if ($exportRequested -and -not $RunState.exported) {
+  if ($RunState.queryError) {
+    $findings += [pscustomobject]@{ Code = 'EVT-QueryFailed'; Severity = 'High'; Message = "Events of $LogName could not be checked: $($RunState.queryError)" }
+  } elseif ($exportRequested -and -not $RunState.exported) {
     $findings += [pscustomobject]@{
       Code     = 'EVT-ExportFailed'
       Severity = 'Medium'
@@ -453,7 +336,6 @@ function Invoke-Capability26MainPhase09 {
 
 function Invoke-Capability26Main {
   param([hashtable]$RunState)
-  . Invoke-Capability26MainPhase01 -RunState $RunState
   . Invoke-Capability26MainPhase02 -RunState $RunState
   . Invoke-Capability26MainPhase03 -RunState $RunState
   . Invoke-Capability26MainPhase04 -RunState $RunState
@@ -466,7 +348,7 @@ function Invoke-Capability26Main {
 
 function Get-Capability26ResultToken {
   param([hashtable]$RunState)
-  $resultToken = if ($findings.Count -gt 0) { 'WARN' } else { 'OK' }
+  $resultToken = if ($RunState.queryError) { 'FAIL' } elseif ($findings.Count -gt 0) { 'WARN' } else { 'OK' }
   if ($Strict -and $resultToken -eq 'WARN') { $resultToken = 'FAIL' }
   $RunState.summary = [pscustomobject]@{
     ComputerName    = $env:COMPUTERNAME
@@ -478,4 +360,24 @@ function Get-Capability26ResultToken {
     ExportError     = $RunState.exportError
   }
   return $resultToken
+}
+
+# Runs the triage and leaves findings, token and summary in RunState; a failure is a result, not a crash.
+function Invoke-Capability26Run {
+  param([hashtable]$RunState)
+
+  $findings = @()
+  if ($Mode -eq 'Remediate') {
+    $findings += [pscustomobject]@{ Code = 'EVT-ModeDowngradeToAudit'; Severity = 'Warning'; Message = 'Remediate mode is not supported by this script; running in audit behavior.' }
+  }
+  try {
+    Import-TriageConfig -Path $ConfigPath -BoundParameters $EntryBoundParameters
+    . Invoke-Capability26Main -RunState $RunState
+    $RunState.resultToken = Get-Capability26ResultToken -RunState $RunState
+  } catch {
+    $findings += [pscustomobject]@{ Code = 'EVT-RunFailed'; Severity = 'High'; Message = "Event triage failed: $($_.Exception.Message)" }
+    $RunState.resultToken = 'FAIL'
+    $RunState.summary = [pscustomobject]@{ ComputerName = $env:COMPUTERNAME; Error = $_.Exception.Message }
+  }
+  $RunState.findings = $findings
 }

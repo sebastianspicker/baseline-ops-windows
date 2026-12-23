@@ -25,8 +25,9 @@ focused, explain their effect on an endpoint, and test the behavior they change.
 
 Call out changes to profile parsing, dependency handling, remediation, integrity checks, privileged path validation, native process execution, evidence collection, or result serialization.
 
-General PowerShell, Rust and lint CI runs automatically only for pull requests
-whose author is `dependabot[bot]`, and remains manually dispatchable. Security-only
+PowerShell and Rust CI run automatically for pushes to `main` and for pull requests
+whose author is `dependabot[bot]`; lint runs automatically for the latter only. All three
+remain manually dispatchable, so run the gates locally before you open a pull request. Security-only
 CodeQL, Scorecard and dependency checks keep their separate automatic schedules.
 Pages and both release workflows require manual dispatch on the default branch.
 For a release, provide `release_tag`; it must already exist and resolve to the
@@ -48,7 +49,7 @@ remain additional requirements.
 - Use the v2 result helpers for orchestration-compatible output.
 - Avoid committing generated reports, support bundles, launcher logs, or other endpoint evidence.
 
-Every maintained `.ps1` and `.psm1` file must begin with comment-based help containing `.SYNOPSIS` and `.DESCRIPTION`. Shell, JavaScript, Docker, PowerShell data, and YAML sources need a leading purpose comment where the format permits comments.
+Every maintained `.ps1` and `.psm1` file must begin with comment-based help containing `.SYNOPSIS` and `.DESCRIPTION` (the documentation check enforces this below `lib`, `scripts` and `tools`). Shell, JavaScript, Docker, PowerShell data, and YAML sources need a leading purpose comment where the format permits comments.
 
 Adding a numbered capability changes the public product catalog. Scaffold the
 next number with:

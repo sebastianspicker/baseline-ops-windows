@@ -61,8 +61,8 @@ pub fn evaluate_app_control(
         )),
         Observation::Present(_) => findings.push(finding(
             "APPCONTROL-PolicySemanticsExcluded",
-            FindingStatus::Warning,
-            Severity::Medium,
+            FindingStatus::Info,
+            Severity::Info,
             "The fixed policy file was observed, but content and signature semantics are excluded.",
         )),
         Observation::Missing => findings.push(finding(

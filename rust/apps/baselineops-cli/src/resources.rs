@@ -1,5 +1,6 @@
 //! Standard-user external-resource parsing and digest binding.
 
+use crate::error::CliError;
 use anyhow::{Context, Result, anyhow, bail};
 use baselineops_domain::{
     LogicalResourceId, PlanV3, ResourceBindingV3, ResourceKind, Sha256Digest, canonical_json_digest,
@@ -7,6 +8,9 @@ use baselineops_domain::{
 use serde::Serialize;
 use std::{collections::BTreeSet, fs, path::Path, path::PathBuf, str::FromStr};
 
+/// The one capability that reads an operator-bound resource.
+pub(crate) const SUPPORT_BUNDLE_PARSER: &str = "v3.support-bundle.parse";
+const SUPPORT_BUNDLE: &str = "support_bundle";
 const MAX_RESOURCES: usize = 32;
 const MAX_RESOURCE_FILES: usize = 1_024;
 const MAX_RESOURCE_BYTES: u64 = 256 * 1024 * 1024;
@@ -16,16 +20,6 @@ const MAX_RESOURCE_BYTES: u64 = 256 * 1024 * 1024;
 pub(crate) struct ResourceArgument {
     logical_id: LogicalResourceId,
     path: PathBuf,
-}
-
-impl ResourceArgument {
-    pub(crate) fn logical_id(&self) -> &LogicalResourceId {
-        &self.logical_id
-    }
-
-    pub(crate) fn path(&self) -> &std::path::Path {
-        &self.path
-    }
 }
 
 impl FromStr for ResourceArgument {
@@ -48,6 +42,10 @@ impl FromStr for ResourceArgument {
 
 /// Bind all standard-user-opened resources without retaining their paths.
 pub(crate) fn bind(arguments: &[ResourceArgument]) -> Result<Vec<ResourceBindingV3>> {
+    bind_all(arguments).map_err(|error| CliError::rejected(format!("{error:#}")))
+}
+
+fn bind_all(arguments: &[ResourceArgument]) -> Result<Vec<ResourceBindingV3>> {
     if arguments.len() > MAX_RESOURCES {
         bail!("at most {MAX_RESOURCES} external resources may be bound");
     }
@@ -81,9 +79,40 @@ pub(crate) fn rebind_plan(
     let arguments = with_support_directory(arguments.to_vec(), support_dir);
     let rebound = bind(&arguments)?;
     if rebound != plan.resources {
-        bail!("saved plan resources must all be rebound with identical digests and sizes");
+        return Err(CliError::rejected(
+            "saved plan resources must all be rebound with identical digests and sizes",
+        ));
     }
     Ok(())
+}
+
+/// The directory `--support-dir` or `--resource support_bundle=DIR` names.
+pub(crate) fn support_directory(selection: &crate::Selection) -> Option<&Path> {
+    selection.support_dir.as_deref().or_else(|| {
+        selection
+            .resources
+            .iter()
+            .find(|resource| resource.logical_id.as_str() == SUPPORT_BUNDLE)
+            .map(|resource| resource.path.as_path())
+    })
+}
+
+/// Refuse a binding that none of the selected capabilities reads.
+pub(crate) fn refuse_unused(
+    bindings: &[ResourceBindingV3],
+    mut capabilities: impl Iterator<Item = &'static str>,
+) -> Result<()> {
+    let parses = capabilities.any(|id| id == SUPPORT_BUNDLE_PARSER);
+    match bindings
+        .iter()
+        .find(|binding| !(parses && binding.logical_id.as_str() == SUPPORT_BUNDLE))
+    {
+        Some(binding) => Err(CliError::rejected(format!(
+            "no selected capability uses the resource {}",
+            binding.logical_id
+        ))),
+        None => Ok(()),
+    }
 }
 
 fn with_support_directory(
@@ -92,7 +121,7 @@ fn with_support_directory(
 ) -> Vec<ResourceArgument> {
     if let Some(path) = support_dir {
         arguments.push(ResourceArgument {
-            logical_id: LogicalResourceId::new("support_bundle").expect("static resource ID"),
+            logical_id: LogicalResourceId::new(SUPPORT_BUNDLE).expect("static resource ID"),
             path: path.to_path_buf(),
         });
     }
@@ -148,7 +177,7 @@ fn resource_digest(
     argument: &ResourceArgument,
 ) -> Result<(ResourceKind, Sha256Digest, u64)> {
     if metadata.is_file() {
-        return file_digest(path, metadata, argument);
+        return file_digest(path, argument);
     }
     if metadata.is_dir() {
         let (digest, size_bytes) = bind_directory(path)?;
@@ -162,7 +191,6 @@ fn resource_digest(
 
 fn file_digest(
     path: &Path,
-    _metadata: &fs::Metadata,
     argument: &ResourceArgument,
 ) -> Result<(ResourceKind, Sha256Digest, u64)> {
     let hash = baselineops_windows::hash_bounded_file_no_follow(path, MAX_RESOURCE_BYTES)

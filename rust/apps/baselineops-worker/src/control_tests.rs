@@ -291,5 +291,5 @@ fn successful_outcome_also_gets_bounded_delivery_time() {
     let deadline = Instant::now();
     let (_, delivery) = recover_finished(Ok(result), &results, deadline).unwrap();
     assert!(delivery > deadline + Duration::from_secs(9));
-    assert!(delivery <= Instant::now() + RESULT_DELIVERY);
+    assert!(delivery <= Instant::now() + RESULT_DELIVERY_GRACE);
 }

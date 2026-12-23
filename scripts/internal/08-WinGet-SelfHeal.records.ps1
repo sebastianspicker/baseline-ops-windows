@@ -82,22 +82,6 @@ function Get-PrivateSourceResultMetadata {
   return @{ Name = $Name; Type = $Type; Endpoint = '[not recorded]' }
 }
 
-function Get-Config {
-  [CmdletBinding()]
-  param([string]$Path)
-  try {
-    $sanitized = Sanitize-Path -Path $Path -MustExist
-    if ($sanitized) {
-      $configItem = Get-Item -LiteralPath $sanitized -Force -ErrorAction Stop
-      if ($configItem.Length -gt 1MB) { throw 'Configuration file exceeds the 1 MiB size limit.' }
-      return Get-BoundedUtf8FileContent -Path $sanitized -MaximumBytes 1048576 | ConvertFrom-Json
-    }
-  } catch {
-    Write-Verbose ("WinGet config read failed: {0}" -f $_.Exception.Message)
-  }
-  return $null
-}
-
 function Get-NestedPropValue {
   [CmdletBinding()]
   param(

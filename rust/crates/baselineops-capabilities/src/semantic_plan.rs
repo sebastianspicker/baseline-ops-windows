@@ -216,7 +216,7 @@ fn smb_encryption(parameters: &Value, observed: &Value) -> Result<SemanticPlan, 
 fn powershell_logging(parameters: &Value, observed: &Value) -> Result<SemanticPlan, String> {
     Ok(SemanticPlan::PowerShellLogging(
         policy::build_powershell_logging_plan(
-            decode(observed)?,
+            observation(observed)?,
             policy::resolve_powershell_logging_desired_state(&decode(parameters)?)?,
         )?,
     ))
@@ -224,7 +224,7 @@ fn powershell_logging(parameters: &Value, observed: &Value) -> Result<SemanticPl
 fn firewall_logging(parameters: &Value, observed: &Value) -> Result<SemanticPlan, String> {
     Ok(SemanticPlan::FirewallLogging(
         policy::build_firewall_logging_plan(
-            decode(observed)?,
+            observation(observed)?,
             policy::resolve_firewall_logging_desired_state(&decode(parameters)?)?,
         )?,
     ))
@@ -249,7 +249,7 @@ fn observation<T: DeserializeOwned>(value: &Value) -> Result<T, String> {
 
 fn office_browser(parameters: &Value, observed: &Value) -> Result<SemanticPlan, String> {
     let plan = policy::build_office_browser_plan(
-        decode(observed)?,
+        observation(observed)?,
         policy::resolve_office_browser_desired_state(&decode(parameters)?)?,
     );
     if plan
@@ -264,7 +264,7 @@ fn office_browser(parameters: &Value, observed: &Value) -> Result<SemanticPlan, 
 
 fn windows_update(parameters: &Value, observed: &Value) -> Result<SemanticPlan, String> {
     let plan = policy::build_windows_update_plan(
-        decode(observed)?,
+        observation(observed)?,
         policy::resolve_windows_update_desired_state(&decode(parameters)?)?,
     );
     if plan

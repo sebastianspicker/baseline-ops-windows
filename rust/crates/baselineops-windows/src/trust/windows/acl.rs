@@ -1,44 +1,24 @@
 use super::handle_path::OpenedPath;
 use crate::PlatformError;
+use crate::trust::ace::{
+    ACCESS_ACE_PREFIX_SIZE, ACL_HEADER_SIZE, SID_HEADER_SIZE, WriterPolicy, grants_any_right,
+    grants_forbidden_right, read_u16, sid_length, trust_error, walk_acl_aces,
+};
 use std::ffi::c_void;
 use std::mem::{align_of, size_of};
 use windows::Win32::Foundation::{HLOCAL, LocalFree};
-use windows::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
+use windows::Win32::Security::Authorization::{
+    GetSecurityInfo, SE_FILE_OBJECT, SE_OBJECT_TYPE, SE_REGISTRY_KEY,
+};
 use windows::Win32::Security::{
     ACL, DACL_SECURITY_INFORMATION, EqualSid, GetSecurityDescriptorControl,
     GetSecurityDescriptorLength, IsValidSecurityDescriptor, OWNER_SECURITY_INFORMATION,
     PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED,
 };
-use windows::Win32::Storage::FileSystem::{
-    DELETE, FILE_APPEND_DATA, FILE_DELETE_CHILD, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA,
-    FILE_WRITE_EA, WRITE_DAC, WRITE_OWNER,
-};
 use windows::core::{PCWSTR, w};
 
-const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
-const ACCESS_DENIED_ACE_TYPE: u8 = 1;
 const TRUSTED_INSTALLER_SID: &str =
     "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
-const GENERIC_ALL: u32 = 0x1000_0000;
-const GENERIC_WRITE: u32 = 0x4000_0000;
-// READ_CONTROL and FILE_EXECUTE/FILE_TRAVERSE are not mutation rights.
-const WRITE_OR_REPLACE_MASK: u32 = DELETE.0
-    | WRITE_DAC.0
-    | WRITE_OWNER.0
-    | FILE_WRITE_DATA.0
-    | FILE_APPEND_DATA.0
-    | FILE_WRITE_EA.0
-    | FILE_DELETE_CHILD.0
-    | FILE_WRITE_ATTRIBUTES.0
-    | GENERIC_ALL
-    | GENERIC_WRITE;
-const ACL_HEADER_SIZE: usize = 8;
-const ACE_HEADER_SIZE: usize = 4;
-const ACCESS_ACE_PREFIX_SIZE: usize = 8;
-const SID_HEADER_SIZE: usize = 8;
-const SID_SUBAUTHORITY_SIZE: usize = 4;
-const SID_REVISION: u8 = 1;
-const SID_MAX_SUBAUTHORITIES: usize = 15;
 const DWORD_ALIGNMENT: usize = align_of::<u32>();
 
 pub(super) struct TrustedSids {
@@ -114,17 +94,32 @@ pub(super) fn verify_handle_acl(
     require_protected_dacl: bool,
 ) -> Result<(), PlatformError> {
     let descriptor = SecurityDescriptor::for_handle(handle)?;
-    if !trusted_sids.contains(descriptor.owner) {
-        return Err(trust_error(
-            "protected path owner is not SYSTEM, Administrators, or TrustedInstaller",
-        ));
-    }
     if require_protected_dacl && !descriptor.dacl_protected()? {
         return Err(trust_error(
             "protected root DACL is not protected from inheritance",
         ));
     }
-    descriptor.reject_untrusted_writers(trusted_sids)
+    descriptor.verify_writers(trusted_sids, WriterPolicy::NoWrite)
+}
+
+/// Accepts the stock access list of `C:\ProgramData`, where users may create new children.
+/// Everything below it needs [`verify_object_acl`].
+pub(super) fn verify_program_data_acl(
+    program_data: &OpenedPath,
+    trusted_sids: &TrustedSids,
+) -> Result<(), PlatformError> {
+    SecurityDescriptor::for_handle(program_data.handle())?
+        .verify_writers(trusted_sids, WriterPolicy::NoReplace)
+}
+
+/// Accepts a registry key when a trusted account owns it and no other account holds `rights`.
+/// Reads the raw access list, so inherited entries count as well.
+pub(crate) fn verify_registry_writers(
+    key: windows::Win32::Foundation::HANDLE,
+    rights: u32,
+) -> Result<(), PlatformError> {
+    SecurityDescriptor::read(key, SE_REGISTRY_KEY)?
+        .verify_entries(&TrustedSids::new()?, |ace| grants_any_right(ace, rights))
 }
 
 struct SecurityDescriptor {
@@ -136,7 +131,14 @@ struct SecurityDescriptor {
 
 impl SecurityDescriptor {
     fn for_handle(handle: windows::Win32::Foundation::HANDLE) -> Result<Self, PlatformError> {
-        let (owner, dacl, descriptor) = security_info(handle)?;
+        Self::read(handle, SE_FILE_OBJECT)
+    }
+
+    fn read(
+        handle: windows::Win32::Foundation::HANDLE,
+        object_type: SE_OBJECT_TYPE,
+    ) -> Result<Self, PlatformError> {
+        let (owner, dacl, descriptor) = security_info(handle, object_type)?;
         let extent = DescriptorExtent::from_security_descriptor(descriptor)?;
         validate_sid_pointer(extent, owner)?;
         extent.bytes_at(dacl.cast(), size_of::<ACL>(), DWORD_ALIGNMENT)?;
@@ -148,9 +150,29 @@ impl SecurityDescriptor {
         })
     }
 
-    fn reject_untrusted_writers(&self, trusted_sids: &TrustedSids) -> Result<(), PlatformError> {
-        walk_acl_aces(self.acl_bytes()?, |ace_type, ace| {
-            reject_untrusted_writer(ace_type, ace, trusted_sids)
+    fn verify_writers(
+        &self,
+        trusted_sids: &TrustedSids,
+        policy: WriterPolicy,
+    ) -> Result<(), PlatformError> {
+        self.verify_entries(trusted_sids, |ace| grants_forbidden_right(ace, policy))
+    }
+
+    fn verify_entries(
+        &self,
+        trusted_sids: &TrustedSids,
+        is_forbidden: impl Fn(&[u8]) -> Result<bool, PlatformError>,
+    ) -> Result<(), PlatformError> {
+        if !trusted_sids.contains(self.owner) {
+            return Err(trust_error(
+                "protected object owner is not SYSTEM, Administrators, or TrustedInstaller",
+            ));
+        }
+        walk_acl_aces(self.acl_bytes()?, |ace| {
+            if is_forbidden(ace)? {
+                require_trusted_account(ace, trusted_sids)?;
+            }
+            Ok(())
         })
     }
 
@@ -169,6 +191,7 @@ impl SecurityDescriptor {
 
 fn security_info(
     handle: windows::Win32::Foundation::HANDLE,
+    object_type: SE_OBJECT_TYPE,
 ) -> Result<(PSID, *mut ACL, PSECURITY_DESCRIPTOR), PlatformError> {
     let mut owner = PSID::default();
     let mut dacl = std::ptr::null_mut();
@@ -176,7 +199,7 @@ fn security_info(
     let status = unsafe {
         GetSecurityInfo(
             handle,
-            SE_FILE_OBJECT,
+            object_type,
             OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
             Some(&raw mut owner),
             None,
@@ -203,16 +226,7 @@ impl SecurityDescriptor {
     }
 }
 
-fn reject_untrusted_writer(
-    ace_type: u8,
-    ace: &[u8],
-    trusted_sids: &TrustedSids,
-) -> Result<(), PlatformError> {
-    if ace_type != ACCESS_ALLOWED_ACE_TYPE
-        || read_u32(ace, ACE_HEADER_SIZE)? & WRITE_OR_REPLACE_MASK == 0
-    {
-        return Ok(());
-    }
+fn require_trusted_account(ace: &[u8], trusted_sids: &TrustedSids) -> Result<(), PlatformError> {
     let sid = PSID(
         ace.as_ptr()
             .wrapping_add(ACCESS_ACE_PREFIX_SIZE)
@@ -289,249 +303,19 @@ fn validate_sid_pointer(extent: DescriptorExtent, sid: PSID) -> Result<(), Platf
     Ok(())
 }
 
-fn walk_acl_aces(
-    acl: &[u8],
-    mut visitor: impl FnMut(u8, &[u8]) -> Result<(), PlatformError>,
-) -> Result<(), PlatformError> {
-    let ace_count = validated_acl_header(acl)?;
-    let mut offset = ACL_HEADER_SIZE;
-    for _ in 0..ace_count {
-        let (ace, end) = bounded_ace(acl, offset)?;
-        let ace_type = ace[0];
-        reject_unsupported_ace(ace_type)?;
-        validate_sid_bytes(&ace[ACCESS_ACE_PREFIX_SIZE..])?;
-        visitor(ace_type, ace)?;
-        offset = end;
-    }
-    Ok(())
-}
-
-fn validated_acl_header(acl: &[u8]) -> Result<usize, PlatformError> {
-    if acl.len() < ACL_HEADER_SIZE {
-        return Err(trust_error("DACL is smaller than its required header"));
-    }
-    if usize::from(read_u16(acl, 2)?) != acl.len() {
-        return Err(trust_error("DACL extent does not match its declared size"));
-    }
-    Ok(usize::from(read_u16(acl, 4)?))
-}
-
-fn bounded_ace(acl: &[u8], offset: usize) -> Result<(&[u8], usize), PlatformError> {
-    let header = ace_header(acl, offset)?;
-    let ace_length = validated_ace_length(header)?;
-    let end = ace_end(offset, ace_length)?;
-    let ace = acl
-        .get(offset..end)
-        .ok_or_else(|| trust_error("DACL ACE exceeds the declared DACL size"))?;
-    Ok((ace, end))
-}
-
-fn validated_ace_length(header: &[u8]) -> Result<usize, PlatformError> {
-    let ace_length = usize::from(read_u16(header, 2)?);
-    if ace_length < ACCESS_ACE_PREFIX_SIZE || !ace_length.is_multiple_of(DWORD_ALIGNMENT) {
-        return Err(trust_error("DACL ACE has an invalid size or alignment"));
-    }
-    Ok(ace_length)
-}
-
-fn ace_header(acl: &[u8], offset: usize) -> Result<&[u8], PlatformError> {
-    let end = offset
-        .checked_add(ACE_HEADER_SIZE)
-        .ok_or_else(|| trust_error("DACL ACE offset overflows this process"))?;
-    acl.get(offset..end)
-        .ok_or_else(|| trust_error("DACL ACE header exceeds the declared DACL size"))
-}
-
-fn ace_end(offset: usize, ace_length: usize) -> Result<usize, PlatformError> {
-    offset
-        .checked_add(ace_length)
-        .ok_or_else(|| trust_error("DACL ACE size overflows this process"))
-}
-
-fn reject_unsupported_ace(ace_type: u8) -> Result<(), PlatformError> {
-    if ace_type != ACCESS_ALLOWED_ACE_TYPE && ace_type != ACCESS_DENIED_ACE_TYPE {
-        return Err(trust_error(
-            "DACL contains an unsupported ACE type; cannot prove writer policy",
-        ));
-    }
-    Ok(())
-}
-
-fn validate_sid_bytes(sid: &[u8]) -> Result<(), PlatformError> {
-    let sid_length = sid_length(sid)?;
-    if sid_length > sid.len() {
-        return Err(trust_error("DACL ACE SID exceeds the declared ACE size"));
-    }
-    Ok(())
-}
-
-fn sid_length(sid: &[u8]) -> Result<usize, PlatformError> {
-    let header = sid_header(sid)?;
-    if header[0] != SID_REVISION {
-        return Err(trust_error("SID has an unsupported revision"));
-    }
-    let subauthorities = usize::from(header[1]);
-    if subauthorities > SID_MAX_SUBAUTHORITIES {
-        return Err(trust_error("SID has too many subauthorities"));
-    }
-    sid_size(subauthorities)
-}
-
-fn sid_header(sid: &[u8]) -> Result<&[u8], PlatformError> {
-    sid.get(..SID_HEADER_SIZE)
-        .ok_or_else(|| trust_error("SID is smaller than its required header"))
-}
-
-fn sid_size(subauthorities: usize) -> Result<usize, PlatformError> {
-    let suffix = subauthorities
-        .checked_mul(SID_SUBAUTHORITY_SIZE)
-        .ok_or_else(|| trust_error("SID size overflows this process"))?;
-    SID_HEADER_SIZE
-        .checked_add(suffix)
-        .ok_or_else(|| trust_error("SID size overflows this process"))
-}
-
-fn read_u16(bytes: &[u8], offset: usize) -> Result<u16, PlatformError> {
-    let value = bytes
-        .get(
-            offset..offset.checked_add(size_of::<u16>()).ok_or_else(|| {
-                trust_error("security descriptor field offset overflows this process")
-            })?,
-        )
-        .ok_or_else(|| trust_error("security descriptor field exceeds its declared extent"))?;
-    Ok(u16::from_le_bytes([value[0], value[1]]))
-}
-
-fn read_u32(bytes: &[u8], offset: usize) -> Result<u32, PlatformError> {
-    let value = bytes
-        .get(
-            offset..offset.checked_add(size_of::<u32>()).ok_or_else(|| {
-                trust_error("security descriptor field offset overflows this process")
-            })?,
-        )
-        .ok_or_else(|| trust_error("security descriptor field exceeds its declared extent"))?;
-    Ok(u32::from_le_bytes([value[0], value[1], value[2], value[3]]))
-}
-
 impl Drop for SecurityDescriptor {
     fn drop(&mut self) {
         let _ = unsafe { LocalFree(Some(HLOCAL(self.descriptor.0))) };
     }
 }
 
-fn trust_error(reason: &str) -> PlatformError {
-    PlatformError::TrustFailure(reason.into())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn valid_acl() -> Vec<u8> {
-        let mut acl = vec![0_u8; ACL_HEADER_SIZE];
-        acl[2..4].copy_from_slice(&24_u16.to_le_bytes());
-        acl[4..6].copy_from_slice(&1_u16.to_le_bytes());
-        acl.extend_from_slice(&[
-            ACCESS_ALLOWED_ACE_TYPE,
-            0,
-            16,
-            0,
-            0,
-            0,
-            0,
-            0,
-            SID_REVISION,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-        ]);
-        acl
-    }
-
-    #[test]
-    fn write_mask_covers_content_and_security_descriptor_replacement() {
-        assert_ne!(WRITE_OR_REPLACE_MASK & 0x0000_0002, 0);
-        assert_ne!(WRITE_OR_REPLACE_MASK & 0x0001_0000, 0);
-        assert_ne!(WRITE_OR_REPLACE_MASK & 0x0004_0000, 0);
-        assert_ne!(WRITE_OR_REPLACE_MASK & 0x0008_0000, 0);
-        assert_ne!(WRITE_OR_REPLACE_MASK & GENERIC_WRITE, 0);
-        assert_ne!(WRITE_OR_REPLACE_MASK & GENERIC_ALL, 0);
-    }
-
-    #[test]
-    fn ordinary_read_and_traverse_rights_are_not_writers() {
-        use windows::Win32::Storage::FileSystem::{
-            FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, READ_CONTROL,
-        };
-        for rights in [READ_CONTROL.0, FILE_GENERIC_READ.0, FILE_GENERIC_EXECUTE.0] {
-            assert_eq!(WRITE_OR_REPLACE_MASK & rights, 0);
-        }
-    }
-
-    #[test]
-    fn every_content_and_directory_mutation_right_is_still_rejected() {
-        use windows::Win32::Storage::FileSystem::{
-            FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_GENERIC_WRITE,
-        };
-        for rights in [
-            FILE_WRITE_DATA.0,
-            FILE_APPEND_DATA.0,
-            FILE_WRITE_EA.0,
-            FILE_DELETE_CHILD.0,
-            FILE_WRITE_ATTRIBUTES.0,
-            DELETE.0,
-            WRITE_DAC.0,
-            WRITE_OWNER.0,
-            FILE_ADD_FILE.0,
-            FILE_ADD_SUBDIRECTORY.0,
-            FILE_GENERIC_WRITE.0,
-        ] {
-            assert_ne!(WRITE_OR_REPLACE_MASK & rights, 0);
-        }
-    }
-
     #[test]
     fn trustedinstaller_sid_is_fixed_service_identity() {
         assert!(TRUSTED_INSTALLER_SID.starts_with("S-1-5-80-"));
-    }
-
-    #[test]
-    fn acl_walker_accepts_a_fully_bounded_allowed_ace() {
-        let acl = valid_acl();
-        let mut observed = 0;
-        walk_acl_aces(&acl, |ace_type, ace| {
-            assert_eq!(ace_type, ACCESS_ALLOWED_ACE_TYPE);
-            assert_eq!(read_u32(ace, ACE_HEADER_SIZE)?, 0);
-            observed += 1;
-            Ok(())
-        })
-        .expect("well-formed ACL must be accepted");
-        assert_eq!(observed, 1);
-    }
-
-    #[test]
-    fn acl_walker_rejects_ace_that_does_not_contain_a_complete_sid() {
-        let mut acl = valid_acl();
-        acl[ACL_HEADER_SIZE + 9] = 15;
-        assert!(walk_acl_aces(&acl, |_, _| Ok(())).is_err());
-    }
-
-    #[test]
-    fn acl_walker_rejects_truncated_and_unsupported_aces() {
-        let mut truncated = valid_acl();
-        truncated[ACL_HEADER_SIZE + 2..ACL_HEADER_SIZE + 4].copy_from_slice(&8_u16.to_le_bytes());
-        truncated.truncate(ACL_HEADER_SIZE + 8);
-        let truncated_size = u16::try_from(truncated.len()).expect("test ACL fits a u16");
-        truncated[2..4].copy_from_slice(&truncated_size.to_le_bytes());
-        assert!(walk_acl_aces(&truncated, |_, _| Ok(())).is_err());
-
-        let mut unsupported = valid_acl();
-        unsupported[ACL_HEADER_SIZE] = 0x42;
-        assert!(walk_acl_aces(&unsupported, |_, _| Ok(())).is_err());
     }
 
     #[test]

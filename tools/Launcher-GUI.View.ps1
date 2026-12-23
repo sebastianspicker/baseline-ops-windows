@@ -56,7 +56,7 @@ $script:txtRoot.Text = $script:DefaultRoot
 $script:txtRoot.Dock = 'Fill'
 $script:txtRoot.AccessibleName = 'Kit location'
 $script:txtRoot.AccessibleDescription = 'Folder containing the scripts directory and launcher runners.'
-$script:lblRoot.Add_Click({ $script:txtRoot.Focus() })
+$script:lblRoot.Add_Click({ [void]$script:txtRoot.Focus() })
 $script:btnBrowseRoot = Get-ButtonControl -Text '&Browse kit…' -AccessibleName 'Browse for kit location'
 $script:btnRefresh = Get-ButtonControl -Text '&Refresh' -AccessibleName 'Refresh kit and script catalog'
 $script:lblEnvironment = Get-LabelControl -Text 'Not validated.' -AccessibleName 'Environment validation status'
@@ -368,7 +368,8 @@ function Update-LauncherVisibleOutput {
 
 function Update-LauncherElapsedStatus {
   if ($script:State -in @('Running', 'Stopping', 'Validating') -and $null -ne $script:RunStarted) {
-    $script:statusLabel.Text = "$($script:State) - $(((Get-Date) - $script:RunStarted).ToString('hh\:mm\:ss')) elapsed"
+    $detail = if ([string]::IsNullOrWhiteSpace($script:StateDetail)) { '' } else { " - $($script:StateDetail)" }
+    $script:statusLabel.Text = "$($script:State)$detail - $(((Get-Date) - $script:RunStarted).ToString('hh\:mm\:ss')) elapsed"
   }
 }
 
@@ -416,14 +417,19 @@ $script:txtProfile.Add_TextChanged({ $script:ProfileSummary = $null; Write-Profi
 function Register-LauncherValidationEvents {
 $script:btnValidateProfile.Add_Click({
     $script:errorProvider.SetError($script:txtProfile, '')
-    if (-not (Test-LauncherKitRoot -RootPath $script:txtRoot.Text.Trim())) { $script:errorProvider.SetError($script:txtRoot, 'Select a valid kit root before validating a profile.'); $script:txtRoot.Focus(); return }
-    if (-not (Test-Path -LiteralPath $script:txtProfile.Text.Trim() -PathType Leaf)) { $script:errorProvider.SetError($script:txtProfile, 'Select an existing profile JSON file.'); $script:txtProfile.Focus(); return }
+    if (-not (Test-LauncherKitRoot -RootPath $script:txtRoot.Text.Trim())) { $script:errorProvider.SetError($script:txtRoot, 'Select a valid kit root before validating a profile.'); [void]$script:txtRoot.Focus(); return }
+    if (-not (Test-Path -LiteralPath $script:txtProfile.Text.Trim() -PathType Leaf)) { $script:errorProvider.SetError($script:txtProfile, 'Select an existing profile JSON file.'); [void]$script:txtProfile.Focus(); return }
     try {
       $manifest = ConvertTo-LauncherManifest -Operation validate-profile -Root $script:txtRoot.Text.Trim() -Target $script:txtProfile.Text.Trim()
       Initialize-RunArtifact
       Add-LauncherLine "[VALIDATE] $($script:txtProfile.Text.Trim())"
       Invoke-LauncherProcess -Manifest $manifest -Purpose validation
-    } catch { $script:errorProvider.SetError($script:txtProfile, $_.Exception.Message); Write-LauncherState Failed 'Could not start validation' }
+    } catch {
+      $script:errorProvider.SetError($script:txtProfile, $_.Exception.Message)
+      Add-LauncherLine "ERROR: Could not start validation: $($_.Exception.Message)"
+      Write-LauncherState Failed 'Could not start validation'
+      Close-RunArtifact
+    }
   })
 }
 
@@ -440,9 +446,16 @@ function Set-LauncherRemediationButton {
   if ($script:rbRemediate.Checked) { $script:btnRun.Text = 'Review and run remediation…'; $script:btnRun.AccessibleName = 'Review and run remediation' }
 }
 
+function Get-LauncherStopQuestion {
+  # Asks about the work that is running, not about the mode that is selected now.
+  if ($script:CurrentOperation -eq 'validation') { return 'Stop this profile validation?' }
+  if ($script:CurrentMode -eq 'Remediate') { return 'Stop this remediation run? Completed changes are not rolled back. Rerun Audit afterward to establish final state.' }
+  return 'Stop this audit run?'
+}
+
 function Request-LauncherStopFromUi {
   if ($null -eq $script:CurrentProcess) { return }
-  $message = if ((Get-EffectiveMode) -eq 'Remediate') { 'Stop this remediation run? Completed changes are not rolled back. Rerun Audit afterward to establish final state.' } else { 'Stop this audit run?' }
+  $message = Get-LauncherStopQuestion
   if ([System.Windows.Forms.MessageBox]::Show($script:form, $message, 'Stop active run', 'YesNo', 'Warning', 'Button2') -eq 'Yes') { [void](Request-LauncherProcessStop -Detail 'Waiting for process-tree termination…') }
 }
 
@@ -471,28 +484,27 @@ $script:btnSave.Add_Click({
         [System.Windows.Forms.MessageBox]::Show($script:form, "Captured output saved to:`r`n$($dialog.FileName)`r`n`r`nThe log is capped at 25 MiB and may contain sensitive endpoint evidence. Review it before sharing.", 'Save captured output', 'OK', 'Information') | Out-Null
       } catch {
         $script:errorProvider.SetError($script:btnSave, "Could not save output: $($_.Exception.Message)")
-        $script:btnSave.Focus()
+        [void]$script:btnSave.Focus()
       }
     }
     $dialog.Dispose()
   })
 }
 
+function Confirm-LauncherClose {
+  param($ClosingEvent)
+  if ($null -eq $script:CurrentProcess -or $script:CloseAfterStop) { return }
+  $choice = [System.Windows.Forms.MessageBox]::Show($script:form, 'Stop the active run and close after the worker reaches a terminal state? Select No to keep the launcher open.', 'Active run', 'YesNo', 'Warning', 'Button2')
+  $ClosingEvent.Cancel = $true
+  if ($choice -ne 'Yes') { return }
+  # The run can end while the question is open. Then there is nothing to stop, and the window closes now.
+  if ($null -eq $script:CurrentProcess) { $ClosingEvent.Cancel = $false; return }
+  $script:CloseAfterStop = $true
+  if (-not (Request-LauncherProcessStop -Detail 'Stopping process tree before close…')) { $script:CloseAfterStop = $false }
+}
+
 function Register-LauncherLifecycleEvents {
-$script:form.Add_FormClosing({
-    param($closingForm, $closingEvent)
-    [void]$closingForm
-    if ($null -ne $script:CurrentProcess -and -not $script:CloseAfterStop) {
-      $choice = [System.Windows.Forms.MessageBox]::Show($script:form, 'Stop the active run and close after the worker reaches a terminal state? Select No to keep the launcher open.', 'Active run', 'YesNo', 'Warning', 'Button2')
-      $closingEvent.Cancel = $true
-      if ($choice -eq 'Yes') {
-        $script:CloseAfterStop = $true
-        if (-not (Request-LauncherProcessStop -Detail 'Stopping process tree before close…')) {
-          $script:CloseAfterStop = $false
-        }
-      }
-    }
-  })
+$script:form.Add_FormClosing({ param($closingForm, $closingEvent) [void]$closingForm; Confirm-LauncherClose -ClosingEvent $closingEvent })
 $script:form.Add_FormClosed({
     $script:outputTimer.Stop(); $script:outputTimer.Dispose()
     Close-RunArtifact

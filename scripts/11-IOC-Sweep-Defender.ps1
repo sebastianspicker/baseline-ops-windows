@@ -3,20 +3,22 @@
 .SYNOPSIS
   Sweeps the local Windows host for IOC indicators, optional Defender scans, and optional evidence collection.
 .DESCRIPTION
-  Loads an IOC catalog from -CatalogPath, ConfigPath -> IOC.CatalogPath, or built-in defaults. Checks files, file globs, registry values, services, scheduled tasks, processes, remote IPs, and DNS cache domains. Remediate mode applies catalog-requested non-destructive containment actions.
+  Loads an IOC catalog from -CatalogPath or from ConfigPath -> IOC.CatalogPath (local drive). Without one no indicator is configured and the result is WARN. A catalog that was given but cannot be used gives FAIL.
+  File and glob rules need a full path on a local drive. Checks files, file globs, registry values, services, scheduled tasks, processes, remote IPs, and DNS cache domains. Audit changes nothing on the machine. Remediate mode applies catalog-requested containment (stop or disable services, disable tasks, remove registry values after saving them) and starts a Defender scan if one is asked for.
 .PARAMETER CatalogPath
   Path to an IOC catalog JSON file.
 .PARAMETER ConfigPath
   Configuration JSON that can provide IOC.CatalogPath.
 .PARAMETER ScanType
-  Defender scan type: Full, Quick, or None.
+  Defender scan type: Full, Quick, or None (default). A scan runs only with -Mode Remediate, after the indicator checks, and can quarantine or delete files. In Audit it gives a finding instead.
 .PARAMETER CustomScanPaths
-  Defender custom scan paths used when ScanType is None.
+  Defender custom scan paths used when ScanType is None. Like other scans they run only with -Mode Remediate.
 .PARAMETER CollectEvidence
-  Copy matched files and export matched registry keys into the built-in evidence directory.
+  Copy matched files and export matched registry keys into
+  %ProgramData%\BaselineOpsForWindows\Evidence\IOC-Sweep. The proof file is written there too.
   Catalog EvidenceDir and Proof.OutFile values are ignored.
 .PARAMETER Strict
-  Treat a no-finding run as noteworthy for compliance/audit signaling.
+  Report FAIL instead of WARN for any open finding.
 .PARAMETER PassThru
   Emit the final proof object to the success pipeline.
 .PARAMETER Mode
@@ -32,15 +34,15 @@
 .OUTPUTS
   By default, none. With -PassThru, emits the structured proof object.
 .NOTES
-  Process exit codes: 0 = OK, 2 = WARN, 1 = FAIL. Evidence collection failures are recorded in Proof.Errors.
+  Process exit codes: 0 = OK, 2 = WARN, 1 = FAIL. Indicator matches and failed reads give FAIL. Evidence collection failures are recorded in Proof.Errors.
 .EXAMPLE
   .\11-IOC-Sweep-Defender.ps1
 .EXAMPLE
   .\11-IOC-Sweep-Defender.ps1 -CatalogPath $CatalogPath -CollectEvidence
 .EXAMPLE
-  .\11-IOC-Sweep-Defender.ps1 -ScanType Quick
+  .\11-IOC-Sweep-Defender.ps1 -CatalogPath $CatalogPath -Mode Remediate -ScanType Quick
 .EXAMPLE
-  .\11-IOC-Sweep-Defender.ps1 -ScanType None -CustomScanPaths "C:\Temp","C:\Users\Public" -CollectEvidence
+  .\11-IOC-Sweep-Defender.ps1 -CatalogPath $CatalogPath -Mode Remediate -CustomScanPaths "C:\Temp","C:\Users\Public" -CollectEvidence
 .EXAMPLE
   .\11-IOC-Sweep-Defender.ps1 -Mode Remediate -Strict
 .EXAMPLE
@@ -51,7 +53,7 @@
 param(
   [string]$CatalogPath,
   [switch]$CollectEvidence,
-  [ValidateSet('Quick','Full','None')] [string]$ScanType = 'Full',
+  [ValidateSet('Quick','Full','None')] [string]$ScanType = 'None',
   [string[]]$CustomScanPaths,
   [switch]$Strict,
   [string]$ConfigPath,
@@ -83,6 +85,7 @@ Import-Module (Join-Path $script:LibPath 'Evidence.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'External.psm1') -Force -DisableNameChecking
 Import-Module (Join-Path $script:LibPath 'JsonCatalog.psm1') -Force
 Import-Module (Join-Path $script:LibPath Serialization.psm1) -Force
+Import-Module (Join-Path $script:LibPath 'Validation.psm1') -Force
 $script:__V2Context = Initialize-V2Context -ScriptName '11-IOC-Sweep-Defender.ps1' -BoundParameters $PSBoundParameters `
   -Values @{ Mode = $Mode; ConfigPath = $ConfigPath; OutputFormat = $OutputFormat; OutputPath = $OutputPath; PassThru = $PassThru; Strict = $Strict; Quiet = $Quiet; NoColor = $NoColor; DeriveRemediate = $true }
 if ($script:__V2Context.Quiet) { $InformationPreference = 'SilentlyContinue'; $VerbosePreference = 'SilentlyContinue' }
@@ -106,11 +109,9 @@ Set-StrictMode -Version Latest
 # Sweep orchestration and terminal v2 contract
 # -----------------------------
 $script:IocRun = New-IocRunState -PublicCmdlet $PSCmdlet
-if (-not (Ensure-EventSource)) { Write-Warning 'EventSource could not be registered. EventLog tracing will be unavailable.' }
-Invoke-IocSweepWork
-$summaryState = Set-IocRunSummary
-Write-IocRunConsole -Summary $summaryState
-$resultToken = Get-IocResultToken -Summary $summaryState
+$null = Ensure-EventSource -Source 'IOC-Sweep-Defender' -Mode $Mode -WhatIf:$WhatIfPreference
+Invoke-IocSweep
+$resultToken = $script:IocRun.Token
 $v2Result = Get-V2ResultObject -ScriptName '11-IOC-Sweep-Defender.ps1' -Mode $Mode -Result $resultToken -Findings $script:IocRun.Findings.ToArray() -Summary $script:IocRun.Proof -Metadata @{}
 Write-ResultObject -ResultObject $v2Result -OutputFormat $OutputFormat -OutputPath $OutputPath
 if ($PassThru) { $v2Result }

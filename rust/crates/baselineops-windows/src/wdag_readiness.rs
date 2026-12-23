@@ -188,7 +188,7 @@ mod platform {
     use baselineops_capabilities::{Observation, WindowsEdition};
     use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
     use windows::Win32::System::Registry::{
-        HKEY, HKEY_LOCAL_MACHINE, KEY_READ, RegCloseKey, RegOpenKeyExW,
+        HKEY, HKEY_LOCAL_MACHINE, KEY_READ, RegCloseKey, RegOpenKeyExW, RegQueryInfoKeyW,
     };
     use windows::Win32::System::SystemInformation::{
         GetProductInfo, OS_PRODUCT_TYPE, PRODUCT_PRO_WORKSTATION, PRODUCT_PRO_WORKSTATION_N,
@@ -201,6 +201,7 @@ mod platform {
     const APP_HVSI: &str = r"SOFTWARE\Policies\Microsoft\AppHVSI";
 
     pub(super) fn audit_wdag_readiness() -> WdagReadinessObservation {
+        let (policy_configured, policy_value_count) = app_hvsi_key();
         WdagReadinessObservation {
             hyper_v: feature(HYPER_V_FEATURE),
             wdag: feature(WDAG_FEATURE),
@@ -208,7 +209,8 @@ mod platform {
             virtualization_firmware_enabled: Observation::Present(unsafe {
                 IsProcessorFeaturePresent(PF_VIRT_FIRMWARE_ENABLED).as_bool()
             }),
-            policy_configured: app_hvsi_key(),
+            policy_configured,
+            policy_value_count,
         }
     }
 
@@ -232,9 +234,11 @@ mod platform {
         }
     }
 
-    fn app_hvsi_key() -> Observation<bool> {
+    /// Presence of the policy key and the number of values under it.
+    fn app_hvsi_key() -> (Observation<bool>, Observation<u32>) {
         let path = APP_HVSI.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
         let mut key = HKEY::default();
+        // SAFETY: `path` is NUL-terminated and `key` receives the opened handle.
         let status = unsafe {
             RegOpenKeyExW(
                 HKEY_LOCAL_MACHINE,
@@ -245,18 +249,46 @@ mod platform {
             )
         };
         if status == ERROR_FILE_NOT_FOUND {
-            return Observation::Present(false);
+            return (Observation::Present(false), Observation::NotRun);
         }
         if status == ERROR_ACCESS_DENIED {
-            return Observation::AccessDenied;
+            return (Observation::AccessDenied, Observation::NotRun);
         }
         if status != ERROR_SUCCESS {
-            return Observation::Unparsed;
+            return (Observation::Unparsed, Observation::NotRun);
         }
+        let values = value_count(key);
+        // SAFETY: `key` was opened above and is closed exactly once.
         unsafe {
             let _ = RegCloseKey(key);
         }
-        Observation::Present(true)
+        (Observation::Present(true), values)
+    }
+
+    fn value_count(key: HKEY) -> Observation<u32> {
+        let mut values = 0_u32;
+        // SAFETY: `key` is open and the only output pointer is a live u32.
+        let status = unsafe {
+            RegQueryInfoKeyW(
+                key,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(&raw mut values),
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        if status == ERROR_SUCCESS {
+            Observation::Present(values)
+        } else {
+            Observation::Unparsed
+        }
     }
 }
 

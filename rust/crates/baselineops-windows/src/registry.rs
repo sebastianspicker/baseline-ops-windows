@@ -15,7 +15,7 @@ pub enum RegistryLocation {
     PowerShellScriptBlockLogging,
     /// Machine or user policy for module logging.
     PowerShellModuleLogging,
-    /// Machine or user policy for the bounded numbered module-name set.
+    /// Machine or user policy whose value names are the logged modules.
     PowerShellModuleNames,
 }
 /// Value names available through the allowlisted reader.
@@ -43,8 +43,6 @@ pub enum RegistryValueName {
     EnableScriptBlockInvocationLogging,
     /// Module logging policy.
     EnableModuleLogging,
-    /// Bounded numbered module-name value (1 through 64).
-    ModuleName(u16),
 }
 /// A normalized, bounded registry value.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -98,11 +96,11 @@ pub fn read_hkcu_value(
     platform::read_hkcu_value(location, name)
 }
 
-/// Enumerate every bounded numbered HKLM `ModuleNames` value completely.
+/// Read every value name of the HKLM `ModuleNames` key.
 /// # Errors
-/// Returns an error on an unsupported platform, native registry failure, malformed numbering, unsupported value type, or invalid UTF-16.
-pub fn list_hklm_module_names() -> Result<crate::powershell_logging::ModuleNamesRead, PlatformError>
-{
+/// Returns an error on an unsupported platform, native registry failure, or invalid UTF-16.
+pub fn list_hklm_module_names()
+-> Result<baselineops_capabilities::ModuleNamesSnapshot, PlatformError> {
     platform::list_hklm_module_names()
 }
 
@@ -130,9 +128,6 @@ const fn allowed_pair(location: RegistryLocation, name: RegistryValueName) -> bo
         ) | (
             RegistryLocation::PowerShellModuleLogging,
             RegistryValueName::EnableModuleLogging
-        ) | (
-            RegistryLocation::PowerShellModuleNames,
-            RegistryValueName::ModuleName(1..=64)
         )
     )
 }
@@ -145,9 +140,6 @@ const fn allowed_powershell_pair(location: RegistryLocation, name: RegistryValue
                 | RegistryLocation::PowerShellScriptBlockLogging
                 | RegistryLocation::PowerShellModuleLogging,
             _
-        ) | (
-            RegistryLocation::PowerShellModuleNames,
-            RegistryValueName::ModuleName(1..=64)
         )
     ) && allowed_pair(location, name)
 }
@@ -158,7 +150,7 @@ mod platform {
 
     #[rustfmt::skip] pub(super) fn read_hklm_value(_location: RegistryLocation, _name: RegistryValueName) -> Result<RegistryRead, PlatformError> { Err(PlatformError::UnsupportedPlatform) }
     #[rustfmt::skip] pub(super) fn read_hkcu_value(_location: RegistryLocation, _name: RegistryValueName) -> Result<RegistryRead, PlatformError> { Err(PlatformError::UnsupportedPlatform) }
-    #[rustfmt::skip] pub(super) fn list_hklm_module_names() -> Result<crate::powershell_logging::ModuleNamesRead, PlatformError> { Err(PlatformError::UnsupportedPlatform) }
+    #[rustfmt::skip] pub(super) fn list_hklm_module_names() -> Result<baselineops_capabilities::ModuleNamesSnapshot, PlatformError> { Err(PlatformError::UnsupportedPlatform) }
 }
 
 #[cfg(windows)]
@@ -346,19 +338,7 @@ mod platform {
                 "EnableScriptBlockInvocationLogging"
             }
             RegistryValueName::EnableModuleLogging => "EnableModuleLogging",
-            RegistryValueName::ModuleName(value) => module_name(value),
         }
-    }
-
-    fn module_name(value: u16) -> &'static str {
-        const NAMES: [&str; 64] = [
-            "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16",
-            "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30",
-            "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44",
-            "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58",
-            "59", "60", "61", "62", "63", "64",
-        ];
-        NAMES[usize::from(value - 1)]
     }
 
     fn wide(value: &str) -> Vec<u16> {

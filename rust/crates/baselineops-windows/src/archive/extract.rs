@@ -1,4 +1,4 @@
-use super::ArchivePolicy;
+use super::{ArchiveMember, ArchivePolicy};
 use crate::PlatformError;
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
@@ -16,6 +16,50 @@ pub(super) fn entries<R: Read + Seek>(
         extract_one(archive, index, destination, &mut validation, &mut extracted)?;
     }
     Ok(extracted)
+}
+
+pub(super) fn inspect<R: Read + Seek>(
+    archive: &mut zip::ZipArchive<R>,
+    policy: ArchivePolicy,
+) -> Result<Vec<ArchiveMember>, PlatformError> {
+    let mut validation = ArchiveValidation::new(policy);
+    let mut members = Vec::new();
+    for index in 0..archive.len() {
+        // Opening the member also refuses encryption and unknown compression methods.
+        let entry = archive
+            .by_index(index)
+            .map_err(|error| PlatformError::ArchiveRejected(error.to_string()))?;
+        let relative = validation.entry_path(&entry)?;
+        if !entry.is_dir() {
+            members.push(ArchiveMember {
+                index,
+                path: relative.to_string_lossy().replace('\\', "/"),
+                size_bytes: entry.size(),
+            });
+        }
+    }
+    reject_file_used_as_directory(&members, &validation.normalized_names)?;
+    Ok(members)
+}
+
+/// Extraction fails on such a pair by itself; reading in place has to look for it.
+fn reject_file_used_as_directory(
+    members: &[ArchiveMember],
+    names: &BTreeSet<String>,
+) -> Result<(), PlatformError> {
+    let conflict = members.iter().any(|member| {
+        let prefix = format!("{}/", member.path.to_lowercase());
+        names
+            .range(prefix.clone()..)
+            .next()
+            .is_some_and(|name| name.starts_with(&prefix))
+    });
+    if conflict {
+        return Err(PlatformError::ArchiveRejected(
+            "archive uses one path as a file and a directory".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn extract_one<R: Read + Seek>(
@@ -81,7 +125,8 @@ impl ArchiveValidation {
         let name = entry
             .name()
             .map_err(|error| PlatformError::ArchiveRejected(error.to_string()))?;
-        let relative = validate_entry_name(&name, self.policy.max_depth)?;
+        // Windows treats both separators alike; other hosts must apply the same rules.
+        let relative = validate_entry_name(&name.replace('\\', "/"), self.policy.max_depth)?;
         self.reject_duplicate_or_special(entry, &relative)?;
         if !entry.is_dir() {
             self.enforce_file_quotas(entry.size(), &relative)?;
@@ -170,7 +215,7 @@ fn write_entry<R: Read>(
     Ok(())
 }
 
-fn validate_entry_name(name: &str, max_depth: usize) -> Result<PathBuf, PlatformError> {
+pub(super) fn validate_entry_name(name: &str, max_depth: usize) -> Result<PathBuf, PlatformError> {
     reject_invalid_name(name)?;
     let (clean, depth) = normalized_components(name)?;
     if clean.as_os_str().is_empty() || depth > max_depth {

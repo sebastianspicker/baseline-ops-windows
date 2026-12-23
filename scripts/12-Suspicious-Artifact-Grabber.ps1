@@ -8,6 +8,9 @@
   directory, a JSON summary, and a ZIP bundle.
 
   Collection is normally gated by a trigger (registry value and/or file flag). Use -Force to run immediately.
+  After a checked ZIP the value HKLM:\SOFTWARE\IR\Grabber\Request is set to 0, also in Audit and without a prompt.
+  A trigger file is left in place and reported. With -WhatIf nothing is collected.
+  Unreadable sources are reported as findings or errors, not as "nothing found".
 
   The script is designed for two consumers at once:
   - Console: a colorized summary with optional Top-N suspicious items.
@@ -16,7 +19,8 @@
   Artifacts collected (high level):
   - Processes: PID, name, command line, executable path; optional SHA256 hashing; optional Authenticode info.
   - Network: TCP connections, listeners, UDP endpoints (best-effort), routing, IP configuration, DNS cache (best-effort).
-  - Scheduled Tasks: flattened CSV; optional XML export for suspicious tasks.
+  - Scheduled Tasks: flattened CSV; optional XML export for suspicious tasks. A validly signed Microsoft program
+    below ProgramData\Microsoft is not suspicious unless its arguments match a pattern.
   - WMI persistence: event filters, bindings, and multiple consumer types.
   - Autoruns: Run/RunOnce keys for HKLM and HKCU.
   - Samples (optional): copies selected executables into an evidence folder (size-limited and policy-controlled).
@@ -27,6 +31,8 @@
   OutputBase is constrained to the protected local evidence root
   C:\ProgramData\BaselineOpsForWindows\Evidence\IR-Grabber on Windows; remote, device,
   mapped-remote, and alternate local output roots are rejected.
+
+  Trigger.Registry cannot be changed: a catalog that names another key is rejected.
 
   If provided, it overrides the built-in defaults and must exist and parse successfully. Invalid explicit input fails
   before any collection begins.
@@ -54,8 +60,7 @@
   Note: hashing all processes increases runtime and I/O.
 
 .PARAMETER Strict
-  Makes the run more “fail loud” from an operational perspective by treating findings/errors as warnings for status/logging.
-  Data collection still follows best-effort behavior where applicable.
+  Treat warnings as failures. Data collection still follows best-effort behavior where applicable.
 
 .INPUTS
   None. This script does not accept pipeline input.
@@ -262,6 +267,9 @@ function Get-ArtifactResultToken {
   }
   else {
     'OK'
+  }
+  if ($token -eq 'WARN' -and $RunState.Strict) {
+    $token = 'FAIL'
   }
   return $token
 }

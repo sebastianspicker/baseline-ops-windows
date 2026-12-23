@@ -200,7 +200,10 @@ pub fn reobserve_profile(
                 parameters_digest: baselineops_domain::canonical_json_digest(&step.parameters)
                     .map_err(|error| error.to_string())?,
                 observed_at: now,
-                facts: BTreeMap::from([("native_result".into(), observer.observe(step)?)]),
+                facts: BTreeMap::from([(
+                    "native_result".into(),
+                    crate::result_bounds::bounded(observer.observe(step)?)?,
+                )]),
             },
         );
     }

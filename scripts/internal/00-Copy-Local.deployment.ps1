@@ -17,6 +17,10 @@ function Initialize-CopyLocalDeployment {
     [void](Resolve-CopyLocalDestinationBoundary -DestinationRoot $RunState.DestinationRoot)
     Assert-CopyLocalReplaceableDestination -DestinationRoot $RunState.DestinationRoot
   }
+  else {
+    [void](Assert-CopyLocalDestinationParent -DestinationRoot $RunState.DestinationRoot)
+  }
+  Assert-CopyLocalCloneArgument -RepoPath $RunState.RepoPath -StagingRoot (Get-CopyLocalStagingRoot)
   $RunState.stagingRoot = Initialize-CopyLocalStagingRoot
   $RunState.destinationLock = Enter-CopyLocalDestinationLock -DestinationRoot $RunState.DestinationRoot -StagingRoot $RunState.stagingRoot
   # RepoPath is claimed for cleanup only under the lock, and is validated before
@@ -56,7 +60,34 @@ function Copy-CopyLocalDeploymentStage {
   [void][System.IO.Directory]::CreateDirectory($RunState.deployStage)
   Copy-Item -LiteralPath $RunState.sourceScripts -Destination $RunState.deployStage -Recurse -Force
   Copy-Item -LiteralPath $RunState.sourceLib -Destination $RunState.deployStage -Recurse -Force
+  Assert-CopyLocalStagedTree -Source $RunState.sourceScripts -Staged (Join-Path $RunState.deployStage 'scripts')
+  Assert-CopyLocalStagedTree -Source $RunState.sourceLib -Staged (Join-Path $RunState.deployStage 'lib')
 
+}
+
+# Relative path -> SHA-256 of every file below a folder.
+function Get-CopyLocalTreeHash {
+  param([Parameter(Mandatory)][string]$Path)
+  $root = (Resolve-Path -LiteralPath $Path -ErrorAction Stop).ProviderPath
+  $hashes = @{}
+  foreach ($file in @(Get-ChildItem -LiteralPath $root -Recurse -File -Force -ErrorAction Stop)) {
+    $hashes[$file.FullName.Substring($root.Length)] = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256 -ErrorAction Stop).Hash
+  }
+  return $hashes
+}
+
+# The copy is what gets installed: it must equal the checked commit, and no file in it may be
+# writable for others (a folder can pass on access entries only to the files created in it).
+function Assert-CopyLocalStagedTree {
+  param([Parameter(Mandatory)][string]$Source, [Parameter(Mandatory)][string]$Staged)
+  $expected = Get-CopyLocalTreeHash -Path $Source
+  $copied = Get-CopyLocalTreeHash -Path $Staged
+  if ($copied.Count -ne $expected.Count -or @($expected.Keys | Where-Object { $copied[$_] -ne $expected[$_] }).Count -gt 0) {
+    throw "The copy in '$Staged' differs from the checked commit; nothing was installed."
+  }
+  foreach ($item in @(Get-ChildItem -LiteralPath $Staged -Recurse -Force -ErrorAction Stop)) {
+    Assert-CopyLocalDestinationAclTrust -Path $item.FullName
+  }
 }
 
 function Assert-CopyLocalCommitBoundary {
@@ -86,35 +117,49 @@ function Invoke-CopyLocalDeploymentSwap {
   param($RunState)
   $RunState.swaps = New-Object System.Collections.Generic.List[object]
   try {
+    Invoke-CopyLocalSwapOrRollback -RunState $RunState
+  }
+  catch {
+    if ($RunState.rollbackResidue.Count -gt 0) {
+      throw [System.InvalidOperationException]::new(
+        ("Deployment swap failed: {0} Rollback residue was retained; inspect the terminal result RollbackResidue data." -f $_.Exception.Message),
+        $_.Exception)
+    }
+    throw
+  }
+}
+
+function Invoke-CopyLocalSwapOrRollback {
+  param($RunState)
+  $completed = $false
+  try {
     foreach ($name in @('scripts', 'lib')) {
       $target = Join-Path $RunState.destinationResolved $name
       $incoming = Join-Path $RunState.deployStage $name
       $backup = Join-Path $RunState.destinationResolved ('.{0}.previous-{1}' -f $name, [guid]::NewGuid().ToString('N'))
       $hadExisting = Test-Path -LiteralPath $target
-      if ($hadExisting) {
-        Move-Item -LiteralPath $target -Destination $backup -ErrorAction Stop
-      }
+      # Recorded before the first rename, so that no interruption leaves a move without a record.
       [void]$RunState.swaps.Add([pscustomobject]@{ Target = $target
           Backup = $backup
           HadExisting = $hadExisting
           Installed = $false
         })
-      Move-Item -LiteralPath $incoming -Destination $target -ErrorAction Stop
+      if ($hadExisting) {
+        Move-Item -LiteralPath $target -Destination $backup -ErrorAction Stop
+      }
+      # Set before the rename: from here on, whatever stands at the target is the new version.
       $RunState.swaps[$RunState.swaps.Count - 1].Installed = $true
+      Move-Item -LiteralPath $incoming -Destination $target -ErrorAction Stop
     }
     Assert-CopyLocalCommittedDeployment -RunState $RunState
+    $completed = $true
   }
-  catch {
-    $swapError = $_
-    $RunState.rollbackResidue = @(Restore-CopyLocalDeploymentSwaps -Swaps $RunState.swaps)
-    if ($RunState.rollbackResidue.Count -gt 0) {
-      throw [System.InvalidOperationException]::new(
-        ("Deployment swap failed: {0} Rollback residue was retained; inspect the terminal result RollbackResidue data." -f $swapError.Exception.Message),
-        $swapError.Exception)
+  finally {
+    # Ctrl+C runs no catch block, only this one.
+    if (-not $completed) {
+      $RunState.rollbackResidue = @(Restore-CopyLocalDeploymentSwaps -Swaps $RunState.swaps)
     }
-    throw $swapError
   }
-
 }
 
 function Complete-CopyLocalDeployment {
@@ -124,12 +169,7 @@ function Complete-CopyLocalDeployment {
   $RunState.findings = @()
   $RunState.resultToken = 'OK'
   if ($RunState.backupResidue.Count -gt 0) {
-    $RunState.resultToken = if ($RunState.Strict) {
-      'FAIL'
-    }
-    else {
-      'WARN'
-    }
+    $RunState.resultToken = if ($RunState.Strict) { 'FAIL' } else { 'WARN' }
     $RunState.findings = @([pscustomobject]@{
         Code = 'COPY-LOCAL-BACKUP-CLEANUP-RESIDUE'
         Severity = 'Medium'

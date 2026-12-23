@@ -200,7 +200,33 @@ function Test-WingetSourcePresent {
   }
   $err = (($res.StdErr + "`n" + $res.StdOut).Trim())
   if (-not $err) { $err = "ExitCode=$($res.ExitCode)" }
+  # $null: the list itself failed, so nothing is known about this source.
+  if ($res2.ExitCode -ne 0) { return $null, $err }
   return $false, $err
+}
+
+function Get-WingetSourceAddress {
+  param([Parameter(Mandatory)][string]$WingetPath, [Parameter(Mandatory)][string]$Name)
+  # "source export" writes one JSON object per source; its "Arg" is the address.
+  $res = Invoke-Winget -WingetPath $WingetPath -WingetArgs @('source','export')
+  if ($res.ExitCode -ne 0) { return $null }
+  foreach ($match in [regex]::Matches([string]$res.StdOut, '\{[^{}]*\}')) {
+    try { $source = $match.Value | ConvertFrom-Json } catch { continue }
+    if ($source.PSObject.Properties['Name'] -and $source.PSObject.Properties['Arg'] -and $source.Name -eq $Name) { return [string]$source.Arg }
+  }
+  return $null
+}
+
+function Test-WingetSourceAddress {
+  param([Parameter(Mandatory)][string]$WingetPath, [Parameter(Mandatory)][string]$Name, [string]$Url)
+  # Without an expected address there is nothing to compare with.
+  if ([string]::IsNullOrWhiteSpace($Url)) { return $true, 'Present' }
+  $actual = Get-WingetSourceAddress -WingetPath $WingetPath -Name $Name
+  if (-not $actual) { return $false, 'Present, but its address could not be checked.' }
+  # [uri] lowercases scheme and host only; the path stays case-sensitive.
+  $same = ([string]([uri]$actual).AbsoluteUri).TrimEnd('/') -ceq ([string]([uri]$Url).AbsoluteUri).TrimEnd('/')
+  if (-not $same) { return $false, 'Present with a different address than -PrivateSourceUrl.' }
+  return $true, 'Present'
 }
 
 function Ensure-PrivateSource {
@@ -215,10 +241,14 @@ function Ensure-PrivateSource {
   if ([string]::IsNullOrWhiteSpace($Name)) { return $false, "No private source name configured" }
   $present = $false; $detail = $null
   $present, $detail = Test-WingetSourcePresent -WingetPath $WingetPath -Name $Name
-  if ($present) {
-    return $true, 'Present'
-  }
+  if ($null -eq $present) { return $false, "The source list could not be checked. Detail: $detail" }
+  if ($present) { return Test-WingetSourceAddress -WingetPath $WingetPath -Name $Name -Url $Url }
   if (-not $DoIt) { return $false, "Missing (no remediation). Detail: $detail" }
+  return Add-WingetPrivateSource -WingetPath $WingetPath -Name $Name -Url $Url -Type $Type
+}
+
+function Add-WingetPrivateSource {
+  param([string]$WingetPath, [string]$Name, [string]$Url, [string]$Type)
   if (-not (Test-WingetPrivateSourceDefinition -Url $Url -Type $Type)) {
     return $false, 'Private source must use a supported type and an absolute HTTPS endpoint path without credentials, query, or fragment components, or local, loopback, or link-local hosts. Configure authentication out of band.'
   }
@@ -229,8 +259,14 @@ function Ensure-PrivateSource {
     '-a', $Url,
     '--accept-source-agreements'
   )
-  if ($add.ExitCode -eq 0) { return $true, "Added" }
-  $txt = (($add.StdErr + ' ' + $add.StdOut).Trim())
-  if (-not $txt) { $txt = "ExitCode=$($add.ExitCode)" }
-  return $false, "Add failed: $txt"
+  if ($add.ExitCode -ne 0) {
+    $txt = (($add.StdErr + ' ' + $add.StdOut).Trim())
+    if (-not $txt) { $txt = "ExitCode=$($add.ExitCode)" }
+    return $false, "Add failed: $txt"
+  }
+  $present, $detail = Test-WingetSourcePresent -WingetPath $WingetPath -Name $Name
+  if (-not $present) { return $false, "Add failed: the source is not listed afterwards. Detail: $detail" }
+  $same, $message = Test-WingetSourceAddress -WingetPath $WingetPath -Name $Name -Url $Url
+  if (-not $same) { return $false, "Add failed: $message" }
+  return $true, 'Added'
 }

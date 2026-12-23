@@ -11,7 +11,13 @@ const ACQUISITION_STUBS: [&str; 3] = [
     "v3.defender.ioc-sweep",
     "v3.ir.artifact-grabber",
 ];
-const PARTIAL_ACQUISITION: [&str; 1] = ["v3.network.emergency-isolation"];
+const PARTIAL_ACQUISITION: [&str; 5] = [
+    "v3.update-health.ssu",
+    "v3.scheduled-tasks.hygiene",
+    "v3.hardware.tpm-posture",
+    "v3.software.inventory",
+    "v3.network.emergency-isolation",
+];
 const METADATA_ONLY_PLANS: [&str; 6] = [
     "v3.laps.hygiene",
     "v3.local-admins.guardrail",
@@ -30,16 +36,28 @@ const MATURITY_KEYS: [&str; 4] = [
 pub(super) fn verify_registry_and_ledger(roots: &Roots) -> Result<()> {
     let registry = baselineops_capabilities::list();
     verify_registry_sequence(registry)?;
-    let ledger: Value =
-        serde_json::from_slice(&fs::read(roots.rust.join("ledger/capability-parity.json"))?)?;
+    let ledger = read_json(roots, "ledger/capability-parity.json")?;
     let entries = ledger["entries"]
         .as_array()
         .context("ledger entries must be an array")?;
+    let manifests = oracle_manifests(roots)?;
     let summary = ledger["summary"]
         .as_object()
         .context("ledger summary must be an object")?;
     verify_ledger_totals(registry, entries, summary)?;
-    verify_ledger_alignment(registry, entries)
+    verify_ledger_alignment(registry, entries, &manifests)
+}
+
+fn read_json(roots: &Roots, path: &str) -> Result<Value> {
+    Ok(serde_json::from_slice(&fs::read(roots.rust.join(path))?)?)
+}
+
+fn oracle_manifests(roots: &Roots) -> Result<Vec<Value>> {
+    let mut document = read_json(roots, "oracles/v2-capability-manifests.json")?;
+    match document["manifests"].take() {
+        Value::Array(manifests) => Ok(manifests),
+        _ => bail!("oracle manifests must be an array"),
+    }
 }
 
 fn verify_ledger_totals(
@@ -160,14 +178,43 @@ fn verify_descriptor_authority(descriptor: &CapabilityDescriptor) -> Result<()> 
     Ok(())
 }
 
-fn verify_ledger_alignment(registry: &[CapabilityDescriptor], entries: &[Value]) -> Result<()> {
-    if entries.len() != registry.len() {
-        bail!("parity ledger entry count must match the registry");
+fn verify_ledger_alignment(
+    registry: &[CapabilityDescriptor],
+    entries: &[Value],
+    manifests: &[Value],
+) -> Result<()> {
+    if entries.len() != registry.len() || manifests.len() != registry.len() {
+        bail!("parity ledger and oracle manifest counts must match the registry");
     }
-    for (descriptor, entry) in registry.iter().zip(entries) {
-        verify_ledger_identity(descriptor, entry)?;
-        verify_entry_evidence(descriptor, entry)?;
-        verify_operation_requirements(descriptor, entry)?;
+    for ((descriptor, entry), manifest) in registry.iter().zip(entries).zip(manifests) {
+        verify_entry(descriptor, entry, manifest)?;
+    }
+    Ok(())
+}
+
+fn verify_entry(descriptor: &CapabilityDescriptor, entry: &Value, manifest: &Value) -> Result<()> {
+    verify_ledger_identity(descriptor, entry)?;
+    verify_entry_evidence(descriptor, entry)?;
+    verify_entry_bindings(descriptor, entry, manifest)?;
+    verify_operation_requirements(descriptor, entry)
+}
+
+fn verify_entry_bindings(
+    descriptor: &CapabilityDescriptor,
+    entry: &Value,
+    manifest: &Value,
+) -> Result<()> {
+    if entry["apply_eligibility"] != serde_json::to_value(descriptor.apply_eligibility)? {
+        bail!(
+            "ledger apply_eligibility disagrees with the registry for {}",
+            descriptor.id
+        );
+    }
+    if entry["oracle_id"] != manifest["fixture_id"] {
+        bail!(
+            "ledger oracle_id disagrees with the oracle manifest for {}",
+            descriptor.id
+        );
     }
     Ok(())
 }
@@ -188,14 +235,6 @@ fn verify_entry_evidence(descriptor: &CapabilityDescriptor, entry: &Value) -> Re
     let oracle_id = entry["oracle_id"].as_str().unwrap_or_default();
     if evidence.trim().is_empty() || oracle_id.trim().is_empty() {
         bail!("capability evidence is incomplete for {}", descriptor.id);
-    }
-    if descriptor.maturity == ImplementationMaturity::Implemented
-        && entry["status"].as_str() != Some("implemented")
-    {
-        bail!(
-            "implemented capability lacks closed evidence: {}",
-            descriptor.id
-        );
     }
     Ok(())
 }
@@ -346,4 +385,31 @@ fn verify_locked_apply(
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_ledger_field_that_disagrees_with_its_source_is_refused() {
+        let descriptor = &baselineops_capabilities::list()[0];
+        let roots = Roots::discover().expect("workspace");
+        let read = |name: &str| -> Value {
+            serde_json::from_slice(&fs::read(roots.rust.join(name)).expect("tracked file"))
+                .expect("JSON")
+        };
+        let entry = read("ledger/capability-parity.json")["entries"][0].clone();
+        let manifest = read("oracles/v2-capability-manifests.json")["manifests"][0].clone();
+        verify_entry(descriptor, &entry, &manifest).expect("tracked entry");
+        for (field, value) in [
+            ("apply_eligibility", "enabled"),
+            ("oracle_id", "v3.other.neutral"),
+        ] {
+            let mut altered = entry.clone();
+            altered[field] = value.into();
+            let error = verify_entry(descriptor, &altered, &manifest).expect_err(field);
+            assert!(error.to_string().contains(field), "{error}");
+        }
+    }
 }

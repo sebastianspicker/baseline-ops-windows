@@ -171,6 +171,20 @@ Scripts that support the runners return these v2 fields: `SchemaVersion`,
 | `1` | Failed with result `FAIL` |
 | `2` | Completed with result `WARN`; review findings |
 
+A finding with severity `Info` never changes the result. Any other open finding
+gives `WARN`, or `FAIL` with `-Strict`. A check that could not run, a change that
+failed, and an unusable input file give a finding of their own; they never count
+as `OK`.
+
+A configuration, catalog, allow-list, or profile path that is given but cannot be
+used (missing file, invalid JSON, unknown value) ends the run with `FAIL` before
+any change, also in Audit mode. Without such a path, the documented defaults
+apply. These files describe the desired state only: they cannot choose where an
+elevated run writes, and they cannot switch a script to Remediate.
+
+Audit mode changes no settings, starts no scans or services, and registers no
+event source.
+
 `-OutputFormat` accepts `Console`, `Json`, `Csv`, or `None`. Use JSON to
 preserve every result field. Depending on its parameters, a script can write
 reports, archives, logs, or other evidence even in Audit mode.

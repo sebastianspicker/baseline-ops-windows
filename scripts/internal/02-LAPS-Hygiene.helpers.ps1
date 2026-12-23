@@ -6,10 +6,22 @@
   Preserves policy precedence, rotation decisions, diagnostics, and result reporting for the public capability.
 #>
 
-function Copy-ObjectDeep {
-  [CmdletBinding()]
-  param([Parameter(Mandatory)]$InputObject, [int]$Depth = 12)
-  return ($InputObject | ConvertTo-Json -Depth $Depth | ConvertFrom-Json)
+function Test-LapsConfigType {
+  param($Value, $Like)
+  if ($Like -is [bool]) { return ($Value -is [bool]) }
+  return ($Value -is [int] -or $Value -is [long])
+}
+function Merge-LapsConfigSection {
+  param($Base, $Override, [string]$Section)
+  $given = $Override.PSObject.Properties[$Section]
+  if (-not $given) { return }
+  if ($given.Value -isnot [System.Management.Automation.PSCustomObject]) { throw "Configuration file cannot be used: $Section must be an object." }
+  foreach ($key in @($Base.$Section.PSObject.Properties.Name)) {
+    $entry = $given.Value.PSObject.Properties[$key]
+    if (-not $entry) { continue }
+    if (-not (Test-LapsConfigType -Value $entry.Value -Like $Base.$Section.$key)) { throw "Configuration file cannot be used: $Section.$key has the wrong type." }
+    $Base.$Section.$key = $entry.Value
+  }
 }
 function Merge-ConfigObject {
   [CmdletBinding()]
@@ -17,47 +29,18 @@ function Merge-ConfigObject {
     [Parameter(Mandatory)]$Base,
     [Parameter(Mandatory)]$Override
   )
-  if ($null -eq $Override) {
-    return $Base
-  }
-  if ($Override.PSObject.Properties['EventLog']) {
-    Merge-LapsEventLogConfig -Base $Base -Override $Override
-  }
-  if ($Override.PSObject.Properties['PolicyDefaults']) {
-    Merge-LapsPolicyDefaultsConfig -Base $Base -Override $Override
-  }
-  if ($Override.PSObject.Properties['Remediation']) {
-    Merge-LapsRemediationConfig -Base $Base -Override $Override
-  }
-  if ($Override.PSObject.Properties['Console']) {
-    Merge-LapsConsoleConfig -Base $Base -Override $Override
+  foreach ($section in 'EventLog', 'PolicyDefaults', 'Remediation', 'Console') {
+    Merge-LapsConfigSection -Base $Base -Override $Override -Section $section
   }
   return $Base
 }
-function Get-ConfigFromJson {
-  [CmdletBinding()]
-  param(
-    [string]$Path,
-    [Parameter(Mandatory)]$DefaultsObject
-  )
-  $cfg = Copy-ObjectDeep -InputObject $DefaultsObject -Depth 12
-  if (-not $Path -or -not (Test-Path -LiteralPath $Path)) {
-    return $cfg
-  }
-  try {
-    $sanitized = Sanitize-Path -Path $Path -MustExist
-    if (-not $sanitized) {
-      return $cfg
-    }
-    $raw = Get-BoundedUtf8FileContent -Path $sanitized -MaximumBytes 1048576
-    if (-not $raw -or -not $raw.Trim()) {
-      return $cfg
-    }
-    $j = $raw | ConvertFrom-Json -ErrorAction Stop
-    return (Merge-ConfigObject -Base $cfg -Override $j)
-  }
-  catch {
-    return $cfg
+function Get-LapsIgnoredConfigKey {
+  param($Override)
+  # A file must not choose event source names or folders that an elevated run writes to.
+  foreach ($name in 'EventLog.Source', 'EventLog.LogName', 'Remediation.DiagnosticsFolder') {
+    $section, $key = $name -split '\.'
+    $given = $Override.PSObject.Properties[$section]
+    if ($given -and $given.Value.PSObject.Properties[$key]) { $name }
   }
 }
 # --------------------------- Formatted Console Helpers --------------------------------
@@ -109,7 +92,7 @@ function Try-WriteHealthEvent {
   if (-not $Enabled) {
     return $false
   }
-  return [bool](Write-HealthEvent -LogName $LogName -Source $Source -Level $Level -Id $Id -Message $Msg)
+  return (Write-HealthEvent -LogName $LogName -Source $Source -Level $Level -Id $Id -Message $Msg -PassThru)
 }
 # --------------------------- Core Helpers ------------------------------------------
 function To-Iso {

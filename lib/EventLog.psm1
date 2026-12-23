@@ -8,36 +8,6 @@ health events to the Windows Application Event Log.
 #>
 
 Set-StrictMode -Version Latest
-Microsoft.PowerShell.Core\Import-Module ([System.IO.Path]::Combine($PSScriptRoot, 'Common.psm1')) -DisableNameChecking
-
-<#
-.SYNOPSIS
-Resolves one event-log setting from canonical or deprecated caller state.
-.DESCRIPTION
-Prefers the current setting name and emits a warning when compatibility fallback
-to the deprecated name is required.
-#>
-function Get-EventLogSetting {
-  [CmdletBinding()]
-  param(
-    [Parameter(Mandatory)][string]$CanonicalName,
-    [Parameter(Mandatory)][string]$DeprecatedName,
-    [Parameter(Mandatory)][string]$DeprecationWarning
-  )
-
-  $value = Get-CallerValue -Name $CanonicalName -IncludeGlobal
-  if (-not [string]::IsNullOrWhiteSpace([string]$value)) {
-    return [string]$value
-  }
-
-  $value = Get-CallerValue -Name $DeprecatedName -IncludeGlobal
-  if (-not [string]::IsNullOrWhiteSpace([string]$value)) {
-    Write-Warning $DeprecationWarning
-    return [string]$value
-  }
-
-  return $null
-}
 
 <#
 .SYNOPSIS
@@ -96,78 +66,37 @@ function Write-EventLogEntry {
 
 <#
 .SYNOPSIS
-  Resolves the event source from parameters or compatible caller state.
-#>
-function Resolve-HealthEventSource {
-  [CmdletBinding()]
-  param([string]$Source)
-
-  if (-not [string]::IsNullOrWhiteSpace($Source)) { return $Source }
-  return Get-EventLogSetting -CanonicalName 'EventSource' -DeprecatedName 'EventSourceName' `
-    -DeprecationWarning 'Use EventSource, not EventSourceName (deprecated)'
-}
-
-<#
-.SYNOPSIS
-  Resolves the event log name from parameters or compatible caller state.
-#>
-function Resolve-HealthEventLogName {
-  [CmdletBinding()]
-  param([string]$LogName)
-
-  if (-not [string]::IsNullOrWhiteSpace($LogName)) { return $LogName }
-  return Get-EventLogSetting -CanonicalName 'EventLogName' -DeprecatedName 'EventLog' `
-    -DeprecationWarning 'Use EventLogName, not EventLog (deprecated)'
-}
-
-<#
-.SYNOPSIS
-  Writes an event-log failure warning.
-#>
-function Write-EventLogFailureWarning {
-  [CmdletBinding()]
-  param(
-    [string]$OnErrorMessage,
-    [Parameter(Mandatory)][string]$DefaultMessage
-  )
-
-  if ($OnErrorMessage) { Write-Warning $OnErrorMessage } else { Write-Warning $DefaultMessage }
-}
-
-<#
-.SYNOPSIS
 Ensures a Windows Event Log source is registered.
+.DESCRIPTION
+Returns whether the source can be used. A missing source is a machine-wide registry change, so it is
+registered only in Remediate mode and only when ShouldProcess approves it. Audit never registers one.
 .PARAMETER Source
-Event source name to register (alias: SourceName).
+Event source name (alias: SourceName).
 .PARAMETER LogName
 Event log name (default: Application).
-.PARAMETER OnErrorMessage
-Warning message string to emit on failure (replaces former scriptblock parameter).
+.PARAMETER Mode
+Mode of the calling capability.
 #>
 function Ensure-EventSource {
-  [CmdletBinding()]
+  [CmdletBinding(SupportsShouldProcess = $true)]
+  [OutputType([bool])]
   param(
-    [Alias('SourceName')][string]$Source,
-    [Alias('Log')][string]$LogName,
-    [string]$OnErrorMessage
+    [Parameter(Mandatory)][Alias('SourceName')][string]$Source,
+    [Alias('Log')][string]$LogName = 'Application',
+    [Parameter(Mandatory)][ValidateSet('Audit','Remediate')][string]$Mode
   )
 
-  $Source = Resolve-HealthEventSource -Source $Source
-  $LogName = Resolve-HealthEventLogName -LogName $LogName
-  if ([string]::IsNullOrWhiteSpace($LogName)) { $LogName = 'Application' }
-  if ([string]::IsNullOrWhiteSpace($Source)) {
-    Write-EventLogFailureWarning -OnErrorMessage $OnErrorMessage `
-      -DefaultMessage 'Ensure-EventSource: -Source or -SourceName is required, or set EventSource in caller scope.'
-    return $false
-  }
-
   try {
-    if (-not (Test-EventLogSourceExists -Source $Source)) {
-      Register-EventLogSource -Source $Source -LogName $LogName
+    if (Test-EventLogSourceExists -Source $Source) { return $true }
+    if ($Mode -ne 'Remediate') {
+      Write-Verbose "Event source '$Source' is not registered. Audit does not register it, so no health event is written."
+      return $false
     }
+    if (-not $PSCmdlet.ShouldProcess($Source, "Register event source in the $LogName log")) { return $false }
+    Register-EventLogSource -Source $Source -LogName $LogName
     return $true
   } catch {
-    Write-EventLogFailureWarning -OnErrorMessage $OnErrorMessage -DefaultMessage $_.Exception.Message
+    Write-Warning "Event source '$Source' is not available, so no health event is written: $($_.Exception.Message)"
     return $false
   }
 }
@@ -175,6 +104,9 @@ function Ensure-EventSource {
 <#
 .SYNOPSIS
 Writes a health event to the Windows Event Log.
+.DESCRIPTION
+Writes nothing to the success stream unless PassThru is set, so that a capability emits only its result.
+Skips the entry when the source is not registered: WriteEntry would otherwise register it by itself.
 .PARAMETER Id
 Event ID for the log entry.
 .PARAMETER Message
@@ -182,39 +114,36 @@ Event message text.
 .PARAMETER Level
 Entry type: Information, Warning, or Error.
 .PARAMETER Source
-Event source name. Falls back to caller-scope EventSource variable.
+Registered event source name.
 .PARAMETER LogName
-Event log name. Falls back to caller-scope EventLogName variable.
-.PARAMETER OnErrorMessage
-Warning message string to emit on failure (replaces former scriptblock parameter).
+Event log name (default: Application).
+.PARAMETER PassThru
+Returns whether the entry was written.
 #>
 function Write-HealthEvent {
   [CmdletBinding()]
+  [OutputType([bool])]
   param(
     [Parameter(Mandatory)][int]$Id,
     [Parameter(Mandatory)][Alias('Msg')][string]$Message,
     [ValidateSet('Information','Warning','Error')][string]$Level = 'Information',
-    [string]$Source,
-    [Alias('Log')][string]$LogName,
-    [string]$OnErrorMessage
+    [Parameter(Mandatory)][string]$Source,
+    [Alias('Log')][string]$LogName = 'Application',
+    [switch]$PassThru
   )
 
-  if (-not $Source) { $Source = Resolve-HealthEventSource -Source $Source }
-  if (-not $LogName) { $LogName = Resolve-HealthEventLogName -LogName $LogName }
-
-  if ([string]::IsNullOrWhiteSpace($Source) -or [string]::IsNullOrWhiteSpace($LogName)) {
-    $msg = 'Write-HealthEvent: Source or LogName is missing. Set EventSource and EventLogName in caller scope or pass -Source and -LogName.'
-    Write-EventLogFailureWarning -OnErrorMessage $OnErrorMessage -DefaultMessage $msg
-    return $false
-  }
-
+  $written = $false
   try {
-    Write-EventLogEntry -LogName $LogName -Source $Source -Id $Id -Message $Message -Level $Level
-    return $true
+    if (Test-EventLogSourceExists -Source $Source) {
+      Write-EventLogEntry -LogName $LogName -Source $Source -Id $Id -Message $Message -Level $Level
+      $written = $true
+    } else {
+      Write-Verbose "Health event $Id was not written: event source '$Source' is not registered."
+    }
   } catch {
-    Write-EventLogFailureWarning -OnErrorMessage $OnErrorMessage -DefaultMessage $_.Exception.Message
-    return $false
+    Write-Warning "Health event $Id was not written: $($_.Exception.Message)"
   }
+  if ($PassThru) { return $written }
 }
 
 Export-ModuleMember -Function Ensure-EventSource,Write-HealthEvent

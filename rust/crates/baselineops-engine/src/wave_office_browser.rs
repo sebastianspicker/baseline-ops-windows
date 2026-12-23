@@ -2,7 +2,7 @@
 
 use baselineops_capabilities::{
     CapabilityDescriptor, CapabilityExecutor, CapabilityOutcome, CapabilityRequest,
-    OfficeBrowserParameters, Operation, build_office_browser_plan,
+    OfficeBrowserParameters, Operation, build_office_browser_plan, evaluate_office_browser,
     resolve_office_browser_desired_state,
 };
 use baselineops_windows::{PlatformError, observe_office_browser_policy};
@@ -46,8 +46,12 @@ fn parameters(value: &serde_json::Value) -> Result<OfficeBrowserParameters, Plat
     })
 }
 fn audit(request: CapabilityRequest<'_>) -> Result<serde_json::Value, PlatformError> {
-    let _ = parameters(request.parameters)?;
-    json(observe_office_browser_policy()?)
+    let desired = resolve_office_browser_desired_state(&parameters(request.parameters)?)
+        .map_err(PlatformError::TrustFailure)?;
+    json(evaluate_office_browser(
+        observe_office_browser_policy()?,
+        &desired,
+    ))
 }
 
 fn plan(request: CapabilityRequest<'_>) -> Result<serde_json::Value, PlatformError> {

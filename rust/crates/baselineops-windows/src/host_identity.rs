@@ -8,35 +8,46 @@ use baselineops_domain::OsFamily;
 #[cfg(any(windows, test))]
 const WINDOWS_11_24H2_MIN_BUILD: u32 = 26_100;
 #[cfg(any(windows, test))]
-const PROCESSOR_ARCHITECTURE_AMD64: u16 = 9;
+const IMAGE_FILE_MACHINE_AMD64: u16 = 0x8664;
 
 #[cfg(any(windows, test))]
 const SYSTEM_TIME_OF_DAY_INFORMATION_BYTES: usize = 48;
 #[cfg(any(windows, test))]
 const BOOT_TIME_BYTES: usize = 8;
+/// Offset of `BootTimeBias` in `SYSTEM_TIMEOFDAY_INFORMATION`.
+#[cfg(any(windows, test))]
+const BOOT_TIME_BIAS_OFFSET: usize = 32;
 
 #[cfg(any(windows, test))]
 #[repr(align(8))]
 struct SystemTimeOfDayBuffer([u8; SYSTEM_TIME_OF_DAY_INFORMATION_BYTES]);
 
+/// Windows shifts `BootTime` whenever the clock is stepped and records the same
+/// shift in `BootTimeBias`, so only their difference identifies a boot.
 #[cfg(any(windows, test))]
 fn boot_time_from_system_time_of_day(bytes: &[u8], returned: usize) -> Result<i64, PlatformError> {
-    if returned < BOOT_TIME_BYTES || returned > bytes.len() {
+    if returned < BOOT_TIME_BIAS_OFFSET + BOOT_TIME_BYTES || returned > bytes.len() {
         return Err(PlatformError::TrustFailure(
             "native Windows boot time buffer is incomplete".into(),
         ));
     }
-    let boot_time = i64::from_ne_bytes(
-        bytes[..BOOT_TIME_BYTES]
-            .try_into()
-            .map_err(|_| PlatformError::TrustFailure("native boot time is malformed".into()))?,
-    );
-    if boot_time <= 0 {
-        return Err(PlatformError::TrustFailure(
-            "native Windows boot time could not be read".into(),
-        ));
-    }
-    Ok(boot_time)
+    let boot_time = time_field(bytes, 0)?;
+    time_field(bytes, BOOT_TIME_BIAS_OFFSET)
+        .ok()
+        .and_then(|bias| boot_time.checked_sub(bias))
+        .filter(|unbiased| boot_time > 0 && *unbiased > 0)
+        .ok_or_else(|| {
+            PlatformError::TrustFailure("native Windows boot time could not be read".into())
+        })
+}
+
+#[cfg(any(windows, test))]
+fn time_field(bytes: &[u8], offset: usize) -> Result<i64, PlatformError> {
+    bytes
+        .get(offset..offset + BOOT_TIME_BYTES)
+        .and_then(|field| field.try_into().ok())
+        .map(i64::from_ne_bytes)
+        .ok_or_else(|| PlatformError::TrustFailure("native boot time is malformed".into()))
 }
 
 /// Collect a validated identity bound to the native Windows boot and logon session.
@@ -80,21 +91,6 @@ mod platform {
         build: u32,
         platform_id: u32,
         csd_version: [u16; 128],
-    }
-
-    #[repr(C)]
-    struct SystemInfo {
-        processor_architecture: u16,
-        reserved: u16,
-        page_size: u32,
-        minimum_application_address: usize,
-        maximum_application_address: usize,
-        active_processor_mask: usize,
-        number_of_processors: u32,
-        processor_type: u32,
-        allocation_granularity: u32,
-        processor_level: u16,
-        processor_revision: u16,
     }
 
     struct HostFacts {
@@ -160,7 +156,7 @@ mod platform {
             version.major,
             version.minor,
             version.build,
-            native_architecture(),
+            native_machine()?,
             sku,
         )?;
         Ok((version, edition.to_owned(), sku))
@@ -183,22 +179,25 @@ mod platform {
         Ok(version)
     }
 
-    fn native_architecture() -> u16 {
-        let mut info = SystemInfo {
-            processor_architecture: 0,
-            reserved: 0,
-            page_size: 0,
-            minimum_application_address: 0,
-            maximum_application_address: 0,
-            active_processor_mask: 0,
-            number_of_processors: 0,
-            processor_type: 0,
-            allocation_granularity: 0,
-            processor_level: 0,
-            processor_revision: 0,
+    /// `GetNativeSystemInfo` reports AMD64 to an emulated x64 process on ARM64;
+    /// only `IsWow64Process2` names the real machine.
+    fn native_machine() -> Result<u16, PlatformError> {
+        let (mut process_machine, mut native_machine) = (0_u16, 0_u16);
+        // SAFETY: the pseudo handle of this process is always valid and both
+        // out-pointers refer to live `u16` values.
+        let succeeded = unsafe {
+            IsWow64Process2(
+                GetCurrentProcess(),
+                &raw mut process_machine,
+                &raw mut native_machine,
+            )
         };
-        unsafe { GetNativeSystemInfo(&raw mut info) };
-        info.processor_architecture
+        if succeeded == 0 {
+            return Err(PlatformError::TrustFailure(
+                "native machine architecture could not be read".into(),
+            ));
+        }
+        Ok(native_machine)
     }
 
     fn hostname() -> Result<String, PlatformError> {
@@ -237,7 +236,7 @@ mod platform {
         Ok(session_id)
     }
 
-    fn boot_id() -> Result<String, PlatformError> {
+    pub(super) fn boot_id() -> Result<String, PlatformError> {
         const SYSTEM_TIME_OF_DAY_INFORMATION: u32 = 3;
         let mut information = SystemTimeOfDayBuffer([0; SYSTEM_TIME_OF_DAY_INFORMATION_BYTES]);
         let mut returned = 0_u32;
@@ -322,7 +321,11 @@ mod platform {
 
     #[link(name = "kernel32")]
     #[rustfmt::skip]
-    unsafe extern "system" { fn GetNativeSystemInfo(info: *mut SystemInfo); }
+    unsafe extern "system" { fn GetCurrentProcess() -> isize; }
+
+    #[link(name = "kernel32")]
+    #[rustfmt::skip]
+    unsafe extern "system" { fn IsWow64Process2(process: isize, process_machine: *mut u16, native_machine: *mut u16) -> i32; }
 
     #[link(name = "ntdll")]
     #[rustfmt::skip]
@@ -338,10 +341,10 @@ fn classify_host(
     major: u32,
     minor: u32,
     build: u32,
-    architecture: u16,
+    machine: u16,
     sku: u32,
 ) -> Result<&'static str, PlatformError> {
-    if architecture != PROCESSOR_ARCHITECTURE_AMD64 {
+    if machine != IMAGE_FILE_MACHINE_AMD64 {
         return Err(PlatformError::UnsupportedHost(
             "native x64 Windows is required".into(),
         ));
@@ -386,23 +389,30 @@ mod tests {
         );
         assert!(std::mem::align_of::<SystemTimeOfDayBuffer>() >= std::mem::align_of::<i64>());
         assert_eq!(aligned_buffer.0.len(), SYSTEM_TIME_OF_DAY_INFORMATION_BYTES);
-        let mut buffer = [0_u8; SYSTEM_TIME_OF_DAY_INFORMATION_BYTES];
-        buffer[..BOOT_TIME_BYTES].copy_from_slice(&123_i64.to_ne_bytes());
+        let buffer = time_of_day(123, 0);
         assert_eq!(
-            boot_time_from_system_time_of_day(&buffer, BOOT_TIME_BYTES).expect("boot time"),
+            boot_time_from_system_time_of_day(&buffer, buffer.len()).expect("boot time"),
             123
         );
-        assert!(boot_time_from_system_time_of_day(&buffer, BOOT_TIME_BYTES - 1).is_err());
+        assert!(boot_time_from_system_time_of_day(&buffer, BOOT_TIME_BIAS_OFFSET).is_err());
         assert!(boot_time_from_system_time_of_day(&buffer, buffer.len() + 1).is_err());
+        assert!(boot_time_from_system_time_of_day(&time_of_day(5, 9), buffer.len()).is_err());
+    }
+
+    fn time_of_day(boot: i64, bias: i64) -> [u8; SYSTEM_TIME_OF_DAY_INFORMATION_BYTES] {
+        let mut buffer = [0_u8; SYSTEM_TIME_OF_DAY_INFORMATION_BYTES];
+        buffer[..BOOT_TIME_BYTES].copy_from_slice(&boot.to_ne_bytes());
+        buffer[BOOT_TIME_BIAS_OFFSET..][..BOOT_TIME_BYTES].copy_from_slice(&bias.to_ne_bytes());
+        buffer
     }
 
     #[test]
-    fn boot_time_format_input_is_stable_across_repeated_parses() {
-        let mut buffer = [0_u8; SYSTEM_TIME_OF_DAY_INFORMATION_BYTES];
-        buffer[..BOOT_TIME_BYTES].copy_from_slice(&456_i64.to_ne_bytes());
-        let first = boot_time_from_system_time_of_day(&buffer, buffer.len()).expect("first");
-        let second = boot_time_from_system_time_of_day(&buffer, buffer.len()).expect("second");
-        assert_eq!(first, second);
+    fn a_stepped_clock_keeps_the_boot_time() {
+        let read = |buffer: [u8; SYSTEM_TIME_OF_DAY_INFORMATION_BYTES]| {
+            boot_time_from_system_time_of_day(&buffer, buffer.len()).expect("boot time")
+        };
+        assert_eq!(read(time_of_day(1_000, 0)), read(time_of_day(1_600, 600)));
+        assert_eq!(read(time_of_day(1_000, 0)), read(time_of_day(400, -600)));
     }
 
     #[test]
@@ -424,7 +434,7 @@ mod tests {
                     10,
                     0,
                     WINDOWS_11_24H2_MIN_BUILD,
-                    PROCESSOR_ARCHITECTURE_AMD64,
+                    IMAGE_FILE_MACHINE_AMD64,
                     sku
                 )
                 .expect("supported host"),
@@ -440,29 +450,29 @@ mod tests {
                 10,
                 0,
                 WINDOWS_11_24H2_MIN_BUILD - 1,
-                PROCESSOR_ARCHITECTURE_AMD64,
+                IMAGE_FILE_MACHINE_AMD64,
                 0x30,
             ),
-            (10, 0, WINDOWS_11_24H2_MIN_BUILD, 12, 0x30),
+            (10, 0, WINDOWS_11_24H2_MIN_BUILD, 0xaa64, 0x30),
             (
                 10,
                 0,
                 WINDOWS_11_24H2_MIN_BUILD,
-                PROCESSOR_ARCHITECTURE_AMD64,
+                IMAGE_FILE_MACHINE_AMD64,
                 0x65,
             ),
             (
                 10,
                 0,
                 WINDOWS_11_24H2_MIN_BUILD,
-                PROCESSOR_ARCHITECTURE_AMD64,
+                IMAGE_FILE_MACHINE_AMD64,
                 0x79,
             ),
             (
                 10,
                 0,
                 WINDOWS_11_24H2_MIN_BUILD,
-                PROCESSOR_ARCHITECTURE_AMD64,
+                IMAGE_FILE_MACHINE_AMD64,
                 0x07,
             ),
         ] {
@@ -473,12 +483,24 @@ mod tests {
         }
     }
 
+    /// Windows CI runs on a Server edition, which the contract rejects.
     #[cfg(windows)]
     #[test]
-    fn repeated_identity_collection_is_stable_within_one_boot_session() {
-        let first = collect_host_identity().expect("supported Windows host");
-        let second = collect_host_identity().expect("supported Windows host");
-        assert_eq!(first, second);
+    fn repeated_identity_collection_is_stable_or_the_host_is_unsupported() {
+        match collect_host_identity() {
+            Ok(first) => assert_eq!(first, collect_host_identity().expect("second read")),
+            Err(error) => assert!(
+                matches!(error, PlatformError::UnsupportedHost(_)),
+                "{error}"
+            ),
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn boot_id_is_stable_on_every_windows_host() {
+        let first = platform::boot_id().expect("boot identity");
+        assert_eq!(first, platform::boot_id().expect("second read"));
     }
 
     #[cfg(not(windows))]

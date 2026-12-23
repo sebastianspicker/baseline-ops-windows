@@ -133,18 +133,22 @@ function Save-WufbProofAndEvent {
   $eventId = 4980; $level = 'Information'
   if (-not $RunState.Ok) { $eventId = 4990; $level = 'Error' }
   elseif ($Strict -and $RunState.HasDrift) { $eventId = 4990; $level = 'Warning' }
-  $written = Write-HealthEvent -Id $eventId -Msg "WUfB proof done. Changes=$($RunState.Changes.Count) Drift=$($RunState.Drifts.Count) Notes=$($RunState.Notes.Count)" -Level $level
+  $written = Write-HealthEvent -Id $eventId -Msg "WUfB proof done. Changes=$($RunState.Changes.Count) Drift=$($RunState.Drifts.Count) Notes=$($RunState.Notes.Count)" -Level $level -Source 'WUFB-Proofing' -PassThru
   $RunState.EventLogStatus = $(if ($written) { 'Written' } else { 'Not written (source/rights)' })
 }
 
 function Invoke-WufbEvaluation {
   param($RunState, [string]$CatalogPath, [string]$ConfigPath, [bool]$Remediate, [bool]$Strict)
-  if (-not (Ensure-EventSource)) { Write-Warning 'EventSource could not be registered. EventLog tracing will be unavailable.'; $RunState.Notes.Add('Event source not ensured. EventLog write may fail.') | Out-Null }
   $isAdmin = Test-IsAdmin
   $RunState.Proof.Result.Elevated = $isAdmin
-  if (-not $isAdmin) { $RunState.Notes.Add('Not elevated. Remediation may fail.') | Out-Null; if ($Remediate) { $RunState.Ok = $false } }
+  if (-not $isAdmin) {
+    $RunState.Notes.Add('Not elevated. Remediation may fail.') | Out-Null
+    if ($Remediate) { $RunState.Ok = $false; Add-Finding -FindingList $script:Findings -Code 'WUFB-NotElevated' -Severity High -Message 'Remediation needs an elevated session.' }
+  }
   $catalog = Load-Catalog -CatalogPath $CatalogPath -ConfigPath $ConfigPath -Notes $RunState.Notes
+  Assert-WufbCatalog -Catalog $catalog
   $RunState.Proof.Catalog = $catalog
+  if (-not (Ensure-EventSource -Source 'WUFB-Proofing' -Mode $Mode -WhatIf:$WhatIfPreference)) { $RunState.Notes.Add('Event source is not registered. No health event is written.') | Out-Null }
   try { $candidateOut = [string]$catalog.Proof.OutFile } catch { $candidateOut = $null }
   $RunState.OutFile = Get-SafeProofPath -Candidate $candidateOut
   $wuPath = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate'
@@ -192,17 +196,24 @@ function Write-WufbDetailLists {
   }
 }
 
+function Get-WufbDriftCode {
+  # The last matching word decides.
+  param([string]$Message)
+  $words = [ordered]@{ WSUS = 'WUFB-WsusDrift'; Deferral = 'WUFB-DeferralDrift'; TargetRelease = 'WUFB-TargetReleaseDrift'; DeliveryOpt = 'WUFB-DeliveryOptDrift' }
+  $code = 'WUFB-Drift'
+  foreach ($word in $words.Keys) { if ($Message -match $word) { $code = $words[$word] } }
+  return $code
+}
+
 function Add-WufbFindings {
   param($RunState)
-  foreach ($drift in $RunState.Drifts) {
-    $code = 'WUFB-Drift'; $severity = 'Medium'
-    if ($drift -match 'WSUS') { $code = 'WUFB-WsusDrift' }
-    if ($drift -match 'Deferral') { $code = 'WUFB-DeferralDrift' }
-    if ($drift -match 'TargetRelease') { $code = 'WUFB-TargetReleaseDrift' }
-    if ($drift -match 'DeliveryOpt') { $code = 'WUFB-DeliveryOptDrift' }
-    if ($drift -match 'Failed') { $severity = 'High' }
-    Add-Finding -FindingList $script:Findings -Code $code -Severity $severity -Message $drift
+  foreach ($drift in $RunState.Drifts) { Add-Finding -FindingList $script:Findings -Code (Get-WufbDriftCode -Message $drift) -Severity 'Medium' -Message $drift }
+  foreach ($operation in $RunState.Operations) {
+    if (-not $operation.Ok) { Add-Finding -FindingList $script:Findings -Code 'WUFB-WriteFailed' -Severity High -Message $operation.Message }
+    # A Group Policy that sets a replaced value restores it, so the old value is shown.
+    elseif ($operation.Changed -and $null -ne $operation.Current) { Add-Finding -FindingList $script:Findings -Code 'WUFB-ValueReplaced' -Severity Info -Message $operation.Message }
   }
+  if (-not $RunState.Proof.OS.Build) { Add-Finding -FindingList $script:Findings -Code 'WUFB-OsUnknown' -Severity Medium -Message 'The Windows version could not be read.' }
 }
 
 function Invoke-WufbRun {
@@ -210,19 +221,12 @@ function Invoke-WufbRun {
   try { Invoke-WufbEvaluation $RunState $CatalogPath $ConfigPath $Remediate $Strict }
   catch {
     $RunState.Ok = $false; $RunState.Notes.Add((Get-FirstErrorNote -ErrorRecord $_)) | Out-Null; $RunState.EventLogStatus = 'Not written (error)'
+    Add-Finding -FindingList $script:Findings -Code 'WUFB-Error' -Severity High -Message "Windows Update policy could not be checked or applied: $($_.Exception.Message)"
     try { $fallback = Join-Path (Get-WufbTrustedDataRoot) 'WUfB-Proofing\proof-error.json'; Save-Json $RunState.Proof $fallback -Depth 12 -NoBom; $RunState.ProofWrittenPath = $fallback }
     catch { Write-Verbose ('Fallback WUfB proof save failed: {0}' -f $_.Exception.Message) }
   }
   finally { Complete-WufbRun $RunState $Remediate $Strict }
   Add-WufbFindings $RunState
-}
-
-function Initialize-WufbEntry {
-  param($V2Context)
-  if ($V2Context.Quiet) { $InformationPreference = 'SilentlyContinue'; $VerbosePreference = 'SilentlyContinue' }
-  $script:NoColor = [bool]$V2Context.NoColor
-  $ErrorActionPreference = 'Stop'
-  return [bool]$V2Context.Remediate
 }
 
 function New-WufbUnsupportedSummary {
@@ -237,13 +241,6 @@ function Write-WufbStart {
   Write-KeyValue -Key Start -Value (Get-Date).ToString()
   Write-KeyValue -Key Mode -Value $modeText
   Write-UiLine ''
-}
-
-function Get-WufbResultToken {
-  param($RunState)
-  if (-not $RunState.Ok) { return 'FAIL' }
-  if ($RunState.HasDrift) { return 'WARN' }
-  return 'OK'
 }
 
 function New-WufbV2Summary {

@@ -12,7 +12,8 @@ Best-practice output model:
 JSON sidecar (optional):
 - If -SummaryJsonPath is not provided, the script tries:
   $PSScriptRoot\25-WinGet-Config-Baseline-Runner.json
-- If JSON is missing or invalid, internal defaults are used.
+- Without such a file, internal defaults are used. A file that is named with -SummaryJsonPath and is missing, and a
+  file that is empty, invalid or holds a switch that is not true or false, ends the run as FAIL before WinGet runs.
 
 .PARAMETER ConfigPath
 Path to a WinGet configuration file (.yaml/.yml/.json). Required; JSON ConfigPath
@@ -126,7 +127,7 @@ function Initialize-Capability25Runtime {
 Import-Module (Join-Path $script:LibPath 'Output.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'Common.psm1') -Force -DisableNameChecking
 Import-Module (Join-Path $script:LibPath 'Console.psm1') -Force
-Import-Module (Join-Path $script:LibPath 'Config.psm1') -Force
+Import-Module (Join-Path $script:LibPath 'JsonCatalog.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'External.psm1') -Force -DisableNameChecking
 Import-Module (Join-Path $script:LibPath 'Results.psm1') -Force
 Import-Module (Join-Path $script:LibPath Serialization.psm1) -Force
@@ -381,10 +382,12 @@ function Initialize-Capability25Defaults {
 }
 function Initialize-Capability25JsonSettings {
   param([hashtable]$RunState)
-  $cfgResult = Read-ConfigWithDefaults -Path $RunState.SummaryJsonPath -Defaults @{} -AsHashtable -ReturnNullWhenMissing -ReturnNullOnError
-  $jsonSettings = $cfgResult.Config
-  if ($cfgResult.Meta.Error) {
-    [void](Add-Finding -FindingList $script:Findings -Code 'WINGET-ConfigLoadFailed' -Severity 'Medium' -Message ("Summary JSON could not be loaded; using defaults. Error: {0}" -f $cfgResult.Meta.Error))
+  $jsonSettings = @{}
+  $RunState.settingsError = $null
+  try {
+    $jsonSettings = Read-WinGetSummarySettings -Path $RunState.SummaryJsonPath -Explicit $EntryBoundParameters.ContainsKey('SummaryJsonPath')
+  } catch {
+    $RunState.settingsError = $_.Exception.Message
   }
   if (-not $jsonSettings) { $jsonSettings = @{} }
 }
@@ -421,7 +424,7 @@ function Initialize-Capability25EffectiveSettings {
 function Initialize-Capability25ExtraArgs {
   param([hashtable]$RunState)
   $ExtraArgsEffective = @(Get-Capability25ExtraArgs)
-  $RunState.initializationError = Test-WinGetExtraArgs -ExtraArgs $ExtraArgsEffective
+  $RunState.initializationError = if ($RunState.settingsError) { $RunState.settingsError } else { Test-WinGetExtraArgs -ExtraArgs $ExtraArgsEffective }
   if ($ExtraArgsEffective.Count -eq 0 -and -not $RunState.QuietConsoleEffective) {
     Write-Info 'Info: No extra -Args provided. Continuing without additional winget arguments.'
   }

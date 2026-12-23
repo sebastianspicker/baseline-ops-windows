@@ -71,6 +71,7 @@ function Test-ProfileValidationRequiredFields {
   foreach ($required in @('ProfileName','Version','Defaults','Steps','Integrity')) {
     if (-not (Has-Property -Object $Document -Name $required)) { Add-Issue -Severity 'High' -Code 'PROFILE-MISSING-FIELD' -Message "Missing required field '$required'." }
   }
+  if ((Has-Property -Object $Document -Name 'Version') -and [string]$Document.Version -notin '2', '2.0') { Add-Issue -Severity 'High' -Code 'PROFILE-VERSION' -Message "Profile Version '$($Document.Version)' is not supported. Use 2.0." }
 }
 
 function Test-ProfileValidationDefaultMode {
@@ -167,12 +168,29 @@ function Test-ProfileValidationStep {
 
 function Test-ProfileValidationDependencyReferences {
   [CmdletBinding()]
-  param([Parameter(Mandatory)][object[]]$Steps, [Parameter(Mandatory)][string[]]$KnownNames)
+  param([Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Steps, [Parameter(Mandatory)][AllowEmptyCollection()][string[]]$KnownNames)
   $index = 0
   foreach ($step in $Steps) {
     $index++
     if ((Has-Property -Object $step -Name 'DependsOn') -and $null -ne $step.DependsOn) { foreach ($dependency in @($step.DependsOn)) { if (-not [string]::IsNullOrWhiteSpace([string]$dependency) -and $KnownNames -notcontains [string]$dependency) { Add-Issue -Severity 'High' -Code 'PROFILE-STEP-DEPENDS-NOT-FOUND' -Message "Step #$index depends on unknown script '$dependency'." } } }
   }
+}
+
+function Test-ProfileValidationDependencyCycles {
+  <# .SYNOPSIS Reports steps that can never run because they depend on each other. #>
+  [CmdletBinding()]
+  param([Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Steps, [Parameter(Mandatory)][AllowEmptyCollection()][string[]]$KnownNames)
+
+  $open = @{}
+  foreach ($step in $Steps) {
+    if (-not (Has-Property -Object $step -Name 'Script')) { continue }
+    $open[[string]$step.Script] = @(Get-OptionalProperty -Object $step -Name 'DependsOn' | Where-Object { $KnownNames -contains [string]$_ })
+  }
+  do {
+    $ready = @($open.Keys | Where-Object { @($open[$_] | Where-Object { $open.ContainsKey([string]$_) }).Count -eq 0 })
+    foreach ($name in $ready) { $open.Remove($name) }
+  } while ($ready.Count -gt 0)
+  if ($open.Count -gt 0) { Add-Issue -Severity 'High' -Code 'PROFILE-STEP-DEPENDS-CYCLE' -Message "Steps depend on each other and can never run: $(@($open.Keys | Sort-Object) -join ', ')." }
 }
 
 function Test-ProfileValidationSteps {
@@ -188,17 +206,35 @@ function Test-ProfileValidationSteps {
     if ($seenNames.ContainsKey($scriptName)) { Add-Issue -Severity 'High' -Code 'PROFILE-STEP-DUPLICATE' -Message "Duplicate step script '$scriptName' is not allowed." } else { $seenNames[$scriptName] = $true }
     $knownNames += $scriptName
   }
+  if ($index -eq 0) { Add-Issue -Severity 'High' -Code 'PROFILE-STEPS-EMPTY' -Message 'Steps must contain at least one step.' }
   Test-ProfileValidationDependencyReferences -Steps @($Document.Steps) -KnownNames $knownNames
+  Test-ProfileValidationDependencyCycles -Steps @($Document.Steps) -KnownNames $knownNames
 }
 
 function Test-ProfileValidationExpectedHashes {
   [CmdletBinding()]
-  param($Integrity)
+  param($Integrity, [Parameter(Mandatory)][AllowEmptyCollection()][string[]]$StepNames)
   if (-not ((Has-Property -Object $Integrity -Name 'ExpectedHashes') -and $null -ne $Integrity.ExpectedHashes)) { return }
   if (-not (Test-JsonObject -Value $Integrity.ExpectedHashes)) { Add-Issue -Severity 'High' -Code 'PROFILE-HASHES-TYPE' -Message 'Integrity.ExpectedHashes must be an object.'; return }
-  foreach ($property in $Integrity.ExpectedHashes.PSObject.Properties) {
-    if (-not (Test-SafeScriptName -Name $property.Name)) { Add-Issue -Severity 'High' -Code 'PROFILE-HASH-KEY' -Message "Integrity.ExpectedHashes contains unsafe key '$($property.Name)'." }
-    if ([string]::IsNullOrWhiteSpace([string]$property.Value)) { Add-Issue -Severity 'Medium' -Code 'PROFILE-HASH-VALUE' -Message "Integrity.ExpectedHashes for '$($property.Name)' is empty." }
+  foreach ($property in $Integrity.ExpectedHashes.PSObject.Properties) { Test-ProfileValidationExpectedHash -Property $property -StepNames $StepNames }
+}
+
+function Test-ProfileValidationExpectedHash {
+  [CmdletBinding()]
+  param($Property, [Parameter(Mandatory)][AllowEmptyCollection()][string[]]$StepNames)
+
+  if (-not (Test-SafeScriptName -Name $property.Name)) { Add-Issue -Severity 'High' -Code 'PROFILE-HASH-KEY' -Message "Integrity.ExpectedHashes contains unsafe key '$($property.Name)'." }
+  elseif ($StepNames -notcontains $property.Name) { Add-Issue -Severity 'High' -Code 'PROFILE-HASH-UNMATCHED' -Message "Integrity.ExpectedHashes names '$($property.Name)', but no step runs that script." }
+  if ([string]::IsNullOrWhiteSpace([string]$property.Value)) { Add-Issue -Severity 'High' -Code 'PROFILE-HASH-VALUE' -Message "Integrity.ExpectedHashes for '$($property.Name)' is empty." }
+}
+
+function Get-ProfileValidationStepNames {
+  [CmdletBinding()]
+  param([AllowNull()]$Document)
+
+  foreach ($step in @(Get-OptionalProperty -Object $Document -Name 'Steps')) {
+    $name = [string](Get-OptionalProperty -Object $step -Name 'Script')
+    if ($name) { $name }
   }
 }
 
@@ -210,7 +246,10 @@ function Test-ProfileValidationIntegrity {
   $integrity = $Document.Integrity
   if (-not (Test-JsonObject -Value $integrity)) { Add-Issue -Severity 'High' -Code 'PROFILE-INTEGRITY-TYPE' -Message 'Integrity must be an object.'; return }
   if ((Has-Property -Object $integrity -Name 'RequireSigned') -and $integrity.RequireSigned -isnot [bool]) { Add-Issue -Severity 'High' -Code 'PROFILE-INTEGRITY-SIGNED-TYPE' -Message 'Integrity.RequireSigned must be a JSON boolean.' }
-  Test-ProfileValidationExpectedHashes -Integrity $integrity
+  foreach ($property in @($integrity.PSObject.Properties | Where-Object { $_.Name -notin 'RequireSigned', 'ExpectedHashes' })) {
+    if ($property.Name -notlike '_*') { Add-Issue -Severity 'High' -Code 'PROFILE-INTEGRITY-UNKNOWN' -Message "Integrity contains the unknown setting '$($property.Name)'. Known settings: RequireSigned, ExpectedHashes." }
+  }
+  Test-ProfileValidationExpectedHashes -Integrity $integrity -StepNames @(Get-ProfileValidationStepNames -Document $Document)
 }
 
 function Invoke-ValidateProfile {

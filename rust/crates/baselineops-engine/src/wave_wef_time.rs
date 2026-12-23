@@ -50,8 +50,8 @@ fn execute_wef(request: CapabilityRequest<'_>) -> Result<serde_json::Value, Plat
         serde_json::from_value(request.parameters.clone()).map_err(|error| {
             PlatformError::TrustFailure(format!("invalid WEF readiness audit parameters: {error}"))
         })?;
-    let observation = audit_wef_readiness(policy.include_wecutil_check)?;
-    serde_json::to_value(evaluate_wef_readiness(observation))
+    let observation = audit_wef_readiness()?;
+    serde_json::to_value(evaluate_wef_readiness(observation, &policy))
         .map_err(|error| PlatformError::TrustFailure(error.to_string()))
 }
 

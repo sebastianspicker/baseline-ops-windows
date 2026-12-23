@@ -1,13 +1,13 @@
 use super::{
     acl,
-    handle_path::{self, untrusted},
+    handle_path::{self, file_information, final_path, untrusted},
 };
 use crate::PlatformError;
 use crate::protected_run::policy::{JOURNAL_FILE, PRODUCT_DIRECTORY, RUNS_DIRECTORY};
 use baselineops_domain::RunId;
 use std::fs::File;
 use std::io::Write;
-use std::mem::{MaybeUninit, size_of};
+use std::mem::size_of;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
@@ -20,8 +20,7 @@ use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use windows::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateDirectoryW, CreateFileW,
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_NAME_NORMALIZED, FILE_SHARE_READ,
-    GetFileInformationByHandle, GetFinalPathNameByHandleW, OPEN_EXISTING,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, OPEN_EXISTING,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{FOLDERID_ProgramData, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
@@ -135,7 +134,7 @@ fn acquire_base_trust() -> Result<BaseTrust, PlatformError> {
     let requested_program_data = program_data_path()?;
     let program_data = open_known_directory(&requested_program_data)?;
     let trusted_sids = acl::TrustedSids::new()?;
-    acl::verify_object_acl(&program_data, &trusted_sids, false)?;
+    acl::verify_program_data_acl(&program_data, &trusted_sids)?;
     let ancestors = retain_ancestor_identities(&program_data, &trusted_sids)?;
     Ok(BaseTrust {
         program_data,
@@ -234,7 +233,7 @@ fn open_private_child(
     path: &Path,
     trusted_sids: &acl::TrustedSids,
 ) -> Result<handle_path::OpenedPath, PlatformError> {
-    let opened = handle_path::open_directory(path)?;
+    let opened = handle_path::open_private_directory(path)?;
     verify_direct_child(parent, &opened)?;
     acl::verify_object_acl(&opened, trusted_sids, true)?;
     Ok(opened)
@@ -362,33 +361,6 @@ fn reject_artifact_attributes(
         ));
     }
     Ok(())
-}
-
-fn file_information(raw: HANDLE) -> Result<BY_HANDLE_FILE_INFORMATION, PlatformError> {
-    let mut information = MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::zeroed();
-    unsafe { GetFileInformationByHandle(raw, information.as_mut_ptr()) }
-        .map_err(|error| creation_error("artifact identity", &error))?;
-    Ok(unsafe { information.assume_init() })
-}
-
-fn final_path(raw: HANDLE) -> Result<PathBuf, PlatformError> {
-    let required = unsafe { GetFinalPathNameByHandleW(raw, &mut [], FILE_NAME_NORMALIZED) };
-    if required == 0 {
-        return Err(PlatformError::TrustFailure(
-            "could not resolve artifact path".into(),
-        ));
-    }
-    let mut buffer = vec![0_u16; usize::try_from(required).expect("path length") + 1];
-    let written = unsafe { GetFinalPathNameByHandleW(raw, &mut buffer, FILE_NAME_NORMALIZED) };
-    if written == 0 || written >= u32::try_from(buffer.len()).expect("buffer length") {
-        return Err(PlatformError::TrustFailure(
-            "could not read artifact path".into(),
-        ));
-    }
-    buffer.truncate(usize::try_from(written).expect("path length"));
-    String::from_utf16(&buffer)
-        .map(PathBuf::from)
-        .map_err(|_| PlatformError::TrustFailure("artifact path is not UTF-16".into()))
 }
 
 fn raw_file(raw: HANDLE) -> File {

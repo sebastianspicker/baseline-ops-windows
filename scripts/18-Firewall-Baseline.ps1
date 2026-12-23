@@ -12,7 +12,7 @@
   - Audit (default): detects drift and reports findings.
   - Remediate (-Mode Remediate): applies changes to match the baseline, using ShouldProcess (supports -WhatIf / -Confirm).
   Output design:
-  - Pipeline output: emits structured result objects only (CSV/JSON-friendly).
+  - Pipeline output: one v2 result object, only with -PassThru.
   - Console output: prints a summary and optional colorized findings.
   Catalog loading order:
   - If -CatalogPath is provided and valid, it is used.
@@ -59,7 +59,7 @@
 .PARAMETER NoColor
   Disable colored output.
 .OUTPUTS
-  PSCustomObject with the following properties:
+  With -PassThru one v2 result object. Its Metadata.Results lists every checked item with these properties:
     - Time:       ISO-like timestamp (local time) when the item was produced.
     - Category:   Profile | InboundRuleDisable | EnsureRule | Catalog | Runtime
     - Target:     Logical target (e.g., profile name, pattern, or rule identifier).
@@ -90,13 +90,12 @@
   .\scripts\18-Firewall-Baseline.ps1 -CatalogPath .\examples\configs\firewall-baseline.json -Mode Remediate -WhatIf
 .EXAMPLE
   # Remediate using config-driven catalog path, suppress console summary, export results to CSV
-  .\18-Firewall-Baseline.ps1 -ConfigPath $ConfigPath -Mode Remediate -ConsoleSummary:$false |
-    Export-Csv -NoTypeInformation -Path $OutputPath
+  $result = .\18-Firewall-Baseline.ps1 -ConfigPath $ConfigPath -Mode Remediate -ConsoleSummary:$false -PassThru
+  $result.Metadata.Results | Export-Csv -NoTypeInformation -Path $OutputPath
 .EXAMPLE
   # Audit, then filter only drift/error items for automation
-  .\18-Firewall-Baseline.ps1 |
-    Where-Object { $_.Status -in @('Drift','Error') } |
-    ConvertTo-Json -Depth 5
+  $result = .\18-Firewall-Baseline.ps1 -PassThru
+  $result.Metadata.Results | Where-Object { $_.Status -in @('Drift','Error') } | ConvertTo-Json -Depth 5
 #>
 [CmdletBinding(SupportsShouldProcess=$true, ConfirmImpact='Medium')]
 param(
@@ -130,6 +129,7 @@ Import-Module (Join-Path $script:LibPath 'Output.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'EventLog.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'Results.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'JsonCatalog.psm1') -Force
+Import-Module (Join-Path $script:LibPath 'Firewall.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'Console.psm1') -Force
 Import-Module (Join-Path $script:LibPath Serialization.psm1) -Force
 Set-StrictMode -Version Latest
@@ -239,348 +239,40 @@ $RunState.DefaultCatalog = ConvertFrom-Json @"
 }
 . Initialize-FirewallBaselineCatalog -RunState $RunState
 # -------------------------
-# Profile enforcement
-# -------------------------
-function Ensure-ProfileStage01 {
-  param([hashtable]$RunState)
-$RunState.spTarget = "FirewallProfile/$Name"
-}
-
-function Test-FirewallProfileSettingPair {
-  param($Have, $Want)
-  return [bool](($null -ne $Have) -and ($null -ne $Want))
-}
-function Test-FirewallProfileLogFileRequested {
-  param($Have, $Want)
-  return [bool](($null -ne $Have) -and (-not [string]::IsNullOrWhiteSpace($Want)))
-}
-function Ensure-ProfileStage02 {
-  param([hashtable]$RunState)
-if ($PSCmdlet.ShouldProcess($RunState.spTarget, "Set-NetFirewallProfile")) {
-        try {
-          $setParams = @{
-            Name                  = $Name
-            Enabled               = $RunState.wantEnabled
-            DefaultInboundAction  = $RunState.wantIn
-            DefaultOutboundAction = $RunState.wantOut
-            NotifyOnListen        = $RunState.wantNotify
-          }
-          if (Test-FirewallProfileSettingPair -Have $RunState.haveLogBlocked -Want $RunState.wantLogBlocked) { $setParams['LogBlocked'] = [bool]$RunState.wantLogBlocked }
-          if (Test-FirewallProfileSettingPair -Have $RunState.haveLogAllowed -Want $RunState.wantLogAllowed) { $setParams['LogAllowed'] = [bool]$RunState.wantLogAllowed }
-          if (Test-FirewallProfileSettingPair -Have $RunState.haveLogKB -Want $RunState.wantLogKB) { $setParams['LogMaxSizeKilobytes'] = [int]$RunState.wantLogKB }
-          if (Test-FirewallProfileLogFileRequested -Have $RunState.haveLogFile -Want $RunState.wantLogFile) { $setParams['LogFileName'] = $RunState.wantLogFile }
-          Set-NetFirewallProfile @setParams | Out-Null
-          $out += (Get-ResultItem -Category Profile -Target $Name -Status Changed -Message "Profile remediated")
-        } catch {
-          $out += (Get-ResultItem -Category Profile -Target $Name -Status Error -Message "Profile remediation failed" -Detail $_.Exception.Message)
-        }
-      } else {
-        $out += (Get-ResultItem -Category Profile -Target $Name -Status Note -Message "Remediation skipped by ShouldProcess")
-      }
-}
-
-function Ensure-Profile {
-  [CmdletBinding(SupportsShouldProcess = $true)]
-  param(
-    [Parameter(Mandatory)][ValidateSet('Domain','Private','Public')][string]$Name,
-    [Parameter(Mandatory)]$Def,
-    [switch]$Remediate
-  , [hashtable]$RunState)
-  $out = @()
-  try {
-    $p = Get-NetFirewallProfile -Name $Name
-    $profileDrift = Get-FirewallProfileDrift -ProfileObject $p -Definition $Def
-    $drift = @($profileDrift.Items)
-    $RunState.wantEnabled = $profileDrift.Desired.Enabled
-    $RunState.wantIn = $profileDrift.Desired.Inbound
-    $RunState.wantOut = $profileDrift.Desired.Outbound
-    $RunState.wantNotify = $profileDrift.Desired.Notify
-    $RunState.wantLogBlocked = $profileDrift.Desired.LogBlocked
-    $RunState.wantLogAllowed = $profileDrift.Desired.LogAllowed
-    $RunState.wantLogKB = $profileDrift.Desired.LogSize
-    $RunState.wantLogFile = $profileDrift.Desired.LogFile
-    $RunState.haveLogBlocked = $profileDrift.Actual.LogBlocked
-    $RunState.haveLogAllowed = $profileDrift.Actual.LogAllowed
-    $RunState.haveLogKB = $profileDrift.Actual.LogSize
-    $RunState.haveLogFile = $profileDrift.Actual.LogFile
-    if ($drift.Count -eq 0) {
-      $out += (Get-ResultItem -Category Profile -Target $Name -Status OK -Message "Profile matches baseline")
-      return $out
-    }
-    $out += (Get-ResultItem -Category Profile -Target $Name -Status Drift -Message "Profile drift detected" -Detail ($drift -join '; '))
-    if ($Remediate) {
-      . Ensure-ProfileStage01 -RunState $RunState
-. Ensure-ProfileStage02 -RunState $RunState
-    }
-  } catch {
-    $out += (Get-ResultItem -Category Profile -Target $Name -Status Error -Message "Profile query failed" -Detail $_.Exception.Message)
-  }
-  $out
-}
-# -------------------------
-# Inbound rule disabling by pattern
-# -------------------------
-function Disable-InboundByNameLike {
-  [CmdletBinding(SupportsShouldProcess = $true)]
-  param(
-    [Parameter(Mandatory)][string[]]$Patterns,
-    [Parameter(Mandatory)][string]$LocalPolicyStore
-  , [hashtable]$RunState)
-  $out = @()
-  $allInbound = @()
-  try {
-    $allInbound = @(Get-NetFirewallRule -PolicyStore $LocalPolicyStore -Direction Inbound -ErrorAction Stop)
-  } catch {
-    $out += (Get-ResultItem -Category InboundRuleDisable -Target "InboundRules" -Status Error -Message "Inbound rule enumeration failed" -Detail $_.Exception.Message)
-    return $out
-  }
-  foreach ($pat in $Patterns) {
-    if ([string]::IsNullOrWhiteSpace($pat)) { continue }
-    $matchingRules = @($allInbound | Where-Object { $_.DisplayName -like $pat })
-    foreach ($r in $matchingRules) {
-      $out += @(Disable-InboundFirewallRule -Rule $r -Pattern $pat -PolicyStore $LocalPolicyStore -DecisionContext $PSCmdlet -Apply:$RunState.Remediate)
-    }
-  }
-  if ($out.Count -eq 0) {
-    $out += (Get-ResultItem -Category InboundRuleDisable -Target "InboundRules" -Status OK -Message "No matching enabled inbound rules found")
-  }
-  $out
-}
-# -------------------------
-# Ensure baseline rules
-# -------------------------
-function Get-FirewallRuleSpecValues {
-  param([Parameter(Mandatory)]$Spec)
-  $values = [ordered]@{
-    Name        = [string](Get-ObjProp -Object $Spec -Name 'Name' -Default '')
-    DisplayName = [string](Get-ObjProp -Object $Spec -Name 'DisplayName' -Default '')
-    Group       = [string](Get-ObjProp -Object $Spec -Name 'Group' -Default '')
-    Direction   = [string](Get-ObjProp -Object $Spec -Name 'Direction' -Default '')
-    Action      = [string](Get-ObjProp -Object $Spec -Name 'Action' -Default '')
-    Protocol    = [string](Get-ObjProp -Object $Spec -Name 'Protocol' -Default '')
-    LocalPort   = Get-ObjProp -Object $Spec -Name 'LocalPort' -Default $null
-    RemotePort  = Get-ObjProp -Object $Spec -Name 'RemotePort' -Default $null
-    Program     = Get-ObjProp -Object $Spec -Name 'Program' -Default $null
-    Service     = Get-ObjProp -Object $Spec -Name 'Service' -Default $null
-    Profile     = @((Get-ObjProp -Object $Spec -Name 'Profile' -Default @()) | Where-Object { $_ })
-    Enabled     = Normalize-EnabledValue (Get-ObjProp -Object $Spec -Name 'Enabled' -Default $true)
-    Description = [string](Get-ObjProp -Object $Spec -Name 'Description' -Default '')
-  }
-  return [pscustomobject]$values
-}
-function Find-BaselineFirewallRule {
-  param([Parameter(Mandatory)]$RuleSpec,[Parameter(Mandatory)][string]$LocalPolicyStore)
-  $existing = @()
-  if ($RuleSpec.Name) {
-    $existing = @(Get-NetFirewallRule -PolicyStore $LocalPolicyStore -Name $RuleSpec.Name -ErrorAction SilentlyContinue)
-  }
-  if ($existing.Count -eq 0 -and $RuleSpec.DisplayName) {
-    $existing = @(Get-NetFirewallRule -PolicyStore $LocalPolicyStore -DisplayName $RuleSpec.DisplayName -ErrorAction SilentlyContinue)
-    if ($RuleSpec.Group) { $existing = @($existing | Where-Object { $_.Group -eq $RuleSpec.Group }) }
-  }
-  return $existing
-}
-function Get-BaselineFirewallRuleDrift {
-  param([Parameter(Mandatory)]$Rule,[Parameter(Mandatory)]$RuleSpec,[Parameter(Mandatory)][string]$LocalPolicyStore, [hashtable]$RunState)
-  $need = @(Get-FirewallRulePropertyDrift -Rule $Rule -RuleSpec $RuleSpec)
-  $haveProf = @(Normalize-ProfileValue $Rule.Profile)
-  $wantProf = @(Normalize-ProfileValue $RuleSpec.Profile)
-  if ($wantProf.Count -gt 0 -and ((@($haveProf) -join ',') -ne (@($wantProf) -join ','))) {
-    $need += 'Profile'
-  }
-  $RunState.portFilter = $null
-  try {
-    $RunState.portFilter = Get-NetFirewallRule -PolicyStore $LocalPolicyStore -Name $Rule.Name |
-      Get-NetFirewallPortFilter
-  } catch {
-    Write-Verbose ("Firewall port filter read failed for '{0}': {1}" -f $Rule.Name,$_.Exception.Message)
-  }
-  if ($RunState.portFilter) {
-    $need += @(Get-FirewallPortPropertyDrift -PortFilter $RunState.portFilter -RuleSpec $RuleSpec)
-  }
-  return [pscustomobject]@{ Need = $need; PortFilter = $RunState.portFilter }
-}
-function Get-FirewallRulePropertyDrift {
-  param($Rule, $RuleSpec)
-  $need = @()
-  if ($Rule.Enabled -ne $RuleSpec.Enabled) { $need += 'Enabled' }
-  foreach ($property in @('Direction','Action','Group')) {
-    if ($RuleSpec.$property -and $Rule.$property -ne $RuleSpec.$property) { $need += $property }
-  }
-  return $need
-}
-function Get-FirewallPortPropertyDrift {
-  param($PortFilter, $RuleSpec)
-  $need = @()
-  foreach ($property in @('Protocol','LocalPort','RemotePort')) {
-    if ($RuleSpec.$property -and $PortFilter.$property -ne $RuleSpec.$property) { $need += $property }
-  }
-  return $need
-}
-function New-BaselineFirewallRuleSection01 {
-  param([hashtable]$RunState)
-$params = @{ PolicyStore = $RunState.LocalPolicyStore; Direction = $RunState.RuleSpec.Direction; Action = $RunState.RuleSpec.Action; Protocol = $RunState.RuleSpec.Protocol; Enabled = $RunState.RuleSpec.Enabled }
-  if ($RunState.RuleSpec.Name) { $params['Name'] = $RunState.RuleSpec.Name }
-  if ($RunState.RuleSpec.DisplayName) { $params['DisplayName'] = $RunState.RuleSpec.DisplayName }
-  if ($RunState.RuleSpec.Group) { $params['Group'] = $RunState.RuleSpec.Group }
-  if ($RunState.RuleSpec.LocalPort) { $params['LocalPort'] = $RunState.RuleSpec.LocalPort }
-  if ($RunState.RuleSpec.RemotePort) { $params['RemotePort'] = $RunState.RuleSpec.RemotePort }
-}
-
-function New-BaselineFirewallRuleSection02 {
-  param([hashtable]$RunState)
-if ($RunState.RuleSpec.Program) { $params['Program'] = $RunState.RuleSpec.Program }
-  if ($RunState.RuleSpec.Service) { $params['Service'] = $RunState.RuleSpec.Service }
-  if ($RunState.RuleSpec.Profile.Count -gt 0) { $params['Profile'] = $RunState.RuleSpec.Profile }
-  if ($RunState.RuleSpec.Description) { $params['Description'] = $RunState.RuleSpec.Description }
-  New-NetFirewallRule @params | Out-Null
-}
-
-function New-BaselineFirewallRule {
-  param([Parameter(Mandatory)]$RuleSpec,[Parameter(Mandatory)][string]$LocalPolicyStore, [hashtable]$RunState)
-  $RunState.LocalPolicyStore = $LocalPolicyStore
-  $RunState.RuleSpec = $RuleSpec
-  # Rules can only be added to a store at creation time.
-    . New-BaselineFirewallRuleSection01 -RunState $RunState
-    . New-BaselineFirewallRuleSection02 -RunState $RunState
-}
-function Set-BaselineFirewallRuleSection01 {
-  param([hashtable]$RunState)
-$setParams = @{ PolicyStore = $RunState.LocalPolicyStore; Name = $RunState.Rule.Name; Enabled = $RunState.RuleSpec.Enabled }
-  if ($RunState.RuleSpec.Direction) { $setParams['Direction'] = $RunState.RuleSpec.Direction }
-  if ($RunState.RuleSpec.Action) { $setParams['Action'] = $RunState.RuleSpec.Action }
-  if ($RunState.RuleSpec.Group) { $setParams['Group'] = $RunState.RuleSpec.Group }
-  if ($RunState.RuleSpec.Profile.Count -gt 0) { $setParams['Profile'] = $RunState.RuleSpec.Profile }
-  Set-NetFirewallRule @setParams | Out-Null
-}
-
-function Test-FirewallRuleSpecHasPortSettings {
-  param($RuleSpec)
-  return [bool]((($RuleSpec.Protocol) -or ($RuleSpec.LocalPort)) -or $RuleSpec.RemotePort)
-}
-function Set-BaselineFirewallRuleSection02 {
-  param([hashtable]$RunState)
-if ($RunState.PortFilter -and (Test-FirewallRuleSpecHasPortSettings -RuleSpec $RunState.RuleSpec)) {
-    $portParams = @{}
-    if ($RunState.RuleSpec.Protocol) { $portParams['Protocol'] = $RunState.RuleSpec.Protocol }
-    if ($RunState.RuleSpec.LocalPort) { $portParams['LocalPort'] = $RunState.RuleSpec.LocalPort }
-    if ($RunState.RuleSpec.RemotePort) { $portParams['RemotePort'] = $RunState.RuleSpec.RemotePort }
-    Set-NetFirewallPortFilter -InputObject $RunState.PortFilter @portParams | Out-Null
-  }
-}
-
-function Set-BaselineFirewallRuleSection03 {
-  param([hashtable]$RunState)
-if ($RunState.RuleSpec.Description) { Set-NetFirewallRule -PolicyStore $RunState.LocalPolicyStore -Name $RunState.Rule.Name -Description $RunState.RuleSpec.Description -ErrorAction Stop | Out-Null }
-}
-
-function Set-BaselineFirewallRule {
-  param([Parameter(Mandatory)]$Rule,[Parameter(Mandatory)]$RuleSpec,[object]$PortFilter,[Parameter(Mandatory)][string]$LocalPolicyStore, [hashtable]$RunState)
-  $RunState.LocalPolicyStore = $LocalPolicyStore
-  $RunState.PortFilter = $PortFilter
-  $RunState.Rule = $Rule
-  $RunState.RuleSpec = $RuleSpec
-    . Set-BaselineFirewallRuleSection01 -RunState $RunState
-    . Set-BaselineFirewallRuleSection02 -RunState $RunState
-    . Set-BaselineFirewallRuleSection03 -RunState $RunState
-}
-function Ensure-FwRule {
-  [CmdletBinding(SupportsShouldProcess = $true)]
-  param(
-    [Parameter(Mandatory)]$Spec,
-    [Parameter(Mandatory)][string]$LocalPolicyStore
-  , [hashtable]$RunState)
-  $out = @()
-  $RunState.ruleSpec = Get-FirewallRuleSpecValues -Spec $Spec
-  $name = $RunState.ruleSpec.Name
-  $disp = $RunState.ruleSpec.DisplayName
-  $targetId = if ($name) { $name } else { $disp }
-  if ([string]::IsNullOrWhiteSpace($targetId)) {
-    $out += (Get-ResultItem -Category EnsureRule -Target "EnsureRules" -Status Error -Message "Invalid rule spec: missing Name/DisplayName")
-    return $out
-  }
-  try {
-    $existing = @(Find-BaselineFirewallRule -RuleSpec $RunState.ruleSpec -LocalPolicyStore $LocalPolicyStore)
-  } catch {
-    $out += (Get-ResultItem -Category EnsureRule -Target $targetId -Status Error -Message "Rule query failed" -Detail $_.Exception.Message -Name $name -DisplayName $disp)
-    return $out
-  }
-  if ($existing.Count -eq 0) {
-    return @(Add-MissingFirewallRuleResult -RuleSpec $RunState.ruleSpec -TargetId $targetId -PolicyStore $LocalPolicyStore -DecisionContext $PSCmdlet -Apply:$RunState.Remediate -RunState $RunState)
-  }
-  foreach ($r in $existing) {
-    $out += @(Add-ExistingFirewallRuleResult -Rule $r -RuleSpec $RunState.ruleSpec -TargetId $targetId -PolicyStore $LocalPolicyStore -DecisionContext $PSCmdlet -Apply:$RunState.Remediate -RunState $RunState)
-  }
-  $out
-}
-# -------------------------
 # Main
 # -------------------------
 function Invoke-Capability18MainPhase01 {
   param([hashtable]$RunState)
-  if (-not (Ensure-EventSource -Source $EventSource -LogName $EventLogName)) {
-    Write-Warning "EventSource could not be registered. EventLog tracing will be unavailable."
-  }
   $RunState.start = Get-Date
   $isAdmin = Test-IsAdmin
   $script:Findings = Get-FindingsList
-  $results = New-Object System.Collections.Generic.List[object]
+  $results = [System.Collections.Generic.List[object]]::new()
   if (-not $isAdmin) {
     $results.Add((Get-ResultItem -Category Runtime -Target "Elevation" -Status Note -Message "Not elevated: remediation may fail"))
   }
-  $cat = Get-EffectiveCatalog -CatalogPath $CatalogPath -ConfigPath $ConfigPath -DefaultCatalog $RunState.DefaultCatalog
-  if ($null -eq $cat) {
-    $cat = $RunState.DefaultCatalog
-    $results.Add((Get-ResultItem -Category Catalog -Target "Catalog" -Status Note -Message "Catalog not loaded; using built-in defaults"))
+  try {
+    $cat = Get-EffectiveCatalog -CatalogPath $CatalogPath -ConfigPath $ConfigPath -DefaultCatalog $RunState.DefaultCatalog
+    $cat = Ensure-CatalogDefaults -Catalog $cat -DefaultCatalog $RunState.DefaultCatalog
+    $null = Ensure-EventSource -Source $EventSource -LogName $EventLogName -Mode $Mode -WhatIf:$WhatIfPreference
+  } catch {
+    $cat = $null
+    $results.Add((Get-ResultItem -Category Catalog -Target 'Catalog' -Status Error -Message 'Nothing was checked or changed' -Detail $_.Exception.Message))
   }
-  $cat = Ensure-CatalogDefaults -Catalog $cat -DefaultCatalog $RunState.DefaultCatalog
 }
 function Invoke-Capability18MainPhase02 {
   param([hashtable]$RunState)
-  foreach ($n in @('Domain','Private','Public')) {
-    $def = Get-ObjProp -Object $cat.Profiles -Name $n -Default $RunState.DefaultCatalog.Profiles.$n
-    $resArr = Ensure-Profile -Name $n -Def $def -Remediate:$RunState.Remediate -RunState $RunState
-    foreach ($r in $resArr) {
-        $results.Add($r)
-        if ($r.Status -eq 'Drift') {
-            Add-Finding -FindingList $script:Findings -Code 'FW-Profile-Drift' -Severity 'Medium' -Message "Firewall profile drift: $($r.Target)" -Extra @{ Profile = $r.Target; Detail = $r.Detail }
-        }
-    }
+  if ($null -eq $cat) { return }
+  foreach ($n in 'Domain', 'Private', 'Public') {
+    $results.AddRange(@(Update-FirewallProfile -Name $n -Definition $cat.Profiles.$n -Apply:$RunState.Remediate -DecisionContext $script:FirewallDecisionContext))
   }
-  # Disable inbound patterns
-  $patterns = @((Get-ObjProp -Object $cat -Name 'DisableInboundByNameLike' -Default @()) | Where-Object { $_ -is [string] -and $_ })
-  $RunState.inboundResults = Disable-InboundByNameLike -Patterns $patterns -LocalPolicyStore $RunState.LocalPolicyStore -RunState $RunState
-}
-# Remediate only: each Changed result follows the Drift result (and drift finding) it fixed, in order.
-function Set-FirewallResolvedFindings {
-  param($Results, $FindingList)
-  $driftFindings = @($FindingList | Where-Object { $_.Code -in @('FW-Profile-Drift', 'FW-InboundRule-Enabled', 'FW-EnsureRule-Drift') })
-  $index = -1
-  foreach ($r in $Results) {
-    if ($r.Status -eq 'Drift') { $index++ }
-    elseif ($r.Status -eq 'Changed' -and $index -ge 0) { $driftFindings[$index] | Add-Member -NotePropertyName Resolved -NotePropertyValue $true -Force }
+  $results.AddRange(@(Update-InboundRulesByName -Patterns @($cat.DisableInboundByNameLike) -PolicyStore $RunState.LocalPolicyStore -Apply:$RunState.Remediate -DecisionContext $script:FirewallDecisionContext))
+  foreach ($rule in @($cat.EnsureRules)) {
+    $results.AddRange(@(Update-BaselineRule -Definition $rule -PolicyStore $RunState.LocalPolicyStore -Apply:$RunState.Remediate -DecisionContext $script:FirewallDecisionContext))
   }
 }
 function Invoke-Capability18MainPhase03 {
   param([hashtable]$RunState)
-  foreach ($r in $RunState.inboundResults) {
-      $results.Add($r)
-      if ($r.Status -eq 'Drift') {
-          Add-Finding -FindingList $script:Findings -Code 'FW-InboundRule-Enabled' -Severity 'Medium' -Message "Risky inbound rule enabled: $($r.DisplayName)" -Extra @{ Name = $r.Name; DisplayName = $r.DisplayName; Pattern = $r.Target }
-      }
-  }
-  # Ensure rules
-  $ensureRules = @((Get-ObjProp -Object $cat -Name 'EnsureRules' -Default @()) | Where-Object { $_ })
-  foreach ($rule in $ensureRules) {
-    $ensureResults = Ensure-FwRule -Spec $rule -LocalPolicyStore $RunState.LocalPolicyStore -RunState $RunState
-    foreach ($r in $ensureResults) {
-        $results.Add($r)
-        if ($r.Status -eq 'Drift') {
-            Add-Finding -FindingList $script:Findings -Code 'FW-EnsureRule-Drift' -Severity 'Medium' -Message "Required firewall rule drift/missing: $($r.Target)" -Extra @{ RuleId = $r.Target; Detail = $r.Detail; Name = $r.Name; DisplayName = $r.DisplayName }
-        }
-    }
-  }
-  Set-FirewallResolvedFindings -Results $results -FindingList $script:Findings
+  Add-FirewallFindings -Results $results -FindingList $script:Findings
   $RunState.duration = (New-TimeSpan -Start $RunState.start -End (Get-Date))
   $RunState.hasError = @($results | Where-Object { $_.Status -eq 'Error' }).Count -gt 0
   $RunState.hasDrift = @($results | Where-Object { $_.Status -eq 'Drift' }).Count -gt 0
@@ -616,7 +308,7 @@ function Invoke-Capability18MainPhase05 {
         Duration    = [string]$RunState.duration
       })
     # Show important items (non-OK, top 25)
-    $items = @($results)
+    $items = @($results.ToArray())
     $top = $items | Where-Object { $_.Status -in @('Error','Drift','Changed','Note') }
     if (@($top).Count -gt 0) {
       Write-UiHeader -Text "Findings (top 25)"
@@ -640,13 +332,14 @@ function Invoke-Capability18Main {
   . Invoke-Capability18MainPhase04 -RunState $RunState
   . Invoke-Capability18MainPhase05 -RunState $RunState
 }
+$script:FirewallDecisionContext = $PSCmdlet
 . Invoke-Capability18Main -RunState $RunState
 # V2 output contract
 function Get-Capability18ResultToken {
   return (Get-OpenFindingResultToken -Findings $script:Findings -Strict:$Strict -Failed:([bool]$RunState.hasError))
 }
 $resultToken = Get-Capability18ResultToken
-$v2Result = Get-V2ResultObject -ScriptName '18-Firewall-Baseline.ps1' -Mode $Mode -Result $resultToken -Findings (ConvertTo-ObjectArray -InputObject $script:Findings) -Summary ([pscustomobject]@{ ComputerName = $env:COMPUTERNAME; Mode = $Mode; Duration = $RunState.duration }) -Metadata @{ Results = $results }
+$v2Result = Get-V2ResultObject -ScriptName '18-Firewall-Baseline.ps1' -Mode $Mode -Result $resultToken -Findings (ConvertTo-ObjectArray -InputObject $script:Findings) -Summary ([pscustomobject]@{ ComputerName = $env:COMPUTERNAME; Mode = $Mode; Duration = $RunState.duration }) -Metadata @{ Results = @($results.ToArray()) }
 Write-ResultObject -ResultObject $v2Result -OutputFormat $OutputFormat -OutputPath $OutputPath
 if ($PassThru) { $v2Result }
 exit (Get-V2ExitCode -Result $resultToken)

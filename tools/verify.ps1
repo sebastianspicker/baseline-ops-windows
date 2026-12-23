@@ -129,7 +129,7 @@ function Get-PublicSurfacePathParts {
   $path = $RelativePath.Replace([char]92, [char]47).ToLowerInvariant()
   while ($path.StartsWith('./')) { $path = $path.Substring(2) }
   $path = $path.TrimStart([char]47)
-  $segments = @($path.Split('/', [System.StringSplitOptions]::RemoveEmptyEntries))
+  $segments = @($path.Split([char[]]'/', [System.StringSplitOptions]::RemoveEmptyEntries))
   return [pscustomobject]@{ Path = $path; Segments = $segments; FileName = $segments[-1] }
 }
 
@@ -175,7 +175,7 @@ function Test-SensitivePublicSurfaceFile {
   [CmdletBinding()]
   param([Parameter(Mandatory)][string]$FileName)
 
-  if ($FileName -match '^\.env($|\.)|^\.envrc$|^(\.npmrc|\.pypirc)$|^client_secret.*\.json$|^service-account.*\.json$|^(id_rsa|id_ed25519)(\.pub)?$|\.(pem|key|pfx|p12|cer|crt|jks|kdbx|ppk|pvk|snk)$') { return 'environment, credential, key, or certificate file' }
+  if ($FileName -match '^\.env($|\.)|^\.envrc$|^(\.npmrc|\.pypirc|\.netrc|_netrc)$|^client_secret.*\.json$|^service-account.*\.json$|^(id_rsa|id_ed25519|id_ecdsa|id_dsa)(\.pub)?$|\.(pem|key|pfx|p12|p8|pk8|pkcs8|cer|crt|jks|kdbx|ppk|pvk|snk)$') { return 'environment, credential, key, or certificate file' }
   if ($FileName -match '\.local(?:\..*)?$|\.(db|sqlite|sqlite3|keystore)$') { return 'local secret, database, or keystore file' }
   return $null
 }
@@ -327,7 +327,7 @@ function Test-VerificationExcludedPath {
   [CmdletBinding()]
   param([Parameter(Mandatory)][string]$RelativePath)
 
-  $segments = @($RelativePath.Replace([char]92, [char]47).Split('/', [System.StringSplitOptions]::RemoveEmptyEntries))
+  $segments = @($RelativePath.Replace([char]92, [char]47).Split([char[]]'/', [System.StringSplitOptions]::RemoveEmptyEntries))
   if ($segments | Where-Object { @('.git', '.cache', 'node_modules') -contains $_ }) { return $true }
   if ($segments.Count -gt 0 -and $segments[0] -eq 'dist') { return $true }
   return ($segments.Count -gt 1 -and $segments[0] -eq 'rust' -and $segments[1] -eq 'target')

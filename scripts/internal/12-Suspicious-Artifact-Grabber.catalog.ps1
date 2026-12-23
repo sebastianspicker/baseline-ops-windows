@@ -18,7 +18,7 @@ function New-ArtifactRegex {
     throw "Grabber $Label regex exceeds the 1024-character limit."
   }
   try {
-    New-Object System.Text.RegularExpressions.Regex($Pattern, [System.Text.RegularExpressions.RegexOptions]::CultureInvariant, ([TimeSpan]::FromMilliseconds(250)))
+    New-Object System.Text.RegularExpressions.Regex($Pattern, [System.Text.RegularExpressions.RegexOptions]'CultureInvariant, IgnoreCase', ([TimeSpan]::FromMilliseconds(250)))
   }
   catch {
     throw "Grabber $Label regex is invalid: $($_.Exception.Message)"
@@ -78,15 +78,20 @@ function Merge-Catalog {
 }
 function Merge-ArtifactCatalogSection {
   param($base, $ov, [string]$section)
-  foreach ($p in $base.$section.PSObject.Properties.Name) {
+  foreach ($p in @($base.$section.PSObject.Properties | ForEach-Object { $_.Name })) {
     $v = Get-PSObjectPropertyValue -Obj $ov -Name $p
-    if ($null -ne $v -and $v -ne '') {
+    # false and 0 compare equal to '', so only an empty string is skipped.
+    if ($null -ne $v -and -not ($v -is [string] -and $v -eq '')) {
       $base.$section.$p = $v
     }
   }
 
-  foreach ($p in $ov.PSObject.Properties.Name) {
-    if (-not ($base.$section.PSObject.Properties.Name -contains $p)) {
+  Add-ArtifactCatalogOptionalValues -base $base -ov $ov -section $section
+}
+function Add-ArtifactCatalogOptionalValues {
+  param($base, $ov, [string]$section)
+  foreach ($p in @($ov.PSObject.Properties | ForEach-Object { $_.Name })) {
+    if ($null -eq $base.$section.PSObject.Properties[$p]) {
       try {
         $base.$section | Add-Member -NotePropertyName $p -NotePropertyValue $ov.$p -Force
       }
@@ -115,7 +120,12 @@ function Load-Catalog {
   }
 
   $baseClone = Get-BaseClone $DefaultCatalog
-  return (Merge-Catalog -base $baseClone -override $cat)
+  $merged = Merge-Catalog -base $baseClone -override $cat
+  # The request value of this key is written back, so a file may not choose it.
+  if ([string]$merged.Trigger.Registry -ne $ArtifactTriggerKey) {
+    throw "Catalog.Trigger.Registry is restricted to $ArtifactTriggerKey."
+  }
+  return $merged
 }
 function Read-Trigger {
   param($cat, [switch]$Force, [switch]$CollectSamples)
@@ -124,6 +134,7 @@ function Read-Trigger {
   $State.reason = $null
   $State.want = $false
   $State.samples = $false
+  $State.unreadable = $null
 
   $State.maxFileMB = Safe-ToInt $cat.Samples.MaxFileSizeMB 20
   $State.maxTotalMB = Safe-ToInt $cat.Samples.MaxTotalMB 100
@@ -132,7 +143,7 @@ function Read-Trigger {
     $State.want = $true
   }
 
-  Read-ArtifactRegistryTrigger -State $State -Catalog $cat
+  Read-ArtifactRegistryTrigger -State $State
 
   try {
     $ff = Expand-Env ([string]$cat.Trigger.FileFlag)
@@ -141,7 +152,7 @@ function Read-Trigger {
     }
   }
   catch {
-    Write-Verbose ("Trigger file flag check failed: {0}" -f $_.Exception.Message)
+    $State.unreadable = "trigger file flag: " + $_.Exception.Message
   }
 
   if ($CollectSamples) {
@@ -154,6 +165,7 @@ function Read-Trigger {
     Samples = $State.samples
     MaxFileMB = $State.maxFileMB
     MaxTotalMB = $State.maxTotalMB
+    Unreadable = $State.unreadable
   }
 }
 
@@ -218,22 +230,25 @@ function Read-ArtifactReferencedCatalog {
 }
 
 function Read-ArtifactRegistryTrigger {
-  param($State, $Catalog)
+  param($State)
   try {
-    $k = [string]$Catalog.Trigger.Registry
-    $p = Get-ItemProperty -Path $k -ErrorAction SilentlyContinue
-    if ($p) {
-      if ($p.Request -eq 1) {
-        $State.want = $true
-      }
-      if ($p.IncludeSamples -eq 1) {
-        $State.samples = $true
-      }
-      Read-ArtifactTriggerOptions -State $State -Properties $p
+    if (-not (Test-Path -LiteralPath $ArtifactTriggerKey -ErrorAction Stop)) {
+      return
     }
+    $p = Get-ItemProperty -Path $ArtifactTriggerKey -ErrorAction Stop
+    if ($null -eq $p) {
+      return
+    }
+    if ((Get-OptionalProperty -Object $p -Name 'Request') -eq 1) {
+      $State.want = $true
+    }
+    if ((Get-OptionalProperty -Object $p -Name 'IncludeSamples') -eq 1) {
+      $State.samples = $true
+    }
+    Read-ArtifactTriggerOptions -State $State -Properties $p
   }
   catch {
-    Write-Verbose ("Trigger registry read failed: {0}" -f $_.Exception.Message)
+    $State.unreadable = "trigger registry key: " + $_.Exception.Message
   }
 
 }
@@ -241,21 +256,23 @@ function Read-ArtifactRegistryTrigger {
 function Read-ArtifactTriggerOptions {
   param($State, $Properties)
   $p = $Properties
-  if ($p.PSObject.Properties.Name -contains 'Reason') {
+  if ($null -ne $p.PSObject.Properties['Reason']) {
     $State.reason = [string]$p.Reason
   }
-  if ($p.PSObject.Properties.Name -contains 'MaxFileSizeMB') {
+  if ($null -ne $p.PSObject.Properties['MaxFileSizeMB']) {
     $State.maxFileMB = Safe-ToInt $p.MaxFileSizeMB $State.maxFileMB
   }
-  if ($p.PSObject.Properties.Name -contains 'MaxTotalMB') {
+  if ($null -ne $p.PSObject.Properties['MaxTotalMB']) {
     $State.maxTotalMB = Safe-ToInt $p.MaxTotalMB $State.maxTotalMB
   }
 }
 
+$ArtifactTriggerKey = 'HKLM:\SOFTWARE\IR\Grabber'
+
 $DefaultCatalog = [pscustomobject]@{
   OutputBase = (Get-ArtifactEvidenceRoot)
   Trigger = [pscustomobject]@{
-    Registry = 'HKLM:\SOFTWARE\IR\Grabber'
+    Registry = $ArtifactTriggerKey
     FileFlag = $null
   }
   Process = [pscustomobject]@{
@@ -281,25 +298,25 @@ $DefaultCatalog = [pscustomobject]@{
     SuspiciousRegex = @(
       '(?i)\\Users\\[^\\]+\\AppData\\',
       '(?i)\\Temp\\',
-      '(?i)\\ProgramData\\'
+      '(?i)\\ProgramData\\',
+      '(?i)\\Users\\Public\\'
     )
     MaxXml = 50
   }
 }
 
 function Reset-Trigger {
-  [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'High')]
-  param($cat)
-  try {
-    $rk = [string]$cat.Trigger.Registry
-    if ($rk -and (Test-Path -LiteralPath $rk)) {
-      if (-not $PSCmdlet.ShouldProcess($rk, 'Reset artifact grabber trigger registry flag')) {
-        return
-      }
-      New-ItemProperty -Path $rk -Name 'Request' -PropertyType DWord -Value 0 -Force | Out-Null
-    }
+  # Bookkeeping: an unattended run must not stop at a confirmation prompt. Throws when the value stays set.
+  [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'Medium')]
+  param()
+  if (-not (Test-Path -LiteralPath $ArtifactTriggerKey)) {
+    return
   }
-  catch {
-    Write-Verbose ("Artifact grabber trigger registry reset failed: {0}" -f $_.Exception.Message)
+  if (-not $PSCmdlet.ShouldProcess($ArtifactTriggerKey, 'Reset artifact grabber trigger registry flag')) {
+    return
+  }
+  New-ItemProperty -Path $ArtifactTriggerKey -Name 'Request' -PropertyType DWord -Value 0 -Force -ErrorAction Stop | Out-Null
+  if ((Get-ItemPropertyValue -Path $ArtifactTriggerKey -Name 'Request' -ErrorAction Stop) -ne 0) {
+    throw 'The Request value was not reset.'
   }
 }

@@ -66,8 +66,9 @@ fn update_handle_list(
         )
     } == 0
     {
+        let error = last_error("UpdateProcThreadAttribute");
         unsafe { DeleteProcThreadAttributeList(attributes) };
-        return Err(last_error("UpdateProcThreadAttribute"));
+        return Err(error);
     }
     Ok(())
 }

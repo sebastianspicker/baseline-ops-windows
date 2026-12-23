@@ -1,6 +1,11 @@
 //! Typed Windows Firewall logging observation and drift-only planning.
 
+use crate::PolicyFinding;
+use crate::local_path;
+use crate::policy_audit::{PolicyAudit, drift, unreadable};
+use baselineops_domain::{FindingStatus, JsonMap, Severity};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 /// Maximum UTF-8 length accepted for the fixed firewall log path.
@@ -213,11 +218,10 @@ pub fn resolve_firewall_logging_desired_state(
         config.and_then(|value| value.log_file_path.as_ref()),
         r"%systemroot%\system32\LogFiles\Firewall\pfirewall.log",
     );
-    if log_file_path.trim().is_empty()
-        || log_file_path.len() > MAX_LOG_FILE_PATH_BYTES
-        || log_file_path.contains('\0')
+    if log_file_path.len() > MAX_LOG_FILE_PATH_BYTES
+        || !local_path::is_local_log_file(&log_file_path)
     {
-        return Err("log_file_path must be a bounded non-empty Windows path".into());
+        return Err("log_file_path must be a file path on a local drive".into());
     }
     let log_max_size_kilobytes = parameters
         .log_max_size_kilobytes
@@ -240,6 +244,100 @@ pub fn resolve_firewall_logging_desired_state(
         log_file_path,
         log_max_size_kilobytes,
     })
+}
+
+/// Judges every fixed profile against the desired state.
+#[must_use]
+pub fn evaluate_firewall_logging(
+    observation: FirewallObservation,
+    desired: &FirewallLoggingDesiredState,
+) -> PolicyAudit<FirewallObservation> {
+    let mut findings = policy_state_finding(observation.local_policy_modify_state)
+        .into_iter()
+        .collect::<Vec<_>>();
+    for profile in fixed_profiles() {
+        match observation.profiles.get(&profile) {
+            Some(current) => findings.extend(profile_findings(profile, current, desired)),
+            None => findings.push(unreadable(
+                "FWLOG-EvidenceIncomplete",
+                format!("{profile:?} profile"),
+                "not captured",
+            )),
+        }
+    }
+    PolicyAudit {
+        observation,
+        findings,
+    }
+}
+
+fn profile_findings(
+    profile: FirewallProfile,
+    current: &FirewallProfileObservation,
+    desired: &FirewallLoggingDesiredState,
+) -> Vec<PolicyFinding> {
+    logging_drift_fields(current, desired)
+        .into_iter()
+        .map(|field| {
+            let name = format!("{profile:?} {field:?}");
+            match field_evidence(field, current, desired) {
+                (true, observed, wanted) => drift("FWLOG-Drift", name, observed, wanted),
+                (false, observed, _) => unreadable("FWLOG-EvidenceIncomplete", name, observed),
+            }
+        })
+        .collect()
+}
+
+/// Whether the value is known, the evidence itself, and the desired value.
+fn field_evidence(
+    field: FirewallLoggingField,
+    current: &FirewallProfileObservation,
+    desired: &FirewallLoggingDesiredState,
+) -> (bool, Value, Value) {
+    use FirewallLoggingField as F;
+    match field {
+        F::LogDroppedPackets => evidence(
+            &current.log_dropped_packets,
+            json!(desired.log_dropped_packets),
+        ),
+        F::LogSuccessfulConnections => evidence(
+            &current.log_successful_connections,
+            json!(desired.log_successful_connections),
+        ),
+        F::LogFilePath => evidence(&current.log_file_path, json!(desired.log_file_path)),
+        F::LogMaxSizeKilobytes => evidence(
+            &current.log_max_size_kilobytes,
+            json!(desired.log_max_size_kilobytes),
+        ),
+    }
+}
+
+fn evidence<T: Serialize>(observed: &FirewallEvidence<T>, wanted: Value) -> (bool, Value, Value) {
+    let known = matches!(
+        observed,
+        FirewallEvidence::Present(_) | FirewallEvidence::Missing
+    );
+    (known, json!(observed), wanted)
+}
+
+/// A local setting that policy overrides or blocks cannot be relied on.
+pub(crate) fn policy_state_finding(state: FirewallPolicyModifyState) -> Option<PolicyFinding> {
+    match state {
+        FirewallPolicyModifyState::LocalPolicyWritable => None,
+        FirewallPolicyModifyState::Unknown => Some(unreadable(
+            "FW-PolicyStateUnknown",
+            "local firewall policy state",
+            state,
+        )),
+        FirewallPolicyModifyState::GroupPolicyOverride
+        | FirewallPolicyModifyState::InboundBlocked => Some(PolicyFinding {
+            code: "FW-PolicyOverride",
+            status: FindingStatus::Warning,
+            severity: Severity::Medium,
+            message: "Local firewall settings are overridden or blocked by policy.".into(),
+            evidence: JsonMap::from([("state".into(), json!(state))]),
+        }),
+    }
 }
 
 /// Compares fixed profiles; incomplete or overridden evidence is rejected.
@@ -280,47 +378,34 @@ pub fn build_firewall_logging_plan(
     })
 }
 
-fn logging_drift_fields(
+pub(crate) fn logging_drift_fields(
     current: &FirewallProfileObservation,
     desired: &FirewallLoggingDesiredState,
 ) -> Vec<FirewallLoggingField> {
-    let mut fields = Vec::new();
-    add_logging_drift(
-        &mut fields,
-        FirewallLoggingField::LogDroppedPackets,
-        &current.log_dropped_packets,
-        &desired.log_dropped_packets,
-    );
-    add_logging_drift(
-        &mut fields,
-        FirewallLoggingField::LogSuccessfulConnections,
-        &current.log_successful_connections,
-        &desired.log_successful_connections,
-    );
-    add_logging_drift(
-        &mut fields,
-        FirewallLoggingField::LogFilePath,
-        &current.log_file_path,
-        &desired.log_file_path,
-    );
-    add_logging_drift(
-        &mut fields,
-        FirewallLoggingField::LogMaxSizeKilobytes,
-        &current.log_max_size_kilobytes,
-        &desired.log_max_size_kilobytes,
-    );
-    fields
-}
-
-fn add_logging_drift<T: PartialEq>(
-    fields: &mut Vec<FirewallLoggingField>,
-    field: FirewallLoggingField,
-    observed: &FirewallEvidence<T>,
-    desired: &T,
-) {
-    if !matches!(observed, FirewallEvidence::Present(value) if value == desired) {
-        fields.push(field);
-    }
+    use FirewallLoggingField as F;
+    let same_path = matches!(&current.log_file_path, FirewallEvidence::Present(path)
+        if local_path::same_path(path, &desired.log_file_path));
+    [
+        (
+            F::LogDroppedPackets,
+            current.log_dropped_packets == FirewallEvidence::Present(desired.log_dropped_packets),
+        ),
+        (
+            F::LogSuccessfulConnections,
+            current.log_successful_connections
+                == FirewallEvidence::Present(desired.log_successful_connections),
+        ),
+        (F::LogFilePath, same_path),
+        (
+            F::LogMaxSizeKilobytes,
+            current.log_max_size_kilobytes
+                == FirewallEvidence::Present(desired.log_max_size_kilobytes),
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, compliant)| !compliant)
+    .map(|(field, _)| field)
+    .collect()
 }
 
 /// Returns the only Windows Firewall profiles accepted by the policy.

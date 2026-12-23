@@ -5,14 +5,9 @@ Runs Update Health and servicing stack proof phases.
 .DESCRIPTION
 Uses explicit state to retain evidence, findings, actions, notes, proof output, and terminal summary across named phases.
 #>
-
-function Initialize-UpdateHealthEntry {
-  param($V2Context)
-  if ($V2Context.Quiet) { $InformationPreference = 'SilentlyContinue'; $VerbosePreference = 'SilentlyContinue' }
-  $script:NoColor = [bool]$V2Context.NoColor
-  $ErrorActionPreference = 'Stop'
-  return [bool]$V2Context.Remediate
-}
+$script:EventSource = 'UpdateHealth-SSU-Proof'
+$script:EventLog = 'Application'
+$script:FallbackLog = $null
 
 function New-UpdateHealthUnsupportedSummary {
   param([string]$Mode)
@@ -24,7 +19,7 @@ function New-UpdateHealthRunState {
   $stopwatch = New-Object System.Diagnostics.Stopwatch
   $stopwatch.Start()
   return [pscustomobject]@{
-    Stopwatch = $stopwatch; Admin = Test-IsAdmin; EventSourceOk = $true
+    Stopwatch = $stopwatch; Admin = Test-IsAdmin; EventSourceOk = $true; Failed = $false
     Findings = [System.Collections.ArrayList]::new(); Actions = [System.Collections.ArrayList]::new(); Notes = [System.Collections.ArrayList]::new()
     OutFile = $DefaultProofPath; Catalog = $null; CatalogInfo = $null; Evidence = [ordered]@{}
     EffectiveFindings = [System.Collections.ArrayList]::new(); SummaryStatus = 'OK'; CatalogSource = 'Default'; Proof = $null
@@ -70,6 +65,7 @@ function Test-UpdateHealthInstallation {
   $RunState.Evidence.UpdateHealthTools = $info
   $policy = Get-UpdateHealthToolsPolicy -Catalog $RunState.Catalog
   $installPolicy = Get-UpdateHealthInstallPolicy -Policy $policy
+  if ($info.ProbeError) { Add-ArrayList $RunState.Findings (Get-LegacyFinding -Area UHT -Severity Warning -Message ("Installation could not be checked: {0}" -f $info.ProbeError)); return }
   if ($installPolicy.Required -and -not $info.Installed) { Add-ArrayList $RunState.Findings (Get-LegacyFinding -Area UHT -Severity Error -Message 'Not installed.') }
   $have = $info.DisplayVersion; $source = 'DisplayVersion'
   if ([string]::IsNullOrWhiteSpace($have)) { $have = $info.FileVersion; $source = 'FileVersion' }
@@ -105,6 +101,10 @@ function Test-UpdateHealthStatus {
 
 function Repair-UpdateHealthService {
   param($RunState, $Info, $Policy, [bool]$Remediate)
+  if ($Info.Service.StartType -eq 'N/A') {
+    Add-ArrayList $RunState.Findings (Get-LegacyFinding -Area UHT -Severity Warning -Message 'uhssvc service is missing or could not be queried.')
+    return
+  }
   $startDrift = Test-UpdateHealthStartType -RunState $RunState -Info $Info -Policy $Policy -Remediate $Remediate
   if (-not $startDrift) { Test-UpdateHealthStatus -RunState $RunState -Info $Info -Policy $Policy -Remediate $Remediate }
 }
@@ -121,7 +121,7 @@ function Test-UpdateHealthTasks {
   $policy = Get-UpdateHealthToolsPolicy -Catalog $RunState.Catalog
   $ensure = $(if ($policy -and $null -ne $policy.EnsureTasksEnabled) { [bool]$policy.EnsureTasksEnabled } else { $true })
   if (-not $ensure) { return }
-  $folder = $(if ($policy -and $policy.TaskFolder) { [string]$policy.TaskFolder } else { '\Microsoft\UpdateHealthService\' })
+  $folder = '\Microsoft\UpdateHealthService\'
   $RunState.Evidence.UpdateHealthTools.Tasks = Get-TaskInfoUnder $folder
   $fix = Ensure-TasksEnabled -Folder $folder -Remediate:$Remediate
   Add-ArrayListMany $RunState.Findings $fix.Drift
@@ -142,11 +142,18 @@ function Test-ServicingStackVersion {
   $RunState.Evidence.ServicingStack = $info
   $policy = Get-ServicingStackPolicy -Catalog $RunState.Catalog
   $minimum = $(if ($policy -and $policy.MinVersion) { [string]$policy.MinVersion } else { $null })
-  if (-not $minimum) { return }
-  if (-not $info.Version) { Add-ArrayList $RunState.Findings (Get-LegacyFinding -Area SSU -Severity Warning -Message ("Version unknown; cannot compare to Min {0}." -f $minimum)); return }
-  $comparison = Compare-Version $info.Version $minimum
-  if ($null -eq $comparison) { Add-ArrayList $RunState.Findings (Get-LegacyFinding -Area SSU -Severity Warning -Message ("Version compare failed (Have='{0}' vs Min='{1}', Source={2})." -f $info.Version,$minimum,$info.Source)); return }
-  if ($comparison -lt 0) { Add-ArrayList $RunState.Findings (Get-LegacyFinding -Area SSU -Severity Warning -Message ("{0} < Min {1} (Source={2})." -f $info.Version,$minimum,$info.Source)) }
+  $problem = $(if ($minimum) { Get-ServicingStackProblem -Info $info -Minimum $minimum })
+  if ($problem) { Add-ArrayList $RunState.Findings (Get-LegacyFinding -Area SSU -Severity Warning -Message $problem) }
+}
+
+function Get-ServicingStackProblem {
+  # Returns nothing when the version is new enough.
+  param([Parameter(Mandatory)]$Info, [Parameter(Mandatory)][string]$Minimum)
+  if (-not $Info.Version) { return "Version unknown; cannot compare to Min $Minimum." }
+  $have = ConvertTo-ServicingStackBuild $Info.Version
+  $need = ConvertTo-ServicingStackBuild $Minimum
+  if ($null -eq $have -or $null -eq $need) { return "Version compare failed (Have='$($Info.Version)' vs Min='$Minimum', Source=$($Info.Source))." }
+  if ($have -lt $need) { return "$($Info.Version) < Min $Minimum (Source=$($Info.Source))." }
 }
 
 function Invoke-UpdateHealthEvaluation {
@@ -154,9 +161,7 @@ function Invoke-UpdateHealthEvaluation {
   if (-not $RunState.Admin) { Add-ArrayList $RunState.Notes (Get-LegacyFinding -Area Runtime -Severity Info -Message 'Not elevated; remediation/event logging may fail.') }
   $loaded = Load-Catalog -CatalogPath $CatalogPath -ConfigPath $ConfigPath -FallbackCatalog $DefaultCatalog
   $RunState.Catalog = $loaded.Catalog; $RunState.CatalogInfo = $loaded.Meta
-  if (-not $loaded.Meta.CatalogLoaded -and $loaded.Meta.Errors -and $loaded.Meta.Errors.Count -gt 0) {
-    foreach ($errorMessage in $loaded.Meta.Errors) { Add-ArrayList $RunState.Notes (Get-LegacyFinding -Area Catalog -Severity Info -Message $errorMessage) }
-  }
+  $RunState.EventSourceOk = Ensure-EventSource -Source $script:EventSource -LogName $script:EventLog -Mode $Mode -WhatIf:$WhatIfPreference
   Test-UpdateHealthInstallation $RunState
   Test-UpdateHealthServiceAndTasks $RunState $Remediate
   Test-ServicingStackVersion $RunState
@@ -185,7 +190,7 @@ function Save-UpdateHealthProof {
 function Write-UpdateHealthEvent {
   param($RunState, [bool]$Remediate, [bool]$Strict)
   if (-not $RunState.EventSourceOk) { return }
-  $hasFinding = ($RunState.EffectiveFindings.Count -gt 0)
+  $hasFinding = (Test-UpdateHealthOpenFinding -RunState $RunState)
   $eventId = $(if ($hasFinding) { 5010 } else { 5000 }); $level = $(if ($hasFinding) { 'Warning' } else { 'Information' })
   $RunState.CatalogSource = $(if ($RunState.CatalogInfo -and $RunState.CatalogInfo.CatalogSource) { [string]$RunState.CatalogInfo.CatalogSource } else { 'Default' })
   $top = @($RunState.EffectiveFindings | Select-Object -First 8 | ForEach-Object { '[{0}] {1}' -f $_.Area,$_.Message })
@@ -193,7 +198,7 @@ function Write-UpdateHealthEvent {
     ('CatalogSource={0}; Remediate={1}; Strict={2}; Admin={3}; JSON={4}' -f $RunState.CatalogSource,$Remediate,$Strict,$RunState.Admin,$RunState.OutFile)
     ('Actions={0}; Findings={1}' -f $RunState.Actions.Count,$RunState.EffectiveFindings.Count); ('Top={0}' -f ($top -join ' | '))
   ) -join "`r`n"
-  [void](Write-HealthEvent -Id $eventId -Msg $message -Level $level)
+  Write-HealthEvent -Id $eventId -Msg $message -Level $level -Source $script:EventSource -LogName $script:EventLog
 }
 
 function Write-UpdateHealthNotes {
@@ -213,7 +218,7 @@ function Write-UpdateHealthActions {
   if ($Items.Count -eq 0) { return }
   Write-UiLine ''; Write-UiLine -Text Actions -Style Header
   foreach ($item in $Items) {
-    $style = $(if ($item.Result -ne 'Success') { 'Err' } else { 'Ok' })
+    $style = $(if ($item.Result -eq 'Failed') { 'Err' } elseif ($item.Result -eq 'Skipped') { 'Warn' } else { 'Ok' })
     Write-UiLine -Text ('- {0} {1} {2}: {3} ({4})' -f $item.Time,$item.Target,$item.Operation,$item.Message,$item.Result) -Style $style
   }
 }
@@ -238,7 +243,7 @@ function Get-UpdateHealthSummaryStyles {
 function Write-UpdateHealthSummary {
   param($RunState, [bool]$Remediate, [bool]$Strict)
   $RunState.CatalogSource = $(if ($RunState.CatalogInfo -and $RunState.CatalogInfo.CatalogSource) { [string]$RunState.CatalogInfo.CatalogSource } else { 'Default' })
-  $RunState.SummaryStatus = $(if ($RunState.EffectiveFindings.Count -gt 0) { 'WARNING' } else { 'OK' })
+  $RunState.SummaryStatus = $(if (Test-UpdateHealthOpenFinding -RunState $RunState) { 'WARNING' } else { 'OK' })
   $styles = Get-UpdateHealthSummaryStyles -Status $RunState.SummaryStatus -Admin $RunState.Admin
   Write-UiLine ''; Write-UiLine -Text '=== UpdateHealth/SSU Proof Summary ===' -Style Header
   foreach ($pair in @(
@@ -251,23 +256,24 @@ function Write-UpdateHealthSummary {
   Write-UpdateHealthFindings $RunState.EffectiveFindings
 }
 
+function Test-UpdateHealthOpenFinding {
+  param($RunState)
+  return (@($RunState.EffectiveFindings | Where-Object { $_.Severity -ne 'Info' }).Count -gt 0)
+}
+
 function Invoke-UpdateHealthRun {
   param($RunState, $DefaultCatalog, [string]$CatalogPath, [string]$ConfigPath, [bool]$Remediate, [bool]$Strict)
-  if (-not (Ensure-EventSource)) { $RunState.EventSourceOk = $false; Write-Warning 'EventSource could not be registered. EventLog tracing will be unavailable.' }
   try { Invoke-UpdateHealthEvaluation $RunState $DefaultCatalog $CatalogPath $ConfigPath $Remediate }
-  catch { Add-ArrayList $RunState.Notes (Get-LegacyFinding -Area Runtime -Severity Error -Message ("Fatal error: {0}" -f $_.Exception.Message)) }
+  catch {
+    $RunState.Failed = $true
+    Add-ArrayList $RunState.Findings (Get-LegacyFinding -Area Runtime -Severity Error -Message ("Fatal error: {0}" -f $_.Exception.Message))
+  }
+  if (@($RunState.Actions | Where-Object { $_.Result -eq 'Failed' }).Count -gt 0) { $RunState.Failed = $true }
   Initialize-UpdateHealthProof $RunState $CatalogPath $ConfigPath $Remediate $Strict
   Save-UpdateHealthProof $RunState
   Write-UpdateHealthEvent $RunState $Remediate $Strict
   $RunState.Stopwatch.Stop()
   Write-UpdateHealthSummary $RunState $Remediate $Strict
-}
-
-function Get-UpdateHealthResultToken {
-  param($RunState)
-  if ($RunState.SummaryStatus -eq 'FAIL') { return 'FAIL' }
-  if ($RunState.SummaryStatus -eq 'WARN' -or $RunState.EffectiveFindings.Count -gt 0) { return 'WARN' }
-  return 'OK'
 }
 
 function New-UpdateHealthV2Summary {

@@ -25,6 +25,12 @@ pub fn audit_local_admins() -> Result<LocalAdminsObservation, PlatformError> {
     }
 }
 
+/// `NetLocalGroupGetMembers` takes the bare group name, not `BUILTIN\Administrators`.
+#[cfg(any(windows, test))]
+fn local_group_name(account: &str) -> &str {
+    account.rsplit_once('\\').map_or(account, |(_, name)| name)
+}
+
 #[cfg(not(windows))]
 mod platform {
     use super::{LocalAdminsObservation, PlatformError};
@@ -38,7 +44,7 @@ mod platform {
 mod platform {
     #![allow(unsafe_code)]
 
-    use super::LocalAdminsObservation;
+    use super::{LocalAdminsObservation, local_group_name};
     use baselineops_capabilities::{LocalAdministratorMember, Observation};
     use std::ffi::c_void;
     use std::slice;
@@ -62,7 +68,7 @@ mod platform {
     pub(super) fn audit_local_admins() -> LocalAdminsObservation {
         let group_name = administrators_group_name();
         let (members, enumeration_complete) = match &group_name {
-            Observation::Present(name) => direct_members(name),
+            Observation::Present(name) => direct_members(local_group_name(name)),
             Observation::Missing => (Observation::Missing, true),
             Observation::AccessDenied => (Observation::AccessDenied, true),
             Observation::TimedOut => (Observation::TimedOut, false),
@@ -359,6 +365,17 @@ mod platform {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn member_query_uses_the_bare_group_name() {
+        for name in [r"BUILTIN\Administrators", "Administrators"] {
+            assert_eq!(super::local_group_name(name), "Administrators");
+        }
+        assert_eq!(
+            super::local_group_name(r"VORDEFINIERT\Administratoren"),
+            "Administratoren"
+        );
+    }
+
     #[test]
     fn non_windows_acquisition_is_explicitly_unsupported() {
         #[cfg(not(windows))]

@@ -26,7 +26,7 @@ function Add-ArtifactTaskActionText {
   param($Parts, $Action)
   $a = $Action
   try {
-    $pnames = @($a.PSObject.Properties.Name)
+    $pnames = @($a.PSObject.Properties | ForEach-Object { $_.Name })
 
     if ($pnames -contains 'Execute') {
       Add-ArtifactExecActionText -Parts $parts -Action $a -PropertyNames $pnames
@@ -46,11 +46,64 @@ function Add-ArtifactTaskActionText {
 
 }
 
+function Expand-ArtifactTaskText {
+  # Patterns name profile folders, so the usual variables stand for them; the account of this run does not matter.
+  param([string]$Text)
+  $folders = @{
+    APPDATA = 'C:\Users\user\AppData\Roaming'
+    LOCALAPPDATA = 'C:\Users\user\AppData\Local'
+    TEMP = 'C:\Users\user\AppData\Local\Temp'
+    TMP = 'C:\Users\user\AppData\Local\Temp'
+    USERPROFILE = 'C:\Users\user'
+    PUBLIC = 'C:\Users\Public'
+    PROGRAMDATA = 'C:\ProgramData'
+    ALLUSERSPROFILE = 'C:\ProgramData'
+  }
+  foreach ($name in $folders.Keys) {
+    $Text = $Text -replace "%$name%", $folders[$name]
+  }
+  return [Environment]::ExpandEnvironmentVariables($Text)
+}
+function Test-ArtifactTaskText {
+  param([string]$Text, $rx)
+  return ((Test-ArtifactRegexMatch -Value $Text -RegexList $rx) -or
+    (Test-ArtifactRegexMatch -Value (Expand-ArtifactTaskText -Text $Text) -RegexList $rx))
+}
+function Test-ArtifactMicrosoftAction {
+  # Only a validly signed Microsoft program below ProgramData\Microsoft, with harmless arguments, is exempt.
+  param($Action, $rx)
+  $execute = ([string](Get-OptionalProperty -Object $Action -Name 'Execute')).Trim().Trim('"')
+  $path = [Environment]::ExpandEnvironmentVariables($execute).Replace('/', '\')
+  $programData = [Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)
+  $root = $programData.Replace('/', '\').TrimEnd('\') + '\Microsoft\'
+  if (-not $path.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) -or $path.Contains('\..\')) {
+    return $false
+  }
+  if (Test-ArtifactTaskText -Text ([string](Get-OptionalProperty -Object $Action -Name 'Arguments')) -rx $rx) {
+    return $false
+  }
+  $signature = Get-FileSignatureInfo ([Environment]::ExpandEnvironmentVariables($execute))
+  return ($signature.Signed -and $signature.Publisher -match '(^|, )O=Microsoft Corporation(,|$)')
+}
+function Test-ArtifactSuspiciousTask {
+  param([object[]]$Actions, [string]$ActionText, $rx)
+  if (-not (Test-ArtifactTaskText -Text $ActionText -rx $rx)) {
+    return $false
+  }
+  foreach ($action in $Actions) {
+    if (-not (Test-ArtifactMicrosoftAction -Action $action -rx $rx)) {
+      return $true
+    }
+  }
+  return $false
+}
+
 function Export-SuspiciousTaskXml {
   param(
     [string]$outDir,
     [array]$taskRows,
-    [int]$MaxXml
+    [int]$MaxXml,
+    $res
   )
 
   [void](Ensure-Directory $outDir)
@@ -68,11 +121,14 @@ function Export-SuspiciousTaskXml {
       if (-not (Test-PathUnderRoot -Path $xmlPath -Root $outDir)) {
         continue
       }
-      Export-ScheduledTask -TaskName $t.TaskName -TaskPath $t.TaskPath | Out-File -FilePath $xmlPath -Encoding UTF8
+      for ($copy = 2; Test-Path -LiteralPath $xmlPath; $copy++) {
+        $xmlPath = Join-Path $outDir ('{0}_{1}.xml' -f $safe, $copy)
+      }
+      Export-ScheduledTask -TaskName $t.TaskName -TaskPath $t.TaskPath -ErrorAction Stop | Out-File -FilePath $xmlPath -Encoding UTF8
       $exported++
     }
     catch {
-      Write-Verbose ("Task XML export failed for '{0}{1}': {2}" -f $t.TaskPath, $t.TaskName, $_.Exception.Message)
+      Add-Error $res ("task XML export failed for '{0}{1}': {2}" -f $t.TaskPath, $t.TaskName, $_.Exception.Message)
     }
   }
 
@@ -87,7 +143,7 @@ function Collect-Tasks {
     $rx = @($cat.Tasks.__SuspiciousRegex)
   }
   catch {
-    Add-Note $res ("task suspicious-regex lookup failed: " + $_.Exception.Message)
+    Add-Error $res ("task suspicious-regex lookup failed: " + $_.Exception.Message)
   }
   $exportXml = Safe-ToBool $cat.Tasks.ExportXmlForSuspicious $true
   $maxXml = Safe-ToInt  $cat.Tasks.MaxXml 50
@@ -95,7 +151,7 @@ function Collect-Tasks {
   try {
     [void](Ensure-Directory $outDir)
 
-    $tasks = Get-ScheduledTask
+    $tasks = Get-ScheduledTask -ErrorAction Stop
     $flat = foreach ($t in $tasks) {
       Get-ArtifactTaskRow -t $t -rx $rx -res $res
     }
@@ -106,7 +162,7 @@ function Collect-Tasks {
 
     if ($exportXml -and ($res.Counts.Suspicious -gt 0)) {
       $xmlDir = Join-Path $outDir 'xml'
-      $exported = Export-SuspiciousTaskXml -outDir $xmlDir -taskRows $flat -MaxXml $maxXml
+      $exported = Export-SuspiciousTaskXml -outDir $xmlDir -taskRows $flat -MaxXml $maxXml -res $res
       $res.Counts.XmlExported = $exported
     }
     else {
@@ -134,25 +190,17 @@ function Get-ArtifactTaskRow {
     $actions = @($t.Actions)
   }
   catch {
-    Add-Note $res ("task actions unreadable for $($t.TaskPath)$($t.TaskName): " + $_.Exception.Message)
+    Add-Unreadable $res ("task actions of $($t.TaskPath)$($t.TaskName): " + $_.Exception.Message)
   }
   $actionText = Convert-TaskActionsToText -Actions $actions
 
-  $isSusp = Test-ArtifactRegexMatch -Value $actionText -RegexList $rx
-
-  $state = $null
-  try {
-    $state = (Get-ScheduledTaskInfo -TaskName $t.TaskName -TaskPath $t.TaskPath -ErrorAction SilentlyContinue).State
-  }
-  catch {
-    Add-Note $res ("task state unreadable for $($t.TaskPath)$($t.TaskName): " + $_.Exception.Message)
-  }
+  $isSusp = Test-ArtifactSuspiciousTask -Actions $actions -ActionText $actionText -rx $rx
 
   [pscustomobject]@{
     TaskName = $t.TaskName
     TaskPath = $t.TaskPath
-    State = $state
-    Author = $t.Principal.UserId
+    State = $t.State
+    Author = $t.Author
     Actions = $actionText
     Suspicious = $isSusp
   }
@@ -171,48 +219,86 @@ function Add-ArtifactTaskFindings {
 
 }
 
+function Test-ArtifactBuiltInWmiEntry {
+  # Windows ships one filter, consumer and binding that log service control manager events.
+  param($Item, [string]$Class)
+  $name = Get-OptionalProperty -Object $Item -Name 'Name'
+  if ($Class -eq '__EventFilter') {
+    return ($name -eq 'SCM Event Log Filter' -and (Get-OptionalProperty -Object $Item -Name 'Query') -eq 'select * from MSFT_SCMEventLogEvent')
+  }
+  if ($Class -eq 'NTEventLogEventConsumer') {
+    return ($name -eq 'SCM Event Log Consumer')
+  }
+  if ($Class -ne '__FilterToConsumerBinding') {
+    return $false
+  }
+  return ((Get-ArtifactWmiName -Item $Item -Name 'Filter') -eq 'SCM Event Log Filter' -and
+    (Get-ArtifactWmiName -Item $Item -Name 'Consumer') -eq 'SCM Event Log Consumer')
+}
+function Get-ArtifactWmiName {
+  param($Item, [string]$Name)
+  return [string](Get-OptionalProperty -Object (Get-OptionalProperty -Object $Item -Name $Name) -Name 'Name')
+}
+function Export-ArtifactWmiClass {
+  param($res, [string]$outDir, [string]$Count, [string]$Class, [string]$File)
+  $res.Counts[$Count] = 0
+  try {
+    $items = @(Get-CimInstance -Namespace root\subscription -ClassName $Class -ErrorAction Stop)
+    $items | Export-Csv -NoTypeInformation -Encoding UTF8 -Path (Join-Path $outDir $File)
+    $res.Counts[$Count] = $items.Count
+    foreach ($item in $items) {
+      if (Test-ArtifactBuiltInWmiEntry -Item $item -Class $Class) {
+        continue
+      }
+      $label = Get-OptionalProperty -Object $item -Name 'Name' -Default ('{0} -> {1}' -f (Get-ArtifactWmiName -Item $item -Name 'Filter'), (Get-ArtifactWmiName -Item $item -Name 'Consumer'))
+      [void]$res.Entries.Add("$Class $label")
+    }
+  }
+  catch {
+    Add-Error $res ("wmi ${Class}: " + $_.Exception.Message)
+  }
+}
 function Collect-WmiPersistence {
   param([string]$outDir)
 
   $res = Get-ResultObject 'WMI'
-  try {
-    [void](Ensure-Directory $outDir)
-
-    $filters = Get-CimInstance -Namespace root\subscription -ClassName __EventFilter -ErrorAction SilentlyContinue
-    $bindings = Get-CimInstance -Namespace root\subscription -ClassName __FilterToConsumerBinding -ErrorAction SilentlyContinue
-
-    $cmdConsumers = Get-CimInstance -Namespace root\subscription -ClassName CommandLineEventConsumer -ErrorAction SilentlyContinue
-    $asConsumers = Get-CimInstance -Namespace root\subscription -ClassName ActiveScriptEventConsumer -ErrorAction SilentlyContinue
-    $evConsumers = Get-CimInstance -Namespace root\subscription -ClassName NTEventLogEventConsumer -ErrorAction SilentlyContinue
-    $lfConsumers = Get-CimInstance -Namespace root\subscription -ClassName LogFileEventConsumer -ErrorAction SilentlyContinue
-
-    @($filters)      | Export-Csv -NoTypeInformation -Encoding UTF8 -Path (Join-Path $outDir 'wmi_eventfilters.csv')
-    @($bindings)     | Export-Csv -NoTypeInformation -Encoding UTF8 -Path (Join-Path $outDir 'wmi_bindings.csv')
-    @($cmdConsumers) | Export-Csv -NoTypeInformation -Encoding UTF8 -Path (Join-Path $outDir 'wmi_consumers_cmdline.csv')
-    @($asConsumers)  | Export-Csv -NoTypeInformation -Encoding UTF8 -Path (Join-Path $outDir 'wmi_consumers_activescript.csv')
-    @($evConsumers)  | Export-Csv -NoTypeInformation -Encoding UTF8 -Path (Join-Path $outDir 'wmi_consumers_eventlog.csv')
-    @($lfConsumers)  | Export-Csv -NoTypeInformation -Encoding UTF8 -Path (Join-Path $outDir 'wmi_consumers_logfile.csv')
-
-    $res.Counts.Filters = @($filters).Count
-    $res.Counts.Bindings = @($bindings).Count
-    $res.Counts.Cmd = @($cmdConsumers).Count
-    $res.Counts.ActiveScript = @($asConsumers).Count
-    $res.Counts.NTEventLog = @($evConsumers).Count
-    $res.Counts.LogFile = @($lfConsumers).Count
+  $res | Add-Member -NotePropertyName Entries -NotePropertyValue (New-Object System.Collections.Generic.List[string])
+  [void](Ensure-Directory $outDir)
+  foreach ($source in @(
+      @('Filters', '__EventFilter', 'wmi_eventfilters.csv'),
+      @('Bindings', '__FilterToConsumerBinding', 'wmi_bindings.csv'),
+      @('Cmd', 'CommandLineEventConsumer', 'wmi_consumers_cmdline.csv'),
+      @('ActiveScript', 'ActiveScriptEventConsumer', 'wmi_consumers_activescript.csv'),
+      @('NTEventLog', 'NTEventLogEventConsumer', 'wmi_consumers_eventlog.csv'),
+      @('LogFile', 'LogFileEventConsumer', 'wmi_consumers_logfile.csv'))) {
+    Export-ArtifactWmiClass -res $res -outDir $outDir -Count $source[0] -Class $source[1] -File $source[2]
   }
-  catch {
-    Add-Error $res ("wmi: " + $_.Exception.Message)
-    $res.Counts = @{
-      Filters = 0
-      Bindings = 0
-      Cmd = 0
-      ActiveScript = 0
-      NTEventLog = 0
-      LogFile = 0
+  return $res
+}
+function Get-ArtifactRunKeyRows {
+  param($res, [string]$Key)
+  try {
+    if (-not (Test-Path -LiteralPath $Key -ErrorAction Stop)) {
+      return
+    }
+    $p = Get-ItemProperty -Path $Key -ErrorAction Stop
+    # A key without values returns nothing.
+    if ($null -eq $p) {
+      return
+    }
+    foreach ($prop in $p.PSObject.Properties) {
+      if ($prop.Name -in 'PSPath', 'PSParentPath', 'PSChildName', 'PSDrive', 'PSProvider') {
+        continue
+      }
+      [pscustomobject]@{ Key = $Key
+        Name = $prop.Name
+        Value = [string]$prop.Value
+      }
     }
   }
-
-  return $res
+  catch {
+    Add-Unreadable $res ("autorun key " + $Key)
+  }
 }
 function Export-Autoruns {
   param([string]$outDir)
@@ -229,24 +315,7 @@ function Export-Autoruns {
     )
 
     $rows = foreach ($k in $targets) {
-      try {
-        if (-not (Test-Path -LiteralPath $k)) {
-          continue
-        }
-        $p = Get-ItemProperty -Path $k -ErrorAction Stop
-        foreach ($prop in $p.PSObject.Properties) {
-          if ($prop.Name -in 'PSPath', 'PSParentPath', 'PSChildName', 'PSDrive', 'PSProvider') {
-            continue
-          }
-          [pscustomobject]@{ Key = $k
-            Name = $prop.Name
-            Value = [string]$prop.Value
-          }
-        }
-      }
-      catch {
-        Add-Note $res ("autorun read failed: " + $k)
-      }
+      Get-ArtifactRunKeyRows -res $res -Key $k
     }
 
     $rows | Export-Csv -NoTypeInformation -Encoding UTF8 -Path (Join-Path $outDir 'autoruns_runkeys.csv')

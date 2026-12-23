@@ -30,8 +30,6 @@ function Get-CallerValue {
   # - Output.psm1: Write-UiLine reads NoConsole, Quiet,
   #   UseWriteInformation, UseInformationStream, NoColor, UseColor.
   # - Results.psm1: Add-Finding can fall back to caller $Findings.
-  # - EventLog.psm1: Ensure-EventSource and Write-HealthEvent read
-  #   EventSource/EventLogName, with deprecated global aliases only when asked.
   # Compatibility limitation: these modules still depend on caller-scope state
   # instead of explicit parameters.
   foreach ($scope in 1..$ScopeDepth) {
@@ -182,7 +180,7 @@ function Resolve-ExistingSanitizedPath {
 function Sanitize-Path {
   [CmdletBinding()]
   param(
-    [Parameter(Mandatory)][string]$Path,
+    [Parameter(Mandatory)][AllowNull()][AllowEmptyString()][string]$Path,
     [switch]$MustExist
   )
 
@@ -222,7 +220,30 @@ function Has-Property {
   if ($Object -is [System.Collections.IDictionary]) {
     return $Object.Contains($Name)
   }
-  return $Object.PSObject.Properties.Name -contains $Name
+  return $null -ne $Object.PSObject.Properties[$Name]
+}
+
+<#
+.SYNOPSIS
+  Reads an optional property without failing under strict mode.
+.DESCRIPTION
+  Returns the default when the object is null, the property is missing, or its value is null.
+  Arrays are enumerated as usual, so wrap the call in @() when an array is expected.
+.PARAMETER Object
+  Object or dictionary to read.
+.PARAMETER Name
+  Property name.
+.PARAMETER Default
+  Value for a missing property.
+#>
+function Get-OptionalProperty {
+  [CmdletBinding()]
+  param([AllowNull()][object]$Object, [Parameter(Mandatory)][string]$Name, [AllowNull()][object]$Default = $null)
+
+  if (-not (Has-Property -Object $Object -Name $Name)) { return $Default }
+  $value = if ($Object -is [System.Collections.IDictionary]) { $Object[$Name] } else { $Object.$Name }
+  if ($null -eq $value) { return $Default }
+  return $value
 }
 
 <#
@@ -313,6 +334,7 @@ Export-ModuleMember -Function `
   Ensure-DirectoryForFile, `
   Sanitize-Path, `
   Has-Property, `
+  Get-OptionalProperty, `
   ConvertTo-TrustedStateSidValue, `
   Get-SafeFileName, `
   Resolve-OperatorControlledOutputPath, `

@@ -2,7 +2,7 @@ mod ledger;
 mod oracle;
 
 use crate::Roots;
-use crate::generate::{generated_parity_summary, generated_schemas};
+use crate::generate::{generate_sbom, generated_parity_summary, generated_schemas};
 use crate::support::{sorted_files, sorted_files_recursive};
 use anyhow::{Context, Result, bail};
 use baselineops_domain::{JsonLoadLimits, ProfileV3};
@@ -32,7 +32,19 @@ pub(crate) fn verify(roots: &Roots) -> Result<()> {
 
 fn verify_generated_snapshots(roots: &Roots) -> Result<()> {
     verify_schema_snapshots(roots)?;
+    verify_sbom_snapshot(roots)?;
     verify_parity_snapshot(roots)
+}
+
+fn verify_sbom_snapshot(roots: &Roots) -> Result<()> {
+    let path = roots.rust.join("schemas/workspace.cdx.json");
+    if fs::read(&path)? != generate_sbom(roots)? {
+        bail!(
+            "component list is stale: {} (run cargo run -p xtask -- generate)",
+            path.display()
+        );
+    }
+    Ok(())
 }
 
 fn verify_schema_snapshots(roots: &Roots) -> Result<()> {
@@ -184,6 +196,9 @@ fn verified_evidence_gate<'a>(
     if gate.evidence.trim().is_empty() {
         bail!("release evidence gate has no evidence reference: {required}");
     }
+    if gate.closed && gate.evidence.contains("pending") {
+        bail!("release evidence gate is closed although its evidence is pending: {required}");
+    }
     Ok(gate)
 }
 
@@ -250,6 +265,24 @@ fn is_handwritten_rust_source(path: &Path, rust_root: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_gate_cannot_be_closed_on_pending_evidence() {
+        let gate = |closed, evidence: &str| ReleaseEvidenceFile {
+            schema_version: 1,
+            gates: BTreeMap::from([(
+                "local_system".into(),
+                ReleaseEvidenceGate {
+                    closed,
+                    evidence: evidence.into(),
+                },
+            )]),
+        };
+        let pending = "LocalSystem execution evidence is pending";
+        assert!(verified_evidence_gate(&gate(false, pending), "local_system").is_ok());
+        assert!(verified_evidence_gate(&gate(true, pending), "local_system").is_err());
+        assert!(verified_evidence_gate(&gate(true, "run 12"), "local_system").is_ok());
+    }
 
     #[test]
     fn release_identity_binds_exact_tag_and_external_signer() {

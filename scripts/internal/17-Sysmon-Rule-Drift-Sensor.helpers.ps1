@@ -103,7 +103,7 @@ function Initialize-SysmonStateDirectory([string]$directory) {
 function Assert-SysmonSensorStateSchemaSection01 {
   param([hashtable]$RunState)
 $fields = @('Version','HostName','Timestamp','WindowHours','Alpha','Baseline','ConfigChanged','CatalogSource')
-  if ($RunState.State -isnot [pscustomobject] -or @($RunState.State.PSObject.Properties.Name).Count -ne $fields.Count -or @($RunState.State.PSObject.Properties.Name | Where-Object { $fields -notcontains $_ }).Count -gt 0) { throw 'Sysmon sensor state has missing or unsupported fields.' }
+  if ($RunState.State -isnot [pscustomobject] -or @($RunState.State.PSObject.Properties | ForEach-Object { $_.Name }).Count -ne $fields.Count -or @($RunState.State.PSObject.Properties | ForEach-Object { $_.Name } | Where-Object { $fields -notcontains $_ }).Count -gt 0) { throw 'Sysmon sensor state has missing or unsupported fields.' }
 }
 
 function Assert-SysmonSensorStateSchemaSection02 {
@@ -111,9 +111,16 @@ function Assert-SysmonSensorStateSchemaSection02 {
 if (($RunState.State.Version -isnot [int] -and $RunState.State.Version -isnot [long]) -or [int64]$RunState.State.Version -ne 1) { throw 'Sysmon sensor state Version is unsupported.' }
 }
 
+function Assert-SysmonSensorStateTimestamp {
+  param($Timestamp)
+  # PowerShell 7 turns the ISO time of the file into a DateTime.
+  if ($Timestamp -isnot [datetime] -and ($Timestamp -isnot [string] -or $Timestamp.Length -gt 64)) { throw 'Sysmon sensor state contains an invalid bounded string.' }
+}
+
 function Assert-SysmonSensorStateSchemaSection03 {
   param([hashtable]$RunState)
-if ($RunState.State.HostName -isnot [string] -or $RunState.State.HostName.Length -gt 256 -or $RunState.State.Timestamp -isnot [string] -or $RunState.State.Timestamp.Length -gt 64 -or $RunState.State.CatalogSource -isnot [string] -or $RunState.State.CatalogSource.Length -gt 4096) { throw 'Sysmon sensor state contains an invalid bounded string.' }
+  Assert-SysmonSensorStateTimestamp -Timestamp $RunState.State.Timestamp
+  if ($RunState.State.HostName -isnot [string] -or $RunState.State.HostName.Length -gt 256 -or $RunState.State.CatalogSource -isnot [string] -or $RunState.State.CatalogSource.Length -gt 4096) { throw 'Sysmon sensor state contains an invalid bounded string.' }
 }
 
 function Assert-SysmonSensorStateSchemaSection04 {
@@ -182,7 +189,7 @@ Assert-SysmonSensorStateSchema -State $RunState.InputObject -RunState $RunState
 
 function Write-SysmonStateSection02 {
   param([hashtable]$RunState)
-try { Assert-TrustedStateAcl -Path ($RunState.Path + '.lock'); $RunState.stage = Join-Path $directory ('.state-' + [guid]::NewGuid().ToString('N') + '.json'); $json = $RunState.InputObject | ConvertTo-Json -Depth 10; $stageStream = Open-TrustedStateFile -Path $RunState.stage -Mode CreateNew -Share ([IO.FileShare]::None); try { $bytes = (New-Object Text.UTF8Encoding($false)).GetBytes($json); $stageStream.Write($bytes,0,$bytes.Length); $stageStream.Flush($true) } finally { $stageStream.Dispose() }; Assert-TrustedStateAcl -Path $RunState.stage; if (Test-Path -LiteralPath $RunState.Path) { [IO.File]::Replace($RunState.stage,$RunState.Path,$null) } else { [IO.File]::Move($RunState.stage,$RunState.Path) }; Assert-TrustedStateAcl -Path $RunState.Path } finally { $RunState.lock.Dispose(); if ($RunState.stage -and (Test-Path -LiteralPath $RunState.stage)) { Remove-Item -LiteralPath $RunState.stage -Force -ErrorAction SilentlyContinue } }
+try { Assert-TrustedStateAcl -Path ($RunState.Path + '.lock'); $RunState.stage = Join-Path $directory ('.state-' + [guid]::NewGuid().ToString('N') + '.json'); $json = $RunState.InputObject | ConvertTo-Json -Depth 10; $stageStream = Open-TrustedStateFile -Path $RunState.stage -Mode CreateNew -Share ([IO.FileShare]::None); try { $bytes = (New-Object Text.UTF8Encoding($false)).GetBytes($json); $stageStream.Write($bytes,0,$bytes.Length); $stageStream.Flush($true) } finally { $stageStream.Dispose() }; Assert-TrustedStateAcl -Path $RunState.stage; if (Test-Path -LiteralPath $RunState.Path) { [IO.File]::Replace($RunState.stage,$RunState.Path,[NullString]::Value) } else { [IO.File]::Move($RunState.stage,$RunState.Path) }; Assert-TrustedStateAcl -Path $RunState.Path } finally { $RunState.lock.Dispose(); if ($RunState.stage -and (Test-Path -LiteralPath $RunState.stage)) { Remove-Item -LiteralPath $RunState.stage -Force -ErrorAction SilentlyContinue } }
 }
 
 function Write-SysmonState {
@@ -255,7 +262,7 @@ function ConvertTo-ValidatedCatalogStage01 {
   param([hashtable]$RunState)
 if ($rule -isnot [pscustomobject]) { throw 'Each catalog rule must be a JSON object.' }
     Test-CatalogPropertySet -Object $rule -Allowed @('Id','Name','Critical','MinPerWindow','MessageRegex','Disabled') -Context 'Catalog rule'
-    if ($rule.PSObject.Properties.Name -notcontains 'Id') { throw 'Each catalog rule must contain Id.' }
+    if ($null -eq $rule.PSObject.Properties['Id']) { throw 'Each catalog rule must contain Id.' }
     $ruleId = Test-CatalogInteger -Value $rule.Id -Name 'Catalog rule Id' -Minimum 1 -Maximum 65535
     if ($RunState.seenRuleIds.ContainsKey($ruleId)) { throw "Catalog contains duplicate rule Id $ruleId." }
     $RunState.seenRuleIds[$ruleId] = $true
@@ -263,24 +270,24 @@ if ($rule -isnot [pscustomobject]) { throw 'Each catalog rule must be a JSON obj
 
 function Test-CatalogRuleNameInvalid {
   param($Rule)
-  return [bool]($Rule.PSObject.Properties.Name -contains 'Name' -and ((($Rule.Name -isnot [string]) -or ([string]::IsNullOrWhiteSpace($Rule.Name))) -or $Rule.Name.Length -gt 128))
+  return [bool]($null -ne $Rule.PSObject.Properties['Name'] -and ((($Rule.Name -isnot [string]) -or ([string]::IsNullOrWhiteSpace($Rule.Name))) -or $Rule.Name.Length -gt 128))
 }
 
 function ConvertTo-ValidatedCatalogStage02 {
 if (Test-CatalogRuleNameInvalid -Rule $rule) { throw 'Catalog rule Name must be a non-empty string no longer than 128 characters.' }
     foreach ($booleanName in @('Critical','Disabled')) {
-      if (($rule.PSObject.Properties.Name -contains $booleanName) -and ($rule.$booleanName -isnot [bool])) { throw "Catalog rule $booleanName must be boolean." }
+      if (($null -ne $rule.PSObject.Properties[$booleanName]) -and ($rule.$booleanName -isnot [bool])) { throw "Catalog rule $booleanName must be boolean." }
     }
 }
 
 function Test-CatalogRuleValuePresent {
   param($Rule, [string]$Name)
-  return [bool](($Rule.PSObject.Properties.Name -contains $Name) -and ($null -ne $Rule.$Name))
+  return [bool](($null -ne $Rule.PSObject.Properties[$Name]) -and ($null -ne $Rule.$Name))
 }
 
 function ConvertTo-ValidatedCatalogStage03 {
 if (Test-CatalogRuleValuePresent -Rule $rule -Name 'MinPerWindow') { [void](Test-CatalogInteger -Value $rule.MinPerWindow -Name 'Catalog rule MinPerWindow' -Minimum 0 -Maximum 1000000) }
-    if ($rule.PSObject.Properties.Name -contains 'MessageRegex') {
+    if ($null -ne $rule.PSObject.Properties['MessageRegex']) {
       if ($null -ne $rule.MessageRegex) {
         if (($rule.MessageRegex -isnot [string]) -or ($rule.MessageRegex.Length -gt 512)) { throw 'Catalog rule MessageRegex must be null or a string no longer than 512 characters.' }
         try { [void][regex]::new($rule.MessageRegex, [System.Text.RegularExpressions.RegexOptions]::CultureInvariant, [TimeSpan]::FromSeconds(1)) } catch { throw "Catalog rule MessageRegex is invalid: $($_.Exception.Message)" }
@@ -292,7 +299,7 @@ function Assert-SysmonCatalogShape {
   param($Catalog)
   if ($Catalog -isnot [pscustomobject]) { throw 'Catalog must be a JSON object.' }
   Test-CatalogPropertySet -Object $Catalog -Allowed @('WindowHours','Alpha','RatioFloor','RatioUpper','MinBaselineToCompare','Rules') -Context 'Catalog'
-  if ($Catalog.PSObject.Properties.Name -notcontains 'Rules') { throw 'Catalog must contain Rules.' }
+  if ($null -eq $Catalog.PSObject.Properties['Rules']) { throw 'Catalog must contain Rules.' }
   if ($Catalog.Rules -isnot [System.Array]) { throw 'Catalog.Rules must be an array.' }
   if (($Catalog.Rules.Count -lt 1) -or ($Catalog.Rules.Count -gt 128)) { throw 'Catalog.Rules must contain between 1 and 128 rules.' }
 }
@@ -310,7 +317,7 @@ function ConvertTo-ValidatedCatalog {
   param([Parameter(Mandatory)]$Catalog, [hashtable]$RunState)
   Assert-SysmonCatalogShape -Catalog $Catalog
   foreach ($property in @('WindowHours','Alpha','RatioFloor','RatioUpper','MinBaselineToCompare')) {
-    if ($Catalog.PSObject.Properties.Name -contains $property) {
+    if ($null -ne $Catalog.PSObject.Properties[$property]) {
       Assert-SysmonCatalogSetting -Catalog $Catalog -Property $property
     }
   }
@@ -335,8 +342,8 @@ function Get-ExplicitCatalog {
   return (ConvertTo-ValidatedCatalog -Catalog $read.Data -RunState $RunState)
 }
 function Write-CatalogFailureResult {
-  param([Parameter(Mandatory)][string]$Message)
-  $finding = [pscustomobject]@{ Code = 'SYS-CatalogInvalid'; Severity = 'High'; Message = $Message }
+  param([Parameter(Mandatory)][string]$Message, [string]$Code = 'SYS-CatalogInvalid')
+  $finding = [pscustomobject]@{ Code = $Code; Severity = 'High'; Message = $Message }
   $summary = [pscustomobject]@{ Status = 'ERROR'; CatalogPath = $CatalogPath; Error = $Message }
   $result = Get-V2ResultObject -ScriptName '17-Sysmon-Rule-Drift-Sensor.ps1' -Mode $Mode -Result 'FAIL' -Findings @($finding) -Summary $summary -Metadata @{ CatalogPathProvided = $true }
   Write-ResultObject -ResultObject $result -OutputFormat $OutputFormat -OutputPath $OutputPath
@@ -359,10 +366,59 @@ function Write-AuditEvent {
     [string]$Level
   )
   $msg = Limit-EventMessage -Message $Message
-  if (-not (Write-HealthEvent -LogName $script:EventLogName -Source $script:EventSourceName -Id $EventId -Level $Level -Message $msg)) {
+  if (-not (Write-HealthEvent -LogName $script:EventLogName -Source $script:EventSourceName -Id $EventId -Level $Level -Message $msg -PassThru)) {
     # Console fallback, do not emit pipeline output.
     Write-UiLine ("[{0}][{1}] {2}" -f $Level,$EventId,$msg)
   }
+}
+function Resolve-SysmonSensorConfigPath {
+  param([string]$Path)
+  if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { Write-CatalogFailureResult -Code 'SYS-ConfigInvalid' -Message 'ConfigPath must name an existing Sysmon configuration XML file.' }
+  return (Resolve-Path -LiteralPath $Path).ProviderPath
+}
+
+# -----------------------------
+# Findings: every status other than OK has at least one.
+# -----------------------------
+function Add-SysmonStatusFinding {
+  param($Findings, $Final)
+  if ($Final.Status -eq 'CHANNEL_UNAVAILABLE') {
+    Add-Finding -FindingList $Findings -Code 'SYS-ChannelUnavailable' -Severity 'High' -Message ("Sysmon channel unavailable (Exists={0}, Enabled={1}), so nothing was checked. {2}" -f $Final.Channel.Exists, $Final.Channel.Enabled, $Final.Channel.Error)
+  }
+  elseif ($Final.Status -eq 'NO_RULES') {
+    Add-Finding -FindingList $Findings -Code 'SYS-NoRules' -Severity 'Medium' -Message 'No rules configured, so nothing was checked. Use -CatalogPath or -UseBuiltInDefaultRules.'
+  }
+  elseif ($Final.Status -eq 'ERROR') {
+    $reason = if ($Final.PSObject.Properties['Error']) { $Final.Error } elseif ($Final.Evidence) { $Final.Evidence.Error }
+    Add-Finding -FindingList $Findings -Code 'SYS-Error' -Severity 'High' -Message ("The Sysmon events could not be fully evaluated. {0}" -f $reason)
+  }
+}
+function Add-SysmonRuleFinding {
+  param($Findings, $Final)
+  foreach ($rule in @($Final.Rules | Where-Object { $_.Status -ne 'OK' })) {
+    $severity = if ($rule.Status -eq 'HARDZERO') { 'High' } else { 'Medium' }
+    Add-Finding -FindingList $Findings -Code 'SYS-RuleAnomaly' -Severity $severity -Message ("Event {0} ({1}): {2}, count {3}." -f $rule.Id, $rule.Name, $rule.Status, $rule.Count)
+  }
+  if ($Final.Evidence -and $Final.Evidence.Complete -and -not $Final.StateWriteOk) {
+    Add-Finding -FindingList $Findings -Code 'SYS-StateWriteFailed' -Severity 'Medium' -Message 'The baseline state could not be written.'
+  }
+}
+function Add-SysmonActionFinding {
+  param($Findings, $Final)
+  if ($Final.Remediation -and $Final.Remediation.Error) {
+    Add-Finding -FindingList $Findings -Code 'SYS-RemediationFailed' -Severity 'High' -Message ("The configuration was not applied again: {0}" -f $Final.Remediation.Error)
+  }
+  $action = $Final.Channel.EnableAction
+  if ($action -eq 'Enabled') { Add-Finding -FindingList $Findings -Code 'SYS-ChannelEnabled' -Severity 'Info' -Message 'The Sysmon channel was enabled.' }
+  elseif ($action) { Add-Finding -FindingList $Findings -Code 'SYS-ChannelNotEnabled' -Severity 'Medium' -Message ("The Sysmon channel was not enabled ({0}); enabling needs -Mode Remediate, elevation and confirmation." -f $action) }
+}
+function Get-SysmonSensorFindings {
+  param([Parameter(Mandatory)]$Final)
+  $findings = Get-FindingsList
+  Add-SysmonStatusFinding -Findings $findings -Final $Final
+  Add-SysmonRuleFinding -Findings $findings -Final $Final
+  Add-SysmonActionFinding -Findings $findings -Final $Final
+  return , $findings.ToArray()
 }
 # -----------------------------
 # Counting

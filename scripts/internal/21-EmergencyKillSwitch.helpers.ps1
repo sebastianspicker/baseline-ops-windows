@@ -3,8 +3,7 @@
 Internal validation, locking, firewall, and rollback helpers for the kill switch.
 
 .DESCRIPTION
-Validates the fail-closed configuration, serializes remediation, and captures a
-canonical rollback snapshot before changing managed firewall state. The entry
+Validates the fail-closed configuration and serializes remediation. The entry
 script creates its run context and imports shared modules before dot-sourcing.
 #>
 function Test-JsonSignedInteger {
@@ -19,61 +18,44 @@ function Test-JsonInteger {
   param($Value)
   return (Test-JsonSignedInteger -Value $Value) -or (Test-JsonUnsignedInteger -Value $Value)
 }
-# Applies a closed schema and bounded values before configuration can influence
-# isolation, break-glass access, or rollback scheduling.
-function Assert-KillSwitchConfigSection01 {
-  param([hashtable]$RunState)
-if ($null -eq $RunState.Config -or $RunState.Config -is [string] -or $RunState.Config -is [System.ValueType] -or $RunState.Config -is [System.Collections.IEnumerable]) { throw 'Kill-switch configuration root must be an object.' }
-  $RunState.allowedFields = @('EventSource','EventLog','EventId','RegKey','RulePrefix','TaskName','IncludeUserInRegistry','DisableAdapters','BreakGlassRemoteAddress','BreakGlassLocalPort','AutoRollbackMinutes')
-  $RunState.seen = @{}
-}
+# Applies a closed schema and bounded values before configuration can influence the run.
+function Assert-KillSwitchConfig {
+  param([Parameter(Mandatory=$true)][AllowNull()]$Config)
 
-function Assert-KillSwitchConfigSection02 {
-  param([hashtable]$RunState)
-foreach ($property in $RunState.Config.PSObject.Properties) {
-    $normalizedName = $property.Name.ToLowerInvariant()
-    if ($RunState.seen.ContainsKey($normalizedName)) { throw "Kill-switch configuration contains duplicate field '$($property.Name)'." }
-    $RunState.seen[$normalizedName] = $true
-    if ($RunState.allowedFields -notcontains $property.Name) { throw "Kill-switch configuration contains unknown field '$($property.Name)'." }
+  if ($Config -isnot [System.Management.Automation.PSCustomObject]) { throw 'Kill-switch configuration root must be an object.' }
+  $seen = @{}
+  foreach ($property in $Config.PSObject.Properties) {
+    if ($seen.ContainsKey($property.Name)) { throw "Kill-switch configuration contains duplicate field '$($property.Name)'." }
+    $seen[$property.Name] = $true
+    Assert-KillSwitchConfigField -Property $property
   }
 }
 
-function Assert-KillSwitchConfigSection03 {
-  param([hashtable]$RunState)
-foreach ($field in @('EventSource','EventLog','RegKey','RulePrefix','TaskName')) {
-    $property = $RunState.Config.PSObject.Properties[$field]
-    if ($null -ne $property -and ($property.Value -isnot [string] -or [string]::IsNullOrWhiteSpace($property.Value) -or $property.Value.Length -gt 256 -or $property.Value -match '[\x00-\x1f]')) { throw "Kill-switch configuration field '$field' must be a non-empty string of at most 256 characters without control characters." }
+function Assert-KillSwitchConfigField {
+  param($Property)
+
+  $text = 'EventSource', 'EventLog', 'RegKey', 'RulePrefix', 'TaskName'
+  $flags = 'IncludeUserInRegistry', 'DisableAdapters'
+  $numbers = @{ EventId = 1, 65535; BreakGlassLocalPort = 1, 65535; AutoRollbackMinutes = 0, 1440 }
+  if ($text -contains $Property.Name) { Assert-KillSwitchConfigText -Property $Property }
+  elseif ($flags -contains $Property.Name) { if ($Property.Value -isnot [bool]) { throw "Kill-switch configuration field '$($Property.Name)' must be a boolean." } }
+  elseif ($numbers.ContainsKey($Property.Name)) { Assert-KillSwitchConfigNumber -Property $Property -Range $numbers[$Property.Name] }
+  elseif ($Property.Name -eq 'BreakGlassRemoteAddress') { Assert-KillSwitchAddressList -Value $Property.Value }
+  else { throw "Kill-switch configuration contains unknown field '$($Property.Name)'." }
+}
+
+function Assert-KillSwitchConfigText {
+  param($Property)
+  if ($Property.Value -isnot [string] -or [string]::IsNullOrWhiteSpace($Property.Value) -or $Property.Value.Length -gt 256 -or $Property.Value -match '[\x00-\x1f]') {
+    throw "Kill-switch configuration field '$($Property.Name)' must be a non-empty string of at most 256 characters without control characters."
   }
 }
 
-function Assert-KillSwitchConfigSection04 {
-  param([hashtable]$RunState)
-foreach ($field in @('IncludeUserInRegistry','DisableAdapters')) { $property = $RunState.Config.PSObject.Properties[$field]; if ($null -ne $property -and $property.Value -isnot [bool]) { throw "Kill-switch configuration field '$field' must be a boolean." } }
-  $RunState.eventIdProperty = $RunState.Config.PSObject.Properties['EventId']
-}
-
-function Assert-KillSwitchConfigSection05 {
-  param([hashtable]$RunState)
-if ($null -ne $RunState.eventIdProperty -and ((-not (Test-JsonInteger $RunState.eventIdProperty.Value)) -or [int64]$RunState.eventIdProperty.Value -lt 1 -or [int64]$RunState.eventIdProperty.Value -gt 65535)) { throw "Kill-switch configuration field 'EventId' must be an integer from 1 through 65535." }
-  $RunState.rollbackProperty = $RunState.Config.PSObject.Properties['AutoRollbackMinutes']
-}
-
-function Assert-KillSwitchConfigSection06 {
-  param([hashtable]$RunState)
-if ($null -ne $RunState.rollbackProperty -and ((-not (Test-JsonInteger $RunState.rollbackProperty.Value)) -or [int64]$RunState.rollbackProperty.Value -lt 0 -or [int64]$RunState.rollbackProperty.Value -gt 1440)) { throw "Kill-switch configuration field 'AutoRollbackMinutes' must be an integer from 0 through 1440." }
-  $RunState.breakGlassPortProperty = $RunState.Config.PSObject.Properties['BreakGlassLocalPort']
-}
-
-function Assert-KillSwitchConfigSection07 {
-  param([hashtable]$RunState)
-if ($null -ne $RunState.breakGlassPortProperty -and ((-not (Test-JsonInteger $RunState.breakGlassPortProperty.Value)) -or [int64]$RunState.breakGlassPortProperty.Value -lt 1 -or [int64]$RunState.breakGlassPortProperty.Value -gt 65535)) { throw "Kill-switch configuration field 'BreakGlassLocalPort' must be an integer from 1 through 65535." }
-  $RunState.addressesProperty = $RunState.Config.PSObject.Properties['BreakGlassRemoteAddress']
-}
-
-function Assert-KillSwitchConfigSection08Stage01 {
-  param([hashtable]$RunState)
-if (($RunState.addressesProperty.Value -is [string]) -or ($RunState.addressesProperty.Value -isnot [System.Collections.IEnumerable])) { throw "Kill-switch configuration field 'BreakGlassRemoteAddress' must be an array of IP addresses or CIDR ranges." }
-    $addresses = @($RunState.addressesProperty.Value); if ($addresses.Count -gt 64) { throw "Kill-switch configuration field 'BreakGlassRemoteAddress' supports at most 64 entries." }
+function Assert-KillSwitchConfigNumber {
+  param($Property, [int[]]$Range)
+  if (-not (Test-JsonInteger -Value $Property.Value) -or $Property.Value -lt $Range[0] -or $Property.Value -gt $Range[1]) {
+    throw "Kill-switch configuration field '$($Property.Name)' must be an integer from $($Range[0]) through $($Range[1])."
+  }
 }
 
 function Test-BreakGlassAddressEntryInvalid {
@@ -82,40 +64,47 @@ function Test-BreakGlassAddressEntryInvalid {
 }
 
 function Test-BreakGlassPrefixLengthInvalid {
+  # Prefix 0 would mean every address, which is no isolation.
   param([string]$PrefixText, [System.Net.IPAddress]$Address)
   $prefixLength = 0
   $maximumPrefix = if ($Address.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork) { 32 } else { 128 }
-  return [bool](((-not [int]::TryParse($PrefixText,[ref]$prefixLength)) -or ($prefixLength -lt 0)) -or ($prefixLength -gt $maximumPrefix))
+  return [bool](((-not [int]::TryParse($PrefixText,[ref]$prefixLength)) -or ($prefixLength -lt 1)) -or ($prefixLength -gt $maximumPrefix))
 }
 
-function Assert-KillSwitchConfigSection08Stage02 {
-foreach ($address in $addresses) {
-      if (Test-BreakGlassAddressEntryInvalid -Address $address) { throw 'Each BreakGlassRemoteAddress entry must be a non-empty string of at most 128 characters.' }
-      $parts = $address.Split('/'); $parsedAddress = $null
-      if (($parts.Count -gt 2) -or (-not [System.Net.IPAddress]::TryParse($parts[0],[ref]$parsedAddress))) { throw "BreakGlassRemoteAddress entry '$address' is not an IP address or CIDR range." }
-      if ($parts.Count -eq 2) { if (Test-BreakGlassPrefixLengthInvalid -PrefixText $parts[1] -Address $parsedAddress) { throw "BreakGlassRemoteAddress entry '$address' has an invalid prefix length." } }
-    }
+function Assert-KillSwitchAddressList {
+  param([AllowNull()]$Value)
+
+  if ($Value -is [string] -or $Value -isnot [System.Collections.IEnumerable]) { throw "'BreakGlassRemoteAddress' must be an array of IP addresses or CIDR ranges." }
+  $addresses = @($Value)
+  if ($addresses.Count -gt 64) { throw "'BreakGlassRemoteAddress' supports at most 64 entries." }
+  foreach ($address in $addresses) { Assert-KillSwitchAddress -Address $address }
 }
 
-function Assert-KillSwitchConfigSection08 {
-  param([hashtable]$RunState)
-if ($null -ne $RunState.addressesProperty) {
-    . Assert-KillSwitchConfigSection08Stage01 -RunState $RunState
-. Assert-KillSwitchConfigSection08Stage02
-  }
+function Assert-KillSwitchAddress {
+  param([AllowNull()]$Address)
+
+  if (Test-BreakGlassAddressEntryInvalid -Address $Address) { throw 'Each BreakGlassRemoteAddress entry must be a non-empty string of at most 128 characters.' }
+  $parts = $Address.Split('/')
+  $parsed = $null
+  if ($parts.Count -gt 2 -or $parts[0] -match '%' -or -not [System.Net.IPAddress]::TryParse($parts[0], [ref]$parsed)) { throw "BreakGlassRemoteAddress entry '$Address' is not an IP address or CIDR range." }
+  if ($parts.Count -eq 2 -and (Test-BreakGlassPrefixLengthInvalid -PrefixText $parts[1] -Address $parsed)) { throw "BreakGlassRemoteAddress entry '$Address' has an invalid prefix length." }
 }
 
-function Assert-KillSwitchConfig {
-  param([Parameter(Mandatory=$true)]$Config, [hashtable]$RunState)
-  $RunState.Config = $Config
-    . Assert-KillSwitchConfigSection01 -RunState $RunState
-    . Assert-KillSwitchConfigSection02 -RunState $RunState
-    . Assert-KillSwitchConfigSection03 -RunState $RunState
-    . Assert-KillSwitchConfigSection04 -RunState $RunState
-    . Assert-KillSwitchConfigSection05 -RunState $RunState
-    . Assert-KillSwitchConfigSection06 -RunState $RunState
-    . Assert-KillSwitchConfigSection07 -RunState $RunState
-    . Assert-KillSwitchConfigSection08 -RunState $RunState
+function Assert-KillSwitchCommandLineOnly {
+  # A file must not open the isolated host or shorten the isolation, and ignoring it could lock the operator out.
+  param([AllowNull()]$Config)
+
+  if ($null -eq $Config) { return }
+  $set = @()
+  if (@(Get-OptionalProperty -Object $Config -Name 'BreakGlassRemoteAddress' -Default @()).Count -gt 0) { $set += 'BreakGlassRemoteAddress' }
+  if ((Get-OptionalProperty -Object $Config -Name 'BreakGlassLocalPort' -Default 3389) -ne 3389) { $set += 'BreakGlassLocalPort' }
+  if ((Get-OptionalProperty -Object $Config -Name 'AutoRollbackMinutes' -Default 0) -ne 0) { $set += 'AutoRollbackMinutes' }
+  if ($set.Count -gt 0) { throw "These settings are accepted on the command line only, not from a configuration file: $($set -join ', ')." }
+}
+
+function Test-KillSwitchRegKey {
+  param([AllowNull()][string]$Path)
+  return $Path -match '^HKLM:\\SOFTWARE\\KillSwitch(?:\\[A-Za-z0-9_-]{1,64}){1,4}$'
 }
 function Try-LoadConfigJson {
   param([string]$Path,[string]$Raw,[bool]$PathSupplied,[bool]$RawSupplied, [hashtable]$RunState)
@@ -128,7 +117,8 @@ function Try-LoadConfigJson {
       Read-KillSwitchFileConfig -Path $Path
     }
     $configObject = $text | ConvertFrom-Json -ErrorAction Stop
-    Assert-KillSwitchConfig -Config $configObject -RunState $RunState
+    Assert-KillSwitchConfig -Config $configObject
+    Assert-KillSwitchCommandLineOnly -Config $configObject
     return $configObject
   } catch {
     $RunState.Run.JsonError = $_.Exception.Message
@@ -317,91 +307,25 @@ function Open-WindowsKillSwitchRemediationLock {
     throw
   }
 }
-# Refuses owner-unknown name collisions and verifies the exact newly created
-# firewall rule; a failed verification triggers cleanup of only that rule.
-# Validates the minimal rule identity set stored for rollback, preventing a
-# snapshot from authorizing deletion of unrelated firewall rules.
-function Assert-CanonicalFirewallSnapshotSection01 {
-  param([hashtable]$RunState)
-$RunState.requiredNames = @('Domain','Private','Public'); $RunState.requiredFields = @('Name','Enabled','DefaultInboundAction','DefaultOutboundAction'); $RunState.validActions = @('Allow','Block','NotConfigured')
-  if ($null -eq $RunState.Snapshot -or @($RunState.Snapshot.PSObject.Properties.Name).Count -ne 4 -or @($RunState.Snapshot.PSObject.Properties.Name | Where-Object { @('Version','Profiles','Adapters','ManagedRules') -notcontains $_ }).Count -ne 0) { throw 'Firewall rollback snapshot must contain exactly Version, Profiles, Adapters, and ManagedRules.' }
-  if (-not (Test-JsonInteger $RunState.Snapshot.Version) -or [int]$RunState.Snapshot.Version -ne 3) { throw 'Firewall rollback snapshot has an unsupported version.' }; $RunState.profiles = @($RunState.Snapshot.Profiles)
-}
-
-function Assert-CanonicalFirewallSnapshotSection02 {
-  param([hashtable]$RunState)
-if ($RunState.profiles.Count -ne $RunState.requiredNames.Count) { throw 'Firewall rollback snapshot must contain Domain, Private, and Public exactly once.' }
-  $RunState.seen = @{}
-}
-
-function Assert-CanonicalFirewallSnapshotSection03Stage01 {
-  param([hashtable]$RunState)
-if ((($null -eq $firewallProfile) -or (@($firewallProfile.PSObject.Properties.Name).Count -ne $RunState.requiredFields.Count)) -or @($firewallProfile.PSObject.Properties.Name | Where-Object { $RunState.requiredFields -notcontains $_ }).Count -ne 0) { throw "Firewall rollback profile contains missing or unexpected fields (received: $(@($firewallProfile.PSObject.Properties.Name) -join ','))." }; $name = [string]$firewallProfile.Name; if ($RunState.requiredNames -notcontains $name) { throw "Firewall rollback snapshot contains unknown profile '$name'." }; if ($RunState.seen.ContainsKey($name)) { throw "Firewall rollback snapshot contains duplicate profile '$name'." }; $RunState.seen[$name] = $true; $null = ConvertTo-StrictFirewallBoolean -Value $firewallProfile.Enabled -FieldName "$name.Enabled"
-}
-
-function Assert-CanonicalFirewallSnapshotSection03Stage02 {
-  param([hashtable]$RunState)
-foreach ($actionField in @('DefaultInboundAction','DefaultOutboundAction')) { if ($RunState.validActions -notcontains [string]$firewallProfile.$actionField) { throw "Firewall rollback profile '$name' has invalid $actionField value '$($firewallProfile.$actionField)'." } }
-}
-
-function Assert-CanonicalFirewallSnapshotSection03 {
-  param([hashtable]$RunState)
-foreach ($firewallProfile in $RunState.profiles) { . Assert-CanonicalFirewallSnapshotSection03Stage01 -RunState $RunState
-. Assert-CanonicalFirewallSnapshotSection03Stage02 -RunState $RunState }
-}
-
-function Assert-CanonicalFirewallSnapshotSection04 {
-  param([hashtable]$RunState)
-foreach ($requiredName in $RunState.requiredNames) { if (-not $RunState.seen.ContainsKey($requiredName)) { throw "Firewall rollback snapshot is missing profile '$requiredName'." } }; $adapterNames = @($RunState.Snapshot.Adapters); if ($adapterNames.Count -gt 128) { throw 'Firewall rollback snapshot contains too many adapters.' }; $RunState.seenAdapters = @{}
-}
-
-function Assert-CanonicalFirewallSnapshotSection05 {
-  param([hashtable]$RunState)
-foreach ($adapterName in $adapterNames) { if ($adapterName -isnot [string] -or [string]::IsNullOrWhiteSpace($adapterName) -or $adapterName.Length -gt 256 -or $adapterName -match '[\x00-\x1f]') { throw 'Firewall rollback snapshot contains an invalid adapter name.' }; if ($RunState.seenAdapters.ContainsKey($adapterName)) { throw "Firewall rollback snapshot contains duplicate adapter '$adapterName'." }; $RunState.seenAdapters[$adapterName] = $true }
-}
-
-function Assert-CanonicalFirewallSnapshotSection06 {
-  param([hashtable]$RunState)
-Assert-ManagedFirewallRules -Rules @($RunState.Snapshot.ManagedRules) -RunState $RunState
-}
-
-function Assert-CanonicalFirewallSnapshot {
-  param([Parameter(Mandatory=$true)]$Snapshot, [hashtable]$RunState)
-  $RunState.Snapshot = $Snapshot
-    . Assert-CanonicalFirewallSnapshotSection01 -RunState $RunState
-    . Assert-CanonicalFirewallSnapshotSection02 -RunState $RunState
-    . Assert-CanonicalFirewallSnapshotSection03 -RunState $RunState
-    . Assert-CanonicalFirewallSnapshotSection04 -RunState $RunState
-    . Assert-CanonicalFirewallSnapshotSection05 -RunState $RunState
-    . Assert-CanonicalFirewallSnapshotSection06 -RunState $RunState
-}
-# Captures and round-trips the pre-isolation firewall state before mutation so
-# rollback is based on validated, deterministic data rather than live guesses.
-function Get-CanonicalFirewallRollbackSnapshot {
-  param([switch]$CaptureAdapters,[Parameter(Mandatory=$true)][object[]]$ManagedRules, [hashtable]$RunState)
-  try { $capturedProfiles = @(Get-NetFirewallProfile -ErrorAction Stop); if ($capturedProfiles.Count -ne 3) { throw 'Firewall profile capture must contain Domain, Private, and Public exactly once.' }; $RunState.profiles = foreach ($profileName in @('Domain','Private','Public')) { $profileMatches = @($capturedProfiles | Where-Object { [string]$_.Name -eq $profileName }); if ($profileMatches.Count -ne 1) { throw "Firewall profile '$profileName' must be present exactly once (captured: $($capturedProfiles.Count); names: $(@($capturedProfiles | ForEach-Object { $_.Name }) -join ','))." }; $fwProfile = $profileMatches[0]; [pscustomobject][ordered]@{ Name = $profileName; Enabled = ConvertTo-StrictFirewallBoolean -Value $fwProfile.Enabled -FieldName "$profileName.Enabled"; DefaultInboundAction = [string]$fwProfile.DefaultInboundAction; DefaultOutboundAction = [string]$fwProfile.DefaultOutboundAction } }; $adapterNames = @(); if ($CaptureAdapters) { $adapterNames = @(Get-NetAdapter -ErrorAction Stop | Where-Object { $_.Status -eq 'Up' } | ForEach-Object { [string]$_.Name }) }; $RunState.snapshot = [pscustomobject][ordered]@{ Version = 3; Profiles = @($RunState.profiles); Adapters = @($adapterNames); ManagedRules = @($ManagedRules) }; Assert-CanonicalFirewallSnapshot -Snapshot $RunState.snapshot -RunState $RunState; $json = $RunState.snapshot | ConvertTo-Json -Depth 4 -Compress; $verified = $json | ConvertFrom-Json -ErrorAction Stop; Assert-CanonicalFirewallSnapshot -Snapshot $verified -RunState $RunState; $RunState.Run.Actions.RollbackStateCaptured = $true; return $json }
-  catch { Add-RunError "Failed to capture and validate pre-kill-switch firewall snapshot: $($_.Exception.Message)" -RunState $RunState; return $null }
-}
-function Resolve-Outcome {
-  param([hashtable]$RunState) $RunState.Run.Outcome.IsolationActive = [bool]($RunState.Run.Actions.FirewallProfileSet -or $RunState.Run.Actions.RulesCreated -or $RunState.Run.Actions.AdaptersDisabled) }
 function Invoke-KillSwitchConsoleSummary {
   param([hashtable]$RunState)
-  $RunState.Run.EndTime = Get-Date; $RunState.Run.Duration = New-TimeSpan -Start $RunState.Run.StartTime -End $RunState.Run.EndTime; Resolve-Outcome -RunState $RunState
+  $RunState.Run.EndTime = Get-Date; $RunState.Run.Duration = New-TimeSpan -Start $RunState.Run.StartTime -End $RunState.Run.EndTime
   $summaryObj = [pscustomobject]@{ ComputerName = $RunState.Run.ComputerName; Timestamp = $RunState.Run.EndTime }
+  Write-UiHeader -Text 'Kill Switch'
   Write-ConsoleSummary -Summary $summaryObj -Findings ([System.Collections.ArrayList]::new()) -CustomFields ([ordered]@{ User = $RunState.Run.User; IsAdmin = $RunState.Run.IsAdmin; Duration = $RunState.Run.Duration; 'JSON used' = $RunState.Run.JsonUsed; Reason = $RunState.Run.Effective.Reason; IsolationActive = [string]$RunState.Run.Outcome.IsolationActive; DisableAdapters = [string][bool]$RunState.Run.Effective.DisableAdapters; AutoRollbackMinutes = $RunState.Run.Effective.AutoRollbackMinutes })
-  Write-UiLine ""; foreach ($name in @('RegistryWritten','EventLogWritten','FirewallProfileSet','RulesCreated','BreakGlassApplied','BreakGlassCleanupChecked','BreakGlassRemoved','AdaptersDisabled','RollbackScheduled')) { Write-UiBool -Key $name -Value $RunState.Run.Actions[$name] }
+  Write-UiLine ""; foreach ($name in @('RegistryWritten','FirewallProfileSet','RulesCreated','BreakGlassApplied','AdaptersDisabled','RollbackScheduled')) { Write-UiBool -Key $name -Value $RunState.Run.Actions[$name] }
   if ($RunState.Run.Actions.ConfirmDeclined) { Write-UiLine ""; Write-UiLine -Text "NOTE: One or more operations were declined in a Confirm prompt (No / No to All)." -Color Yellow }
   if ($RunState.Run.Errors.Count -gt 0) { Write-UiLine ""; Write-UiLine -Text 'Warnings/Errors:' -Color Yellow; foreach ($e in $RunState.Run.Errors) { Write-UiLine -Text ("- {0}" -f $e) -Color Yellow } }
 }
 
 
 function Add-RunError {
-  param([string]$Message, [hashtable]$RunState)
+  param([string]$Message, [string]$Code = 'KS-Error', [hashtable]$RunState)
   [void]$RunState.Run.Errors.Add($Message)
+  $null = Add-Finding -FindingList $RunState.Findings -Code $Code -Severity 'High' -Message $Message -TimeUtc
 }
 
 function Set-QuarantineFlag {
-  [CmdletBinding(SupportsShouldProcess = $true)]
   param(
     [string]$RegKey,
     [string]$ReasonText,
@@ -409,17 +333,20 @@ function Set-QuarantineFlag {
   , [hashtable]$RunState)
 
   try {
-    New-Item -Path $RegKey -Force | Out-Null
-    Set-ItemProperty -LiteralPath $RegKey -Name 'Isolated' -Value 1 -Force
-    Set-ItemProperty -LiteralPath $RegKey -Name 'Time'     -Value ((Get-Date).ToString('s')) -Force
-    Set-ItemProperty -LiteralPath $RegKey -Name 'Reason'   -Value $ReasonText -Force
+    # New-Item -Force would erase an existing key with everything below it.
+    if (-not (Test-Path -LiteralPath $RegKey)) { New-Item -Path $RegKey -Force -ErrorAction Stop | Out-Null }
+    Set-ItemProperty -LiteralPath $RegKey -Name 'Isolated' -Value 1 -Force -ErrorAction Stop
+    Set-ItemProperty -LiteralPath $RegKey -Name 'Time'     -Value ((Get-Date).ToString('s')) -Force -ErrorAction Stop
+    Set-ItemProperty -LiteralPath $RegKey -Name 'Reason'   -Value $ReasonText -Force -ErrorAction Stop
     if ($IncludeUser) {
-      Set-ItemProperty -LiteralPath $RegKey -Name 'User' -Value $RunState.Run.User -Force
+      Set-ItemProperty -LiteralPath $RegKey -Name 'User' -Value $RunState.Run.User -Force -ErrorAction Stop
     }
     $RunState.Run.Actions.RegistryWritten = $true
   } catch {
-    Add-RunError "Registry flag write failed: $($_.Exception.Message)" -RunState $RunState
+    Add-RunError "Registry flag write failed: $($_.Exception.Message)" -Code 'KS-RegistryFlagFailed' -RunState $RunState
   }
 }
 
 . (Join-Path $PSScriptRoot '21-EmergencyKillSwitch.runtime.ps1')
+. (Join-Path $PSScriptRoot '21-EmergencyKillSwitch.rollback.ps1')
+. (Join-Path $PSScriptRoot '21-EmergencyKillSwitch.activation.ps1')

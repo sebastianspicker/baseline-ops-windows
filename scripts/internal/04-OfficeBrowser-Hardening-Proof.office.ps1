@@ -6,6 +6,11 @@
   Preserves capability-local policy, confirmation, error, and proof semantics for the public entry point.
 #>
 
+function Test-OfficeBrowserSystemAccount {
+  try { return ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -eq 'S-1-5-18') }
+  catch { return $false }   # no Windows identity on other platforms
+}
+
 function Ensure-Office {
   [CmdletBinding()]
   param(
@@ -14,6 +19,14 @@ function Ensure-Office {
   )
 
   $items = New-Object System.Collections.Generic.List[object]
+  if (Test-OfficeBrowserSystemAccount) {
+    $items.Add((Get-ProofItem -Product 'Office' -Area 'User' -Policy 'UserPolicies' -Target 'HKCU' -Name 'Account' -Type String -Expected 'a user account' -Observation @{ Actual = 'LocalSystem'
+          Compliant = $false
+          Changed = $false
+          Message = 'Office settings are per user: LocalSystem has none, so no user was checked. Run this as the user.'
+        })) | Out-Null
+    return $items
+  }
   $ver = Get-IntDefault $OfficeCfg.VersionMajor 16
   $base = "HKCU:\SOFTWARE\Policies\Microsoft\Office\$ver.0"
 

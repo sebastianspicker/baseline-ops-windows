@@ -24,46 +24,58 @@ function Get-OsInfo {
   }
 }
 
-function Try-LoadJsonConfig {
+function Read-CredentialConfig {
   param([string]$Path)
 
   $cfg = Get-CredentialDefaultConfig
-
-  $sanitized = if ([string]::IsNullOrWhiteSpace($Path)) {
-    $null
+  $explicit = @{}
+  if ([string]::IsNullOrWhiteSpace($Path)) {
+    return [pscustomobject]@{ Config = $cfg; Explicit = $explicit; Loaded = $false; Reason = 'ConfigPath not set (using defaults)' }
   }
-  else {
-    Sanitize-Path -Path $Path -MustExist
+  $file = Read-RequiredJsonFile -Path $Path
+  # The keys are copied first: the dictionary cannot be changed while its keys are enumerated.
+  foreach ($key in @($cfg.Keys)) {
+    $property = $file.PSObject.Properties[$key]
+    if (-not $property) { continue }
+    Assert-CredentialConfigValue -Key $key -Value $property.Value
+    $cfg[$key] = $property.Value
+    $explicit[$key] = $true
   }
-  if (-not $sanitized) {
-    return [pscustomobject]@{ Config = $cfg
-      Loaded = $false
-      Reason = 'ConfigPath not set or not found (using defaults)'
-    }
+  Write-CredentialConfigurationWarnings -Config $cfg
+  return [pscustomobject]@{ Config = $cfg; Explicit = $explicit; Loaded = $true; Reason = 'Config loaded' }
+}
+
+function Assert-CredentialOptionValue {
+  param([string]$Key, $Value)
+
+  if ($Key -like 'Color*') {
+    if ($Value -isnot [string]) { throw "Configuration file cannot be used: $Key must be a color name." }
+    return
   }
+  if ($Value -isnot [bool]) { throw "Configuration file cannot be used: $Key must be true or false." }
+}
 
-  try {
-    $raw = Get-BoundedUtf8FileContent -Path $sanitized -MaximumBytes 1048576
-    $obj = $raw | ConvertFrom-Json -ErrorAction Stop
+function Assert-CredentialConfigValue {
+  param([string]$Key, $Value)
 
-    foreach ($k in $cfg.Keys) {
-      if ($obj.PSObject.Properties.Name -contains $k) {
-        $cfg[$k] = $obj.$k
-      }
-    }
-
-    Write-CredentialConfigurationWarnings -Config $cfg
-
-    return [pscustomobject]@{ Config = $cfg
-      Loaded = $true
-      Reason = 'Config loaded'
-    }
+  if ($Key -notlike 'Baseline_*') {
+    Assert-CredentialOptionValue -Key $Key -Value $Value
+    return
   }
-  catch {
-    return [pscustomobject]@{ Config = $cfg
-      Loaded = $false
-      Reason = ('Invalid JSON (using defaults): ' + $_.Exception.Message)
-    }
+  $allowed = Get-CredentialAllowedValues -Key $Key
+  if (($Value -isnot [int] -and $Value -isnot [long]) -or $Value -notin $allowed) {
+    throw "Configuration file cannot be used: $Key must be one of $($allowed -join ', ')."
+  }
+}
+
+function Get-CredentialAllowedValues {
+  param([string]$Key)
+
+  switch -Wildcard ($Key) {
+    'Baseline_LsaPpl_*' { 0, 1, 2 }
+    'Baseline_CredentialGuard_LsaCfgFlags' { 0, 1, 2 }
+    'Baseline_Vbs_RequirePlatformSecurityFeatures' { 0, 1, 3 }
+    default { 0, 1 }
   }
 }
 
@@ -120,8 +132,6 @@ function Get-ConsoleColorSafe {
 function Get-CredentialDefaultConfig {
   # Defaults (safe, conservative; no UEFI lock by default)
   return [ordered]@{
-    EventSource = 'WinSecBaseline'
-    EventLog = 'Application'
     Strict = $true
     RequireBlockList = $true
     ConsoleSummary = $true
@@ -134,8 +144,8 @@ function Get-CredentialDefaultConfig {
     ColorDim = 'DarkGray'
 
     # Baseline values (registry)
-    Baseline_LsaPpl_RunAsPPL = 1
-    Baseline_LsaPpl_RunAsPPLBoot = 1
+    Baseline_LsaPpl_RunAsPPL = 2
+    Baseline_LsaPpl_RunAsPPLBoot = 2
 
     # Credential Guard registry: 1 (UEFI lock), 2 (without lock)
     Baseline_CredentialGuard_LsaCfgFlags = 2
@@ -177,6 +187,7 @@ function Add-CredentialResultRegistry {
     Lsa_RunAsPPL = $null
     Lsa_RunAsPPLBoot = $null
     Lsa_PplConfigured = $false
+    Lsa_PplRunning = $null
 
     Lsa_LsaCfgFlags = $null
     Cg_RegistryConfigured = $false
@@ -221,6 +232,7 @@ function Add-CredentialResultRuntime {
 
     RemediationPerformed = $false
     RemediationActions = @()
+    PreviousValues = @()
     RebootRequired = $false
 
     EventSource = $null

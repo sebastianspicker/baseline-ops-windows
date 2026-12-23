@@ -39,10 +39,11 @@ function SB_GetRegistryTrigger {
 
 function SB_TestEventLogExists {
   param([Parameter(Mandatory)][string]$LogName)
-  try {
-    $native = Invoke-NativeCommand -Command 'wevtutil.exe' -Arguments @('gl', $LogName) -CaptureOutput -Quiet -TimeoutSeconds 30 -MaxOutputBytes 65536
-    return ($null -ne $native -and $native.Success -and -not $native.TimedOut -and -not $native.OutputTruncated -and -not $native.StderrTruncated)
-  } catch { return $false }
+  $native = Invoke-NativeCommand -Command 'wevtutil.exe' -Arguments @('gl', $LogName) -CaptureOutput -Quiet -TimeoutSeconds 30 -MaxOutputBytes 65536
+  if (SB_TestSuccessfulNativeResult -NativeResult $native) { return $true }
+  # 15007 is ERROR_EVT_CHANNEL_NOT_FOUND. Any other failure does not say that the log is absent.
+  if ($null -ne $native -and -not $native.TimedOut -and $native.ExitCode -eq 15007) { return $false }
+  throw "Could not ask whether the event log exists: $LogName"
 }
 
 function SB_ExportEventLogEvtx {
@@ -127,7 +128,7 @@ function SB_ExportTextCommand {
   param(
     [Parameter(Mandatory)][string]$Name,
     [Parameter(Mandatory)][string]$Command,
-    [Parameter(Mandatory)][string[]]$Arguments,
+    [Parameter(Mandatory)][AllowEmptyCollection()][string[]]$Arguments,
     [Parameter(Mandatory)][string]$OutDir
   )
 
@@ -136,7 +137,7 @@ function SB_ExportTextCommand {
     $path = Join-Path $OutDir ($Name + '.txt')
     $native = Invoke-NativeCommand -Command $Command -Arguments $Arguments -CaptureOutput -Quiet -TimeoutSeconds 60 -MaxOutputBytes 1048576
     if ($null -eq $native -or -not $native.Success -or $native.TimedOut -or $native.OutputTruncated -or $native.StderrTruncated) { throw "$Name timed out, failed, or produced truncated output." }
-    $text = $native.Output
+    $text = @($native.Output) -join [Environment]::NewLine
     SB_SaveTextFile -Path $path -Text $text
     return (SB_NewRecord -Name ("Report:{0}" -f $Name) -Ok $true -ArtifactPath $path -Note $null -Error $null)
   } catch {
@@ -158,7 +159,7 @@ function SB_ExportSystemReports {
   $list += (SB_TryStep -Name 'Report:hotfixes' -Code {
     [void](Ensure-Directory -Path $OutDir)
     $path = Join-Path $OutDir 'hotfixes.json'
-    $hotfix = Get-HotFix | Select-Object HotFixID, InstalledOn, Description, InstalledBy
+    $hotfix = Get-HotFix -ErrorAction Stop | Select-Object HotFixID, InstalledOn, Description, InstalledBy
     SB_SaveJsonFile -Path $path -Object $hotfix
     SB_NewRecord -Name 'Report:hotfixes' -Ok $true -ArtifactPath $path -Note $null -Error $null
   })
@@ -213,12 +214,14 @@ function SB_ExportKbStatus {
   }
   try {
     $kbFeed = Get-BoundedUtf8FileContent -Path $KbFeedPath -MaximumBytes 16777216 | ConvertFrom-Json
-    $installedKb = @(Get-HotFix | Select-Object -ExpandProperty HotFixID)
+    $installedKb = @(Get-HotFix -ErrorAction Stop | Select-Object -ExpandProperty HotFixID)
     $missing = SB_GetMissingKbState -KbFeed $kbFeed -InstalledKb $installedKb
     SB_WriteKbStatus -KbFeedPath $KbFeedPath -OutFile $OutFile -InstalledKb $installedKb -Missing $missing
     $note = SB_GetMissingKbNote -Critical $missing.Critical -ZeroDay $missing.ZeroDay
 
-    return (SB_NewRecord -Name 'KBFeed' -Ok $true -ArtifactPath $OutFile -Note $note -Error $null)
+    $record = SB_NewRecord -Name 'KBFeed' -Ok $true -ArtifactPath $OutFile -Note $note -Error $null
+    if (@($missing.ZeroDay).Count -gt 0) { $record | Add-Member -NotePropertyName MissingZeroDay -NotePropertyValue $note }
+    return $record
   }
   catch {
     return (SB_NewRecord -Name 'KBFeed' -Ok $false -ArtifactPath $null -Note $null -Error $_.Exception.Message)
@@ -235,7 +238,7 @@ function SB_ExportDefenderStatus {
     $cmd = Get-Command Get-MpComputerStatus -ErrorAction SilentlyContinue
     if (-not $cmd) { throw 'Get-MpComputerStatus not available.' }
     $path = Join-Path $OutDir 'DefenderStatus.json'
-    SB_SaveJsonFile -Path $path -Object (Get-MpComputerStatus)
+    SB_SaveJsonFile -Path $path -Object (Get-MpComputerStatus -ErrorAction Stop)
     SB_NewRecord -Name 'Defender:status' -Ok $true -ArtifactPath $path -Note $null -Error $null
   })
 
@@ -243,7 +246,7 @@ function SB_ExportDefenderStatus {
     $cmd = Get-Command Get-MpPreference -ErrorAction SilentlyContinue
     if (-not $cmd) { throw 'Get-MpPreference not available.' }
     $path = Join-Path $OutDir 'DefenderPreference.json'
-    SB_SaveJsonFile -Path $path -Object (Get-MpPreference)
+    SB_SaveJsonFile -Path $path -Object (Get-MpPreference -ErrorAction Stop)
     SB_NewRecord -Name 'Defender:preference' -Ok $true -ArtifactPath $path -Note $null -Error $null
   })
 
@@ -267,7 +270,7 @@ function SB_GetPlatformMpCmdRun {
   $platformRoot = if ([string]::IsNullOrWhiteSpace($commonData)) { $null } else { Join-Path $commonData 'Microsoft\Windows Defender\Platform' }
   if ([string]::IsNullOrWhiteSpace($platformRoot) -or -not (Test-Path -LiteralPath $platformRoot -PathType Container)) { return $null }
   $latest = Get-ChildItem -LiteralPath $platformRoot -Directory -ErrorAction SilentlyContinue |
-    Sort-Object Name -Descending | Select-Object -First 1
+    Sort-Object { ($_.Name -replace '-\d+$', '') -as [version] } -Descending | Select-Object -First 1
   if (-not $latest) { return $null }
   $candidate = Join-Path $latest.FullName 'MpCmdRun.exe'
   if (Test-Path -LiteralPath $candidate) { return $candidate }
@@ -275,9 +278,7 @@ function SB_GetPlatformMpCmdRun {
 }
 
 function SB_ResolveMpCmdRun {
-  $candidates = @(SB_GetProgramFilesMpCmdRun; SB_GetPlatformMpCmdRun)
-  if ($candidates.Count -gt 0) { return $candidates[0] }
-  return $null
+  return (@(SB_GetProgramFilesMpCmdRun; SB_GetPlatformMpCmdRun) | Where-Object { $_ } | Select-Object -First 1)
 }
 
 function SB_InvokeDefenderSupportCollection {

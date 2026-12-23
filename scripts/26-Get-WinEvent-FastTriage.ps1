@@ -9,13 +9,14 @@ Best-practice layout:
 - Console output: blocks, separators, and colors use Write-UiLine / Write-Information only.
 
 Features:
-- Optional JSON config overrides loaded from $ConfigPath. Falls back to defaults if missing or invalid.
+- Optional JSON config from -ConfigPath; the command line wins. A file that cannot be used (missing, empty, invalid,
+  unusable value) ends the run as FAIL, and so does a query that fails.
 - Optional record de-duplication (true duplicates only).
 - Optional "collapse" summary: groups similar events without removing records.
 - Optional CSV export.
 
 .PARAMETER ConfigPath
-Optional path to JSON config supplied with $ConfigPath. If unreadable or invalid, defaults apply.
+Optional path to a JSON config. Its keys carry the names of the parameters.
 
 .PARAMETER Quiet
 Suppresses console output (still returns objects).
@@ -39,7 +40,7 @@ If enabled, produces NormalizedMessage (single-line) and uses it for collapse gr
 Optional CSV export path.
 
 .PARAMETER Mode
-  Execution mode. 'Audit' reports only; 'Remediate' applies changes.
+  Accepted for the common interface. The script has no remediation; Remediate adds a finding and audits.
 
 .PARAMETER OutputFormat
   Output format: Console, Json, Csv, or None.
@@ -88,7 +89,7 @@ param(
   [int]$HoursBack = 6,
 
   [Parameter()][ValidateSet(1,2,3,4,5)]
-  [int[]]$Level = @(2,3),
+  [int[]]$Level = @(1,2,3),
 
   [Parameter()][string[]]$ProviderName,
 
@@ -115,7 +116,7 @@ function Initialize-Capability26Runtime {
   }
 Import-Module (Join-Path $script:LibPath 'Output.psm1') -Force
 Import-Module (Join-Path $script:LibPath Serialization.psm1) -Force
-Import-Module (Join-Path $script:LibPath 'Validation.psm1')
+Import-Module (Join-Path $script:LibPath 'JsonCatalog.psm1') -Force
 
 
 $script:Quiet = [bool]$Quiet
@@ -164,9 +165,9 @@ if (-not $RunState.isWindowsHost) {
 # Load config and apply defaults
 # -------------------------
 . (Join-Path $PSScriptRoot 'internal/26-Get-WinEvent-FastTriage.helpers.ps1')
-. Invoke-Capability26Main -RunState $RunState
-$resultToken = Get-Capability26ResultToken -RunState $RunState
-$v2Result = Get-V2ResultObject -ScriptName '26-Get-WinEvent-FastTriage.ps1' -Mode $Mode -Result $resultToken -Findings $findings -Summary $RunState.summary -Metadata @{}
+Invoke-Capability26Run -RunState $RunState
+$resultToken = $RunState.resultToken
+$v2Result = Get-V2ResultObject -ScriptName '26-Get-WinEvent-FastTriage.ps1' -Mode $Mode -Result $resultToken -Findings $RunState.findings -Summary $RunState.summary -Metadata @{}
 Write-ResultObject -ResultObject $v2Result -OutputFormat $OutputFormat -OutputPath $OutputPath
 if ($PassThru) { $v2Result }
 exit (Get-V2ExitCode -Result $resultToken)

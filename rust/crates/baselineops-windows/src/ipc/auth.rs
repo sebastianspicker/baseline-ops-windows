@@ -2,6 +2,7 @@
 
 #![allow(unsafe_code)]
 
+use super::validation::valid_sid_text;
 use crate::PlatformError;
 use std::ffi::c_void;
 use std::path::PathBuf;
@@ -410,14 +411,6 @@ fn integrity_rid(sid: &str) -> Result<u32, PlatformError> {
         .ok_or_else(|| rejected("integrity SID is malformed"))?
         .parse()
         .map_err(|_| rejected("integrity SID is malformed"))
-}
-fn valid_sid_text(value: &str) -> bool {
-    value.len() >= 5
-        && value.len() <= MAX_SID_TEXT_UNITS
-        && value.starts_with("S-")
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || byte == b'-' || byte == b'S')
 }
 fn rejected(message: &str) -> PlatformError {
     PlatformError::ProtocolRejected(message.into())

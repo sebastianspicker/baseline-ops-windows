@@ -22,22 +22,18 @@ function Get-ActiveLapsPolicy {
       Path = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\LAPS\Config'
     }
   )
+  # A policy that cannot be read ends the check; it must not count as "no policy".
   foreach ($r in $roots) {
-    try {
-      if (Test-Path -LiteralPath $r.Path) {
-        $p = Get-ItemProperty -LiteralPath $r.Path -ErrorAction Stop
-        if ((Get-RegistryPropertiesCount $p) -gt 0) {
-          return [pscustomobject]@{
-            Type = $r.Type
-            Mechanism = $r.Mechanism
-            RootPath = $r.Path
-            Policy = $p
-          }
+    if (Test-Path -LiteralPath $r.Path -ErrorAction Stop) {
+      $p = Get-ItemProperty -LiteralPath $r.Path -ErrorAction Stop
+      if ((Get-RegistryPropertiesCount $p) -gt 0) {
+        return [pscustomobject]@{
+          Type = $r.Type
+          Mechanism = $r.Mechanism
+          RootPath = $r.Path
+          Policy = $p
         }
       }
-    }
-    catch {
-      Write-Verbose ("LAPS registry policy read failed for '{0}': {1}" -f $r.Path, $_.Exception.Message)
     }
   }
   return Get-LegacyLapsPolicy
@@ -107,6 +103,12 @@ function Get-LocalAdminInfo {
     }
     catch {
       Write-Verbose ("CIM fallback for local user '{0}' failed: {1}" -f $Name, $_.Exception.Message)
+      return [pscustomobject]@{
+        Exists = $false
+        Enabled = $false
+        PasswordLastSet = $null
+        Source = 'unreadable'
+      }
     }
     return [pscustomobject]@{
       Exists = $false
@@ -117,26 +119,26 @@ function Get-LocalAdminInfo {
   }
 }
 function Get-AADJoin {
-  # Always return [bool]
+  # $null when it could not be checked
   try {
     $native = Invoke-NativeCommand -Command 'dsregcmd.exe' -Arguments @('/status') -CaptureOutput -Quiet `
       -TimeoutSeconds 30 -MaxOutputBytes 262144 -WarningAction SilentlyContinue
-    if ($null -eq $native -or $native.TimedOut) { return $false }
+    if ($null -eq $native -or $native.TimedOut -or $native.ExitCode -ne 0) { return $null }
     return [bool]([string]$native.Stdout -match 'AzureAdJoined\s*:\s*YES')
   }
   catch {
     Write-Verbose ("Azure AD join detection failed: {0}" -f $_.Exception.Message)
-    return $false
+    return $null
   }
 }
 function Get-ADJoin {
-  # Always return [bool]
+  # $null when it could not be checked
   try {
     return [bool](Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).PartOfDomain
   }
   catch {
     Write-Verbose ("AD domain join detection failed: {0}" -f $_.Exception.Message)
-    return $false
+    return $null
   }
 }
 function Try-RotateWindowsLAPS {
@@ -162,7 +164,8 @@ function Try-RotateWindowsLAPS {
     $cmd2 = Get-Command Invoke-LapsPolicyProcessing -ErrorAction SilentlyContinue
     if ($cmd2) {
       Invoke-LapsPolicyProcessing -ErrorAction Stop | Out-Null
-      return $true, 'Invoke-LapsPolicyProcessing'
+      $note = if ($err1) { " (Reset-LapsPassword failed: $err1)" } else { '' }
+      return $true, "Invoke-LapsPolicyProcessing$note"
     }
   }
   catch {
@@ -184,7 +187,7 @@ function Try-CollectLapsDiagnostics {
     if (-not $cmd) {
       return $false, "Get-LapsDiagnostics not available"
     }
-    $null = New-Item -ItemType Directory -Path $OutputFolder -Force -ErrorAction Stop
+    $null = Initialize-ProtectedDirectory -Path $OutputFolder -Base ([Environment]::GetFolderPath('CommonApplicationData'))
     $out = Get-LapsDiagnostics -OutputFolder $OutputFolder -ErrorAction Stop
     return $true, (($out | Out-String).Trim())
   }
@@ -253,21 +256,17 @@ function Convert-BackupDirectoryToText {
 }
 function Get-LegacyLapsPolicy {
   $legacyRoot = 'HKLM:\Software\Policies\Microsoft Services\AdmPwd'
-  try {
-    if (Test-Path -LiteralPath $legacyRoot) {
-      $lp = Get-ItemProperty -LiteralPath $legacyRoot -ErrorAction Stop
-      if ((Get-RegistryPropertiesCount $lp) -gt 0) {
-        return [pscustomobject]@{
-          Type = 'LegacyLAPS'
-          Mechanism = 'GPO'
-          RootPath = $legacyRoot
-          Policy = $lp
-        }
+  if (Test-Path -LiteralPath $legacyRoot -ErrorAction Stop) {
+    $lp = Get-ItemProperty -LiteralPath $legacyRoot -ErrorAction Stop
+    # Legacy LAPS manages the password only when it is switched on.
+    if ($lp.PSObject.Properties['AdmPwdEnabled'] -and $lp.AdmPwdEnabled -eq 1) {
+      return [pscustomobject]@{
+        Type = 'LegacyLAPS'
+        Mechanism = 'GPO'
+        RootPath = $legacyRoot
+        Policy = $lp
       }
     }
-  }
-  catch {
-    Write-Verbose ("Legacy LAPS registry policy read failed for '{0}': {1}" -f $legacyRoot, $_.Exception.Message)
   }
   return $null
 }
@@ -287,13 +286,12 @@ function Get-LegacyManagedAdminName {
 }
 function Get-LegacyLapsPasswordAge {
   param($PolicyObject, [int]$DefaultAgeDays)
-  if ($PolicyObject -and $PolicyObject.PSObject.Properties['PasswordAge']) {
+  if ($PolicyObject -and $PolicyObject.PSObject.Properties['PasswordAgeDays']) {
     try {
-      $hours = [int]$PolicyObject.PasswordAge
-      return [math]::Ceiling($hours / 24)
+      return [int]$PolicyObject.PasswordAgeDays
     }
     catch {
-      Write-Verbose ("Legacy LAPS PasswordAge cast failed: {0}" -f $_.Exception.Message)
+      Write-Verbose ("Legacy LAPS PasswordAgeDays cast failed: {0}" -f $_.Exception.Message)
     }
   }
   return $DefaultAgeDays

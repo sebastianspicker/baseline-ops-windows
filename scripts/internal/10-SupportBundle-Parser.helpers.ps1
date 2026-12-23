@@ -29,11 +29,11 @@ function Ensure-ExtractedWorkDir {
 
     $targetPath = Join-Path $Destination ($EntryInfo.CanonicalPath -replace '/', [string][System.IO.Path]::DirectorySeparatorChar)
     if ($EntryInfo.IsDirectory) {
-      Ensure-AdminOnlyDirectoryTree -Path $targetPath -Root $Destination
+      Initialize-ExtractDirectory -Path $targetPath
       return
     }
     $parent = Split-Path -Path $targetPath -Parent
-    Ensure-AdminOnlyDirectoryTree -Path $parent -Root $Destination
+    Initialize-ExtractDirectory -Path $parent
     $entryStream = $EntryInfo.Entry.Open()
     try {
       $output = [System.IO.File]::Open($targetPath, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
@@ -122,13 +122,13 @@ function Ensure-ExtractedWorkDir {
       throw "ZIP archive exceeds $maxArchiveBytes bytes."
     }
     Test-NoReparsePointAncestor -Path $zipItem.FullName
-    Initialize-TrustedExtractRoot -Path $ExtractRoot
+    Initialize-ExtractDirectory -Path $ExtractRoot
     Add-Type -AssemblyName System.IO.Compression -ErrorAction Stop
     Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop
     $archiveHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zipItem.FullName -ErrorAction Stop).Hash.Substring(0, 16).ToLowerInvariant()
     $safeBaseName = ($zipItem.BaseName -replace '[^A-Za-z0-9._-]', '_')
     $dest = Join-Path $ExtractRoot ("{0}-{1}-{2}" -f $safeBaseName, $archiveHash, [guid]::NewGuid().ToString('N'))
-    New-AdminOnlyDirectory -Path $dest
+    Initialize-ExtractDirectory -Path $dest
     Test-NoReparsePointAncestor -Path $dest
     Open-ValidatedArchive -ZipItem $zipItem -Destination $dest -EntryCountLimit $maxEntries -EntryLimit $maxEntryBytes -TotalLimit $maxTotalBytes -RatioLimit $maxCompressionRatio
     return $dest
@@ -158,107 +158,11 @@ function Test-NoReparsePointAncestor {
     $current = $parent
   }
 }
-function New-AdminOnlyDirectorySecurity {
-  [CmdletBinding()]
-  param()
-  $security = New-Object System.Security.AccessControl.DirectorySecurity
-  $security.SetAccessRuleProtection($true, $false)
-  $administrators = New-Object -TypeName System.Security.Principal.SecurityIdentifier -ArgumentList 'S-1-5-32-544'
-  $security.SetOwner($administrators)
-  $inheritance = [System.Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
-  $propagation = [System.Security.AccessControl.PropagationFlags]::None
-  foreach ($sidValue in @('S-1-5-18', 'S-1-5-32-544')) {
-    $sid = New-Object -TypeName System.Security.Principal.SecurityIdentifier -ArgumentList $sidValue
-    $rule = New-Object -TypeName System.Security.AccessControl.FileSystemAccessRule -ArgumentList @($sid, [System.Security.AccessControl.FileSystemRights]::FullControl, $inheritance, $propagation, [System.Security.AccessControl.AccessControlType]::Allow)
-    [void]$security.AddAccessRule($rule)
-  }
-  return $security
-}
-function New-AdminOnlyDirectory {
-  [CmdletBinding()]
-  param([Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Path)
-  if ($PSVersionTable.PSEdition -eq 'Core' -and -not $IsWindows) {
-    [System.IO.Directory]::CreateDirectory($Path) | Out-Null
-    return
-  }
-  $security = New-AdminOnlyDirectorySecurity
-  if ($PSVersionTable.PSEdition -eq 'Desktop') {
-    [System.IO.Directory]::CreateDirectory($Path, $security) | Out-Null
-  } else {
-    [System.IO.FileSystemAclExtensions]::CreateDirectory($security, $Path) | Out-Null
-  }
-  $directory = New-Object System.IO.DirectoryInfo -ArgumentList $Path
-  Assert-TrustedWindowsPathAcl -Path $directory.FullName | Out-Null
-}
-# Creates missing root components one at a time with protected ACLs, closing the
-# create-before-protect window on privileged Windows extraction paths.
-function Initialize-TrustedExtractRoot {
+function Initialize-ExtractDirectory {
   [CmdletBinding()]
   param([Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Path)
 
-  function Assert-ExistingTrustedExtractAncestor {
-    param([string]$Ancestor)
-    $existing = Get-Item -LiteralPath $Ancestor -Force -ErrorAction Stop
-    if (-not $existing.PSIsContainer -or ($existing.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
-      throw 'Extraction root ancestor is not a regular directory.'
-    }
-    Test-NoReparsePointAncestor -Path $existing.FullName
-  }
-
-  $fullPath = [System.IO.Path]::GetFullPath($Path)
-  if ($PSVersionTable.PSEdition -eq 'Core' -and -not $IsWindows) {
-    [System.IO.Directory]::CreateDirectory($fullPath) | Out-Null
-    Test-NoReparsePointAncestor -Path $fullPath
-    return
-  }
-  $missing = New-Object System.Collections.Generic.List[string]
-  $current = $fullPath
-  while (-not (Test-Path -LiteralPath $current)) {
-    [void]$missing.Add($current)
-    $parent = Split-Path -Path $current -Parent
-    if ([string]::IsNullOrWhiteSpace($parent) -or $parent -eq $current) { throw 'Extraction root has no existing trusted ancestor.' }
-    $current = $parent
-  }
-  Assert-ExistingTrustedExtractAncestor -Ancestor $current
-  for ($i = $missing.Count - 1; $i -ge 0; $i--) {
-    New-AdminOnlyDirectory -Path $missing[$i]
-    Test-NoReparsePointAncestor -Path $missing[$i]
-    Assert-TrustedWindowsPathAcl -Path $missing[$i] -CheckAncestors | Out-Null
-  }
-  Test-NoReparsePointAncestor -Path $fullPath
-  Assert-TrustedWindowsPathAcl -Path $fullPath -CheckAncestors | Out-Null
-}
-
-function Ensure-AdminOnlyDirectoryTree {
-  [CmdletBinding()]
-  param([Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Path, [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Root)
-
-  function Assert-SafeExistingExtractionDirectory {
-    param([string]$Directory)
-    $item = Get-Item -LiteralPath $Directory -Force -ErrorAction Stop
-    if (-not $item.PSIsContainer -or ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
-      throw 'Extraction directory contains an unsafe path component.'
-    }
-    Assert-TrustedWindowsPathAcl -Path $item.FullName | Out-Null
-  }
-
-  $pathFull = [System.IO.Path]::GetFullPath($Path)
-  $rootFull = [System.IO.Path]::GetFullPath($Root)
-  if (-not (Test-PathUnderRoot -Path $pathFull -Root $rootFull)) { throw 'Extraction directory escaped its trusted root.' }
-  if ($PSVersionTable.PSEdition -eq 'Core' -and -not $IsWindows) {
-    [System.IO.Directory]::CreateDirectory($pathFull) | Out-Null
-    Test-NoReparsePointAncestor -Path $pathFull
-    return
-  }
-  Test-NoReparsePointAncestor -Path $rootFull
-  Assert-TrustedWindowsPathAcl -Path $rootFull | Out-Null
-  $relative = $pathFull.Substring($rootFull.Length).TrimStart([char[]]@([char]'/', [char]92))
-  $current = $rootFull
-  foreach ($segment in @($relative -split '[/\]' | Where-Object { $_ })) {
-    $current = Join-Path $current $segment
-    if (Test-Path -LiteralPath $current) { Assert-SafeExistingExtractionDirectory -Directory $current }
-    else { New-AdminOnlyDirectory -Path $current }
-  }
+  [void](Initialize-ProtectedDirectory -Path $Path -Base (Get-SupportBundleCommonDataPath))
 }
 
 # Canonicalizes and bounds all entries before extraction so collisions, zip-slip,
@@ -309,6 +213,13 @@ function Get-ValidatedZipEntries {
     if ($Entry.Length -gt $EntryLimit) { throw "ZIP entry exceeds $EntryLimit bytes: $Canonical" }
     $Total.Value += $Entry.Length
     if ($Total.Value -gt $TotalLimit) { throw "ZIP uncompressed content exceeds $TotalLimit bytes." }
+    Assert-ZipCompressionRatio -Entry $Entry -Canonical $Canonical -RatioLimit $RatioLimit
+  }
+
+  function Assert-ZipCompressionRatio {
+    param($Entry, [string]$Canonical, [Int32]$RatioLimit)
+    # Nearly empty event logs are mostly zero bytes and compress far beyond the ratio.
+    if ($Entry.Length -le 10MB) { return }
     $invalidRatio = ($Entry.CompressedLength -eq 0 -and $Entry.Length -gt 0) -or ($Entry.CompressedLength -gt 0 -and ($Entry.Length / [double]$Entry.CompressedLength) -gt $RatioLimit)
     if ($invalidRatio) { throw "ZIP compression ratio exceeds $RatioLimit`:1: $Canonical" }
   }

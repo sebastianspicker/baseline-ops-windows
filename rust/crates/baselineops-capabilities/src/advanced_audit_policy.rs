@@ -1,4 +1,4 @@
-//! Pure parsing and evaluation for bounded Advanced Audit Policy evidence.
+//! Pure evaluation of bounded Advanced Audit Policy evidence.
 
 use crate::{Observation, PolicyFinding};
 use baselineops_domain::{FindingStatus, JsonMap, Severity};
@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Maximum retained subcategories from one `auditpol` report.
+/// Maximum retained subcategories from one policy query.
 pub const MAX_AUDIT_SUBCATEGORIES: usize = 128;
 
 /// Desired success/failure flags for one canonical subcategory GUID.
@@ -29,7 +29,7 @@ pub struct AdvancedAuditPolicy {
     pub desired: Vec<DesiredAuditSubcategory>,
 }
 
-/// One parsed `auditpol /r` row.
+/// One observed audit subcategory.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub struct AuditSubcategoryObservation {
@@ -47,7 +47,7 @@ pub struct AuditSubcategoryObservation {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub struct AdvancedAuditObservation {
-    /// Complete bounded CSV parse or typed failure state.
+    /// Complete bounded policy query or typed failure state.
     pub subcategories: Observation<Vec<AuditSubcategoryObservation>>,
 }
 
@@ -84,63 +84,6 @@ pub fn validate_advanced_audit_policy(policy: &AdvancedAuditPolicy) -> Result<()
     Ok(())
 }
 
-/// Parse the fixed six-column `auditpol /get /category:* /r` report shape.
-#[must_use]
-pub fn parse_auditpol_csv(text: &str) -> Observation<Vec<AuditSubcategoryObservation>> {
-    if !auditpol_input_is_bounded(text) {
-        return Observation::Unparsed;
-    }
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let mut reader = csv::ReaderBuilder::new()
-        .flexible(false)
-        .from_reader(text.as_bytes());
-    let Ok(headers) = reader.headers() else {
-        return Observation::Unparsed;
-    };
-    if headers.len() != 6 {
-        return Observation::Unparsed;
-    }
-    let mut rows = Vec::new();
-    let mut guids = BTreeSet::new();
-    for row in reader.records() {
-        let Ok(row) = row else {
-            return Observation::Unparsed;
-        };
-        if row.len() != 6 || rows.len() == MAX_AUDIT_SUBCATEGORIES {
-            return Observation::Truncated;
-        }
-        let Some(parsed) = parse_auditpol_row(&row, &mut guids) else {
-            return Observation::Unparsed;
-        };
-        rows.push(parsed);
-    }
-    if rows.len() < 10 {
-        Observation::Unparsed
-    } else {
-        Observation::Present(rows)
-    }
-}
-
-const fn auditpol_input_is_bounded(text: &str) -> bool {
-    !text.is_empty() && text.len() <= 1024 * 1024
-}
-
-fn parse_auditpol_row(
-    row: &csv::StringRecord,
-    guids: &mut BTreeSet<String>,
-) -> Option<AuditSubcategoryObservation> {
-    let guid = normalize_guid(&row[3])?;
-    let (success, failure) = parse_setting(&row[4])?;
-    (!row[2].trim().is_empty() && guids.insert(guid.clone())).then_some(
-        AuditSubcategoryObservation {
-            display_name: row[2].trim().into(),
-            guid,
-            success,
-            failure,
-        },
-    )
-}
-
 /// Evaluate current evidence against caller-supplied or built-in GUID policy.
 #[must_use]
 pub fn evaluate_advanced_audit(
@@ -154,7 +97,10 @@ pub fn evaluate_advanced_audit(
     };
     let mut findings = Vec::new();
     match &observation.subcategories {
-        Observation::Present(rows) => evaluate_rows(rows, &desired, &mut findings),
+        Observation::Present(rows) => {
+            evaluate_rows(rows, &desired, &mut findings);
+            evaluate_required(rows, &desired, &mut findings);
+        }
         _ => findings.push(finding(
             "AUD-EvidenceIncomplete",
             FindingStatus::Fail,
@@ -210,6 +156,68 @@ fn evaluate_rows(
     }
 }
 
+/// Logon, Kerberos, and audit-policy-change events must be recorded whatever the list says.
+fn evaluate_required(
+    rows: &[AuditSubcategoryObservation],
+    desired: &[DesiredAuditSubcategory],
+    findings: &mut Vec<PolicyFinding>,
+) {
+    for (guid, code, severity, label) in [
+        (
+            "0cce9215-69ae-11d9-bed3-505054503030",
+            "AUD-LogonOff",
+            Severity::High,
+            "Logon",
+        ),
+        (
+            "0cce9240-69ae-11d9-bed3-505054503030",
+            "AUD-KerberosOff",
+            Severity::Medium,
+            "Kerberos Service Ticket Operations",
+        ),
+        (
+            "0cce922f-69ae-11d9-bed3-505054503030",
+            "AUD-PolicyChangeOff",
+            Severity::Low,
+            "Audit Policy Change",
+        ),
+    ] {
+        match rows.iter().find(|row| row.guid == guid) {
+            Some(row) if !row.success && !row.failure => findings.push(required_finding(
+                code,
+                severity,
+                format!("{label} auditing is disabled (No Auditing)."),
+                guid,
+            )),
+            // A listed subcategory is already reported as absent.
+            None if desired.iter().all(|entry| entry.guid != guid) => {
+                findings.push(required_finding(
+                    "AUD-RequiredNotFound",
+                    Severity::High,
+                    format!("Required audit subcategory {label} is absent."),
+                    guid,
+                ));
+            }
+            _ => {}
+        }
+    }
+}
+
+fn required_finding(
+    code: &'static str,
+    severity: Severity,
+    message: String,
+    guid: &str,
+) -> PolicyFinding {
+    PolicyFinding {
+        code,
+        status: FindingStatus::Fail,
+        severity,
+        message,
+        evidence: JsonMap::from([("subcategory_guid".into(), json!(guid))]),
+    }
+}
+
 fn built_in_desired() -> Vec<DesiredAuditSubcategory> {
     [
         ("0cce9215-69ae-11d9-bed3-505054503030", true, true),
@@ -225,22 +233,6 @@ fn built_in_desired() -> Vec<DesiredAuditSubcategory> {
         failure,
     })
     .collect()
-}
-
-fn parse_setting(value: &str) -> Option<(bool, bool)> {
-    match value.trim() {
-        "Success and Failure" => Some((true, true)),
-        "Success" => Some((true, false)),
-        "Failure" => Some((false, true)),
-        "No Auditing" => Some((false, false)),
-        _ => None,
-    }
-}
-
-fn normalize_guid(value: &str) -> Option<String> {
-    let value = value.trim().trim_start_matches('{').trim_end_matches('}');
-    let normalized = value.to_ascii_lowercase();
-    canonical_guid(&normalized).then_some(normalized)
 }
 
 fn canonical_guid(value: &str) -> bool {
@@ -269,28 +261,46 @@ fn finding(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fmt::Write as _;
 
-    fn fixture(setting: &str) -> String {
-        let mut text =
-            "Machine,Target,Subcategory,Subcategory GUID,Inclusion,Exclusion\n".to_owned();
-        for index in 0..10 {
-            let guid = format!("0cce92{index:02x}-69ae-11d9-bed3-505054503030");
-            writeln!(text, "HOST,System,Item {index},{{{guid}}},{setting},")
-                .expect("write fixture");
-        }
-        text
-    }
+    const LOGON: &str = "0cce9215-69ae-11d9-bed3-505054503030";
 
     #[test]
-    fn parser_is_bounded_and_fails_closed_on_localized_settings() {
-        assert!(matches!(
-            parse_auditpol_csv(&fixture("Success")),
-            Observation::Present(_)
-        ));
+    fn required_subcategories_are_checked_beside_a_custom_list() {
+        let row = |guid: &str, on: bool| AuditSubcategoryObservation {
+            display_name: "Fixture".into(),
+            guid: guid.into(),
+            success: on,
+            failure: on,
+        };
+        let policy = AdvancedAuditPolicy {
+            desired: vec![DesiredAuditSubcategory {
+                guid: "0cce921b-69ae-11d9-bed3-505054503030".into(),
+                success: true,
+                failure: true,
+            }],
+        };
+        let audit = evaluate_advanced_audit(
+            AdvancedAuditObservation {
+                subcategories: Observation::Present(vec![
+                    row("0cce921b-69ae-11d9-bed3-505054503030", true),
+                    row(LOGON, false),
+                    row("0cce9240-69ae-11d9-bed3-505054503030", false),
+                ]),
+            },
+            &policy,
+        );
+        let found = audit
+            .findings
+            .iter()
+            .map(|finding| (finding.code, finding.severity))
+            .collect::<Vec<_>>();
         assert_eq!(
-            parse_auditpol_csv(&fixture("Erfolg")),
-            Observation::Unparsed
+            found,
+            [
+                ("AUD-LogonOff", Severity::High),
+                ("AUD-KerberosOff", Severity::Medium),
+                ("AUD-RequiredNotFound", Severity::High),
+            ]
         );
     }
 

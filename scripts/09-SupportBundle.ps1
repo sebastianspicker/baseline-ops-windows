@@ -17,7 +17,7 @@
 
   Output streams are separated by design:
   - Console: status, separators, and colored messages are written via Write-UiLine or Write-Information.
-  - Pipeline: only structured objects are emitted, and only when -EmitObject is specified (enables clean Export-Csv/ConvertTo-Json/Where-Object usage).
+  - Pipeline: one result object is emitted, and only when -PassThru is specified.
 
 .PARAMETER Force
   Bypasses the registry trigger and runs the bundle creation immediately.
@@ -29,7 +29,7 @@
 
 .PARAMETER IncludeSecurity
   Includes the Security event log in the export list.
-  This typically requires elevated execution; if not elevated, the script records a note and skips Security.
+  This typically requires elevated execution; if not elevated, the script skips Security and reports it.
 
 .PARAMETER IncludeDefenderSupport
   Collects additional Microsoft Defender diagnostics.
@@ -40,8 +40,7 @@
   The value is stored in the summary object and summary JSON for traceability.
 
 .PARAMETER EmitObject
-  When set, emits exactly one structured summary object to the pipeline at the end of the run.
-  If not set (default), nothing is emitted to the pipeline (console-only run).
+  Has no effect; the name is kept for compatibility. Use -PassThru to receive the result object.
 
 .PARAMETER UseInformationStream
   When set, writes console UI to the Information stream instead of using Write-UiLine.
@@ -75,9 +74,7 @@
 .OUTPUTS
   By default, the script writes no objects to the pipeline.
 
-  If -EmitObject is specified:
-  - System.Management.Automation.PSCustomObject (Summary)
-    Properties include:
+  With -PassThru it returns one v2 result object. Its Summary includes:
     - Hostname, Time, User, Admin
     - DaysBack, IncludeSec, IncludeDef
     - ConfigPath, ProofDir, Reason
@@ -89,7 +86,9 @@
   - When -Force is NOT used, the script reads
     HKLM:\SOFTWARE\BaselineOps\SupportBundle for a Request flag.
   - If Request is not set, the script exits early and still prints a console summary.
-  - When a bundle is successfully created, the script attempts to reset the trigger flag and writes last bundle metadata.
+  - When a bundle is successfully created, the script resets the trigger flag (also in Audit) and writes last bundle metadata.
+    Other values of the key are kept. A failed reset is reported.
+  - With -WhatIf nothing is collected and the request stays pending.
 
   Bundle layout (high level):
   - <WorkDir>\eventlogs\        Exported .evtx and/or fallback .csv/.txt logs
@@ -116,13 +115,13 @@
   .\09-SupportBundle.ps1 -Force -Days 3 -IncludeSecurity
 
 .EXAMPLE
-  # Collect bundle including Defender diagnostics and emit a structured summary object
-  $summary = .\09-SupportBundle.ps1 -Force -IncludeDefenderSupport -EmitObject
-  $summary.Records | Where-Object { -not $_.Ok } | Export-Csv .\SupportBundleErrors.csv -NoTypeInformation
+  # Collect bundle including Defender diagnostics and list failed steps
+  $result = .\09-SupportBundle.ps1 -Force -IncludeDefenderSupport -PassThru
+  $result.Summary.Records | Where-Object { -not $_.Ok } | Export-Csv .\SupportBundleErrors.csv -NoTypeInformation
 
 .EXAMPLE
-  # Emit summary as JSON for automation pipelines
-  .\09-SupportBundle.ps1 -Force -EmitObject | ConvertTo-Json -Depth 10
+  # Emit the result as JSON for automation pipelines
+  .\09-SupportBundle.ps1 -Force -PassThru | ConvertTo-Json -Depth 10
 
 #>
 
@@ -163,6 +162,7 @@ Import-Module (Join-Path $script:LibPath 'EventLog.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'External.psm1') -Force -DisableNameChecking
 Import-Module (Join-Path $script:LibPath 'Validation.psm1') -Force
 Import-Module (Join-Path $script:LibPath Serialization.psm1) -Force
+Import-Module (Join-Path $script:LibPath 'Results.psm1') -Force
 . (Join-Path $PSScriptRoot 'internal/09-SupportBundle.helpers.ps1')
 . (Join-Path $PSScriptRoot 'internal/09-SupportBundle.runtime.ps1')
 
@@ -180,8 +180,7 @@ $script:EventSource = 'SupportBundle'
 # -------------------- Main --------------------
 $runState = Invoke-NewSupportBundleRun -BoundParameters $PSBoundParameters
 $resultToken = $runState.ResultToken
-$findings = @($runState.FailedRecords | ForEach-Object { SB_NewRecordFinding -Record $_ })
-$v2Result = Get-V2ResultObject -ScriptName '09-SupportBundle.ps1' -Mode $Mode -Result $resultToken -Findings $findings -Summary $runState.Summary -Metadata @{}
+$v2Result = Get-V2ResultObject -ScriptName '09-SupportBundle.ps1' -Mode $Mode -Result $resultToken -Findings $runState.Findings -Summary $runState.Summary -Metadata @{}
 Write-ResultObject -ResultObject $v2Result -OutputFormat $OutputFormat -OutputPath $OutputPath
 if ($PassThru) { $v2Result }
 exit (Get-V2ExitCode -Result $resultToken)

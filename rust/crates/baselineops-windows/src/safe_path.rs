@@ -37,9 +37,14 @@ impl PathPolicy {
     ///
     /// # Errors
     ///
-    /// Returns an error when the root cannot be canonicalized or is not a directory.
+    /// Returns an error when the root is a network or device path, cannot be canonicalized,
+    /// or is not a directory.
     pub fn new(root: impl AsRef<Path>) -> Result<Self, PlatformError> {
+        // Before the first file access, because that would already contact the server.
+        resolve::reject_unc(root.as_ref())?;
         let root = fs::canonicalize(root.as_ref())?;
+        // A mapped network drive shows its server only now.
+        resolve::reject_unc(&root)?;
         if !root.is_dir() {
             return Err(PlatformError::UntrustedPath {
                 path: root,
@@ -375,10 +380,17 @@ pub fn atomic_write(path: impl AsRef<Path>, bytes: &[u8]) -> Result<(), Platform
 }
 
 fn atomic_paths(path: &Path) -> Result<(PathBuf, PathBuf), PlatformError> {
-    let parent = path.parent().ok_or_else(|| PlatformError::UntrustedPath {
-        path: path.to_path_buf(),
-        reason: "output has no parent".into(),
-    })?;
+    let parent = match path.parent() {
+        // A bare file name belongs to the current directory.
+        Some(parent) if parent.as_os_str().is_empty() => Path::new("."),
+        Some(parent) => parent,
+        None => {
+            return Err(PlatformError::UntrustedPath {
+                path: path.to_path_buf(),
+                reason: "output has no parent".into(),
+            });
+        }
+    };
     let name =
         path.file_name()
             .and_then(OsStr::to_str)
@@ -403,7 +415,19 @@ fn write_and_replace(
     file.write_all(bytes)?;
     file.sync_all()?;
     fs::rename(temporary, path)?;
-    File::open(parent)?.sync_all()?;
+    sync_directory(parent)?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn sync_directory(directory: &Path) -> std::io::Result<()> {
+    File::open(directory)?.sync_all()
+}
+
+/// Windows cannot open a folder this way, and NTFS journals the rename itself.
+#[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)]
+fn sync_directory(_directory: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
@@ -419,123 +443,5 @@ fn atomic_options() -> OpenOptions {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn policy_rejects_parent_traversal() {
-        let root = tempfile::tempdir().expect("root");
-        let policy = PathPolicy::new(root.path()).expect("policy");
-        assert!(policy.existing_file("../escape.json").is_err());
-    }
-
-    #[test]
-    fn bounded_reader_rejects_oversized_input() {
-        let root = tempfile::tempdir().expect("root");
-        let path = root.path().join("large.json");
-        fs::write(&path, b"12345").expect("write");
-        assert!(matches!(
-            read_bounded_utf8(path, 4),
-            Err(PlatformError::InputTooLarge { .. })
-        ));
-    }
-
-    #[test]
-    fn retained_reader_uses_the_same_bounded_input_contract() {
-        let root = tempfile::tempdir().expect("root");
-        let path = root.path().join("profile.json");
-        fs::write(&path, br#"{"schema_version":"v3"}"#).expect("write");
-        assert_eq!(
-            read_bounded_utf8_no_follow(&path, 1024).expect("retained read"),
-            r#"{"schema_version":"v3"}"#
-        );
-        assert!(matches!(
-            read_bounded_utf8_no_follow(&path, 4),
-            Err(PlatformError::InputTooLarge { .. })
-        ));
-    }
-
-    #[test]
-    fn streamed_hash_matches_exact_bytes_and_size() {
-        let root = tempfile::tempdir().expect("root");
-        let path = root.path().join("resource.bin");
-        let bytes = vec![0x5a; HASH_BUFFER_BYTES * 2 + 17];
-        fs::write(&path, &bytes).expect("write");
-        let actual = hash_bounded_file_no_follow(&path, bytes.len() as u64).expect("hash");
-        assert_eq!(actual.digest, Sha256Digest::of_bytes(&bytes));
-        assert_eq!(actual.size_bytes, bytes.len() as u64);
-    }
-
-    #[test]
-    fn streamed_hash_accepts_exact_limit_and_rejects_one_more_byte() {
-        let root = tempfile::tempdir().expect("root");
-        let path = root.path().join("bounded.bin");
-        fs::write(&path, b"12345").expect("write");
-        assert!(hash_bounded_file_no_follow(&path, 5).is_ok());
-        assert!(matches!(
-            hash_bounded_file_no_follow(&path, 4),
-            Err(PlatformError::InputTooLarge { limit: 4, .. })
-        ));
-    }
-
-    #[test]
-    fn streamed_hash_rejects_growth_after_handle_validation() {
-        let root = tempfile::tempdir().expect("root");
-        let path = root.path().join("growing.bin");
-        fs::write(&path, b"1234").expect("write");
-        let file = File::open(&path).expect("retained handle");
-        OpenOptions::new()
-            .append(true)
-            .open(&path)
-            .expect("append handle")
-            .write_all(b"5")
-            .expect("grow fixture");
-        assert!(matches!(
-            hash_bounded_file_from_handle(file, &path, 4),
-            Err(PlatformError::InputTooLarge { limit: 4, .. })
-        ));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn streamed_hash_does_not_follow_a_symbolic_link() {
-        use std::os::unix::fs::symlink;
-
-        let root = tempfile::tempdir().expect("root");
-        let target = root.path().join("target.bin");
-        let link = root.path().join("link.bin");
-        fs::write(&target, b"fixture").expect("write target");
-        symlink(&target, &link).expect("create link");
-        assert!(matches!(
-            hash_bounded_file_no_follow(link, 1024),
-            Err(PlatformError::UntrustedPath { .. })
-        ));
-    }
-
-    #[test]
-    fn retained_identity_rejects_a_final_handle_path_that_changed() {
-        assert!(
-            validate_retained_identity(
-                Path::new(r"C:\trusted\profile.json"),
-                Path::new(r"\\?\C:\escaped\profile.json"),
-            )
-            .is_err()
-        );
-        assert!(
-            validate_retained_identity(
-                Path::new(r"C:\trusted\profile.json"),
-                Path::new(r"\\?\C:\trusted\profile.json"),
-            )
-            .is_ok()
-        );
-    }
-
-    #[test]
-    fn atomic_write_replaces_the_complete_file() {
-        let root = tempfile::tempdir().expect("root");
-        let path = root.path().join("result.json");
-        atomic_write(&path, b"first").expect("first");
-        atomic_write(&path, b"second").expect("second");
-        assert_eq!(fs::read(path).expect("read"), b"second");
-    }
-}
+#[path = "safe_path_tests.rs"]
+mod tests;

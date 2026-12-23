@@ -1,13 +1,16 @@
+use super::catalog;
 use super::signer::{canonical_x500_subject, verify_certificate_identity};
 use crate::{PlatformError, SignerSpkiSha256};
+use std::marker::PhantomData;
 use std::mem::size_of;
 use std::path::Path;
-use windows::Win32::Foundation::{HANDLE, HWND};
+use windows::Win32::Foundation::{HANDLE, HWND, TRUST_E_NOSIGNATURE};
 use windows::Win32::Security::WinTrust::{
-    WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_DATA_0, WINTRUST_FILE_INFO,
-    WTD_CHOICE_FILE, WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT, WTD_REVOKE_WHOLECHAIN,
-    WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY, WTD_UI_NONE, WTD_UICONTEXT_EXECUTE,
-    WTHelperGetProvSignerFromChain, WTHelperProvDataFromStateData, WinVerifyTrust,
+    WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_CATALOG_INFO, WINTRUST_DATA, WINTRUST_DATA_0,
+    WINTRUST_DATA_UNION_CHOICE, WINTRUST_FILE_INFO, WTD_CHOICE_CATALOG, WTD_CHOICE_FILE,
+    WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT, WTD_REVOKE_WHOLECHAIN, WTD_STATEACTION_CLOSE,
+    WTD_STATEACTION_VERIFY, WTD_UI_NONE, WTD_UICONTEXT_EXECUTE, WTHelperGetProvSignerFromChain,
+    WTHelperProvDataFromStateData, WinVerifyTrust,
 };
 use windows::core::PCWSTR;
 
@@ -33,46 +36,88 @@ pub(super) fn verify(
     )
 }
 
+/// Verifies a Windows component: its embedded signature or, when it has none, the system
+/// catalog that lists its hash. The signer must be the same in both cases.
+pub(super) fn verify_system_component(
+    handle: HANDLE,
+    final_path: &Path,
+    expected_subject: &str,
+) -> Result<(), PlatformError> {
+    let path = wide_path(final_path)?;
+    let embedded = TrustVerification::open(TrustSubject::file(handle, &path));
+    if embedded.status != TRUST_E_NOSIGNATURE.0 {
+        return embedded.finish(expected_subject, None);
+    }
+    finish_verification(Ok(()), embedded.close())?;
+    catalog::verify_member(handle, &path, expected_subject)
+}
+
 fn verify_identity(
     handle: HANDLE,
     final_path: &Path,
     expected_subject: &str,
     expected_spki_sha256: Option<&SignerSpkiSha256>,
 ) -> Result<(), PlatformError> {
-    let mut verification = TrustVerification::open(handle, final_path)?;
-    let verification_result = verification.verify_signer(expected_subject, expected_spki_sha256);
-    // A VERIFY call must always be paired with exactly one CLOSE call, including
-    // a rejected verification whose state data cannot be inspected.
-    let close_status = verification.close();
-    finish_verification(verification_result, close_status)
+    let path = wide_path(final_path)?;
+    TrustVerification::open(TrustSubject::file(handle, &path))
+        .finish(expected_subject, expected_spki_sha256)
 }
 
-struct TrustVerification {
-    _path: Vec<u16>,
-    _file_info: Box<WINTRUST_FILE_INFO>,
+/// The object whose signature is checked. `WinVerifyTrust` keeps a pointer to it until the
+/// state is closed, so it lives in a box beside the state.
+pub(super) enum TrustSubject<'a> {
+    File(Box<WINTRUST_FILE_INFO>, PhantomData<&'a [u16]>),
+    CatalogMember(Box<WINTRUST_CATALOG_INFO>, PhantomData<&'a [u16]>),
+}
+
+impl<'a> TrustSubject<'a> {
+    fn file(handle: HANDLE, path: &'a [u16]) -> Self {
+        Self::File(
+            Box::new(WINTRUST_FILE_INFO {
+                cbStruct: u32::try_from(size_of::<WINTRUST_FILE_INFO>())
+                    .expect("WINTRUST_FILE_INFO size"),
+                pcwszFilePath: PCWSTR(path.as_ptr()),
+                hFile: handle,
+                pgKnownSubject: std::ptr::null_mut(),
+            }),
+            PhantomData,
+        )
+    }
+
+    fn choice(&mut self) -> (WINTRUST_DATA_UNION_CHOICE, WINTRUST_DATA_0) {
+        match self {
+            Self::File(info, _) => (
+                WTD_CHOICE_FILE,
+                WINTRUST_DATA_0 {
+                    pFile: &raw mut **info,
+                },
+            ),
+            Self::CatalogMember(info, _) => (
+                WTD_CHOICE_CATALOG,
+                WINTRUST_DATA_0 {
+                    pCatalog: &raw mut **info,
+                },
+            ),
+        }
+    }
+}
+
+pub(super) struct TrustVerification<'a> {
+    _subject: TrustSubject<'a>,
     action: windows::core::GUID,
     trust_data: WINTRUST_DATA,
     status: i32,
 }
 
-impl TrustVerification {
-    fn open(handle: HANDLE, final_path: &Path) -> Result<Self, PlatformError> {
-        let path = wide_path(final_path)?;
-        let mut file_info = Box::new(WINTRUST_FILE_INFO {
-            cbStruct: u32::try_from(size_of::<WINTRUST_FILE_INFO>())
-                .expect("WINTRUST_FILE_INFO size"),
-            pcwszFilePath: PCWSTR(path.as_ptr()),
-            hFile: handle,
-            pgKnownSubject: std::ptr::null_mut(),
-        });
+impl<'a> TrustVerification<'a> {
+    pub(super) fn open(mut subject: TrustSubject<'a>) -> Self {
+        let (choice, pointer) = subject.choice();
         let mut trust_data = WINTRUST_DATA {
             cbStruct: u32::try_from(size_of::<WINTRUST_DATA>()).expect("WINTRUST_DATA size"),
             dwUIChoice: WTD_UI_NONE,
             fdwRevocationChecks: WTD_REVOKE_WHOLECHAIN,
-            dwUnionChoice: WTD_CHOICE_FILE,
-            Anonymous: WINTRUST_DATA_0 {
-                pFile: &raw mut *file_info,
-            },
+            dwUnionChoice: choice,
+            Anonymous: pointer,
             dwStateAction: WTD_STATEACTION_VERIFY,
             dwProvFlags: WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT,
             dwUIContext: WTD_UICONTEXT_EXECUTE,
@@ -86,13 +131,23 @@ impl TrustVerification {
                 (&raw mut trust_data).cast(),
             )
         };
-        Ok(Self {
-            _path: path,
-            _file_info: file_info,
+        Self {
+            _subject: subject,
             action,
             trust_data,
             status,
-        })
+        }
+    }
+
+    pub(super) fn finish(
+        self,
+        expected_subject: &str,
+        expected_spki_sha256: Option<&SignerSpkiSha256>,
+    ) -> Result<(), PlatformError> {
+        let verification_result = self.verify_signer(expected_subject, expected_spki_sha256);
+        // A VERIFY call must always be paired with exactly one CLOSE call, including
+        // a rejected verification whose state data cannot be inspected.
+        finish_verification(verification_result, self.close())
     }
 
     fn verify_signer(
@@ -113,7 +168,7 @@ impl TrustVerification {
         }
     }
 
-    fn close(&mut self) -> i32 {
+    fn close(mut self) -> i32 {
         unsafe { close_state(&mut self.action, &mut self.trust_data) }
     }
 }

@@ -2,9 +2,12 @@ use crate::Roots;
 use anyhow::{Context, Result, bail};
 use baselineops_domain::{FindingV3, PlanV3, ProfileV3, ResultV3};
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::process::Command;
+
+const SHIPPED_PACKAGES: [&str; 3] = ["baselineops-cli", "baselineops-gui", "baselineops-worker"];
 
 pub(crate) fn generate(roots: &Roots) -> Result<()> {
     write_generated_schemas(roots)?;
@@ -35,7 +38,7 @@ pub(crate) fn generated_parity_summary(roots: &Roots) -> Result<String> {
         .as_array()
         .context("ledger entries must be an array")?;
     let mut output = String::from(
-        "# Human-readable capability parity summary\n\nThis table shows the Rust implementation status of the 52 numbered PowerShell capabilities. It excludes the `00-*` orchestration helpers and is generated from [`capability-parity.json`](capability-parity.json), which records the status and evidence for each capability.\n\nA capability marked `code_complete` can run Audit and Plan. Production Apply also requires reviewed Windows evidence, an `implemented` status, and permission compiled into the application.\n\n",
+        "# Human-readable capability parity summary\n\nThis table shows the Rust implementation status of the 52 numbered PowerShell capabilities. It excludes the `00-*` orchestration helpers and is generated from [`capability-parity.json`](capability-parity.json), which records the status and evidence for each capability.\n\nA capability marked `code_complete` runs Audit; `operation_status` in the ledger says whether it also has a Plan. Production Apply also requires reviewed Windows evidence, an `implemented` status, and permission compiled into the application.\n\n",
     );
     append_parity_totals(&mut output, summary)?;
     output.push_str(
@@ -118,9 +121,58 @@ fn schema_bytes(schema: &schemars::Schema) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Follows normal and build dependencies from the shipped executables, so that `xtask` and
+/// development-only packages do not appear as product components.
+fn shipped_package_ids(metadata: &Value) -> Result<BTreeSet<&str>> {
+    let nodes = metadata["resolve"]["nodes"]
+        .as_array()
+        .context("cargo metadata has no dependency graph")?;
+    let graph: BTreeMap<&str, &Value> = nodes
+        .iter()
+        .filter_map(|node| Some((node["id"].as_str()?, node)))
+        .collect();
+    let mut pending: Vec<&str> = metadata["packages"]
+        .as_array()
+        .context("cargo metadata packages are absent")?
+        .iter()
+        .filter(|package| {
+            package["name"]
+                .as_str()
+                .is_some_and(|name| SHIPPED_PACKAGES.contains(&name))
+        })
+        .filter_map(|package| package["id"].as_str())
+        .collect();
+    let mut shipped = BTreeSet::new();
+    while let Some(id) = pending.pop() {
+        if shipped.insert(id) {
+            pending.extend(shipped_dependencies(graph.get(id).copied()));
+        }
+    }
+    Ok(shipped)
+}
+
+fn shipped_dependencies(node: Option<&Value>) -> impl Iterator<Item = &str> {
+    node.and_then(|node| node["deps"].as_array())
+        .into_iter()
+        .flatten()
+        .filter(|dependency| {
+            dependency["dep_kinds"]
+                .as_array()
+                .is_some_and(|kinds| kinds.iter().any(|kind| kind["kind"] != "dev"))
+        })
+        .filter_map(|dependency| dependency["pkg"].as_str())
+}
+
 pub(crate) fn generate_sbom(roots: &Roots) -> Result<Vec<u8>> {
     let output = Command::new("cargo")
-        .args(["metadata", "--format-version", "1", "--locked"])
+        .args([
+            "metadata",
+            "--format-version",
+            "1",
+            "--locked",
+            "--filter-platform",
+            "x86_64-pc-windows-msvc",
+        ])
         .current_dir(&roots.rust)
         .output()?;
     if !output.status.success() {
@@ -130,10 +182,12 @@ pub(crate) fn generate_sbom(roots: &Roots) -> Result<Vec<u8>> {
         );
     }
     let metadata: Value = serde_json::from_slice(&output.stdout)?;
+    let shipped = shipped_package_ids(&metadata)?;
     let components = metadata["packages"]
         .as_array()
         .context("cargo metadata packages are absent")?
         .iter()
+        .filter(|package| package["id"].as_str().is_some_and(|id| shipped.contains(id)))
         .map(|package| {
             json!({
                 "type": "library",

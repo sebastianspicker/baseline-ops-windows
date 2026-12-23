@@ -2,12 +2,16 @@
 #requires -version 5.1
 <#
 .SYNOPSIS
-Triggers certificate autoenrollment, queries AutoEnrollment-related events, and reports expiring machine certificates.
+Reports certificate auto-enrollment errors and expiring or expired machine certificates; -Mode Remediate triggers auto-enrollment.
 
 .DESCRIPTION
 Output model (best practice):
 - Pipeline output: structured object(s) only (PSCustomObject) unless -Quiet is used.
 - Console output: formatted summary via Write-UiLine only, with no text written to the pipeline.
+
+Audit changes nothing. -Mode Remediate runs 'certutil -pulse', which can request and renew certificates, after a
+confirmation. Error events of the last hours, a log that cannot be read, and certificates that expire or have expired
+are findings. A certificate store that cannot be read ends as FAIL.
 
 .PARAMETER WarnDays
 Certificates expiring within <= WarnDays are reported.
@@ -20,25 +24,26 @@ Optional base file path for CSV export (suffixes _summary/_events/_expiring are 
 This destination must be supplied explicitly; JSON ExportPath is ignored.
 
 .PARAMETER ConfigPath
-Optional JSON config path supplied with $ConfigPath. If missing or invalid, built-in defaults are used.
+Optional JSON config path. Keys: WarnDays, HoursBack, RequirePrivateKey, IncludeExpired, LogName. The command line
+wins. A file that cannot be used (missing, empty, invalid, unusable value) ends the run as FAIL.
 
 .PARAMETER IncludeExpired
-Include already expired certificates.
+Report already expired certificates. This is the default; use -IncludeExpired:$false to leave them out.
 
 .PARAMETER RequirePrivateKey
 Only report certificates that have a private key (recommended).
 
 .PARAMETER NoPulse
-Skip 'certutil -pulse' (read-only health check mode).
+Never run 'certutil -pulse'. -NoPulse:$false in Audit mode gives a finding, because Audit does not run it.
 
 .PARAMETER NoConsoleSummary
 Do not print the console summary block.
 
 .PARAMETER Quiet
-Do not write the result object to the success output stream (console summary still shown unless suppressed).
+Suppress console output.
 
 .PARAMETER Mode
-  Execution mode. 'Audit' reports only; 'Remediate' applies changes.
+  Execution mode. 'Audit' reports only; 'Remediate' also triggers auto-enrollment.
 
 .PARAMETER OutputFormat
   Output format: Console, Json, Csv, or None.
@@ -102,8 +107,19 @@ function Initialize-Capability24Runtime {
   param($EntryBoundParameters)
   $RunState = @{
     ExportPath = $ExportPath
-    IncludeExpired = $IncludeExpired
+    IncludeExpired = [bool]$IncludeExpired
     RequirePrivateKey = $RequirePrivateKey
+    WarnDays = $WarnDays
+    HoursBack = $HoursBack
+    Mode = $Mode
+    NoPulse = [bool]$NoPulse
+    PulseRequested = ($EntryBoundParameters.ContainsKey('NoPulse') -and -not $NoPulse)
+    failed = $false
+    autoEnrollTriggered = $false
+    autoEnrollError = $null
+    certReadError = $null
+    certOut = @()
+    result = $null
   }
 Import-Module (Join-Path $script:LibPath 'Output.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'Common.psm1') -Force -DisableNameChecking
@@ -111,6 +127,7 @@ Import-Module (Join-Path $script:LibPath 'JsonCatalog.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'Results.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'External.psm1') -Force -DisableNameChecking
 Import-Module (Join-Path $script:LibPath Serialization.psm1) -Force
+. (Join-Path $PSScriptRoot 'internal/24-Cert-AutoEnrollment-Health.helpers.ps1')
 
 
 Set-StrictMode -Version Latest
@@ -142,131 +159,18 @@ if (-not $RunState.isWindowsHost) {
 
 $script:Findings = Get-FindingsList
 
-function Get-ConfigValueInt {
-  param(
-    $ConfigObject,
-    [string]$Name,
-    [int]$DefaultValue,
-    [int]$Min,
-    [int]$Max
-  )
-
-  if ($null -eq $ConfigObject) { return $DefaultValue }
-
-  $val = $null
-  try { $val = $ConfigObject.$Name } catch { $val = $null }
-  if ($null -eq $val) { return $DefaultValue }
-
-  $intVal = $null
-  if ([int]::TryParse([string]$val, [ref]$intVal)) {
-    if ($intVal -lt $Min) { return $Min }
-    if ($intVal -gt $Max) { return $Max }
-    return $intVal
-  }
-
-  $DefaultValue
-}
-
-function Get-ConfigValueString {
-  param(
-    $ConfigObject,
-    [string]$Name,
-    [string]$DefaultValue
-  )
-
-  if ($null -eq $ConfigObject) { return $DefaultValue }
-
-  $val = $null
-  try { $val = $ConfigObject.$Name } catch { $val = $null }
-  if ([string]::IsNullOrWhiteSpace([string]$val)) { return $DefaultValue }
-  [string]$val
-}
-
-function Get-ConfigValueBool {
-  param(
-    $ConfigObject,
-    [string]$Name,
-    [bool]$DefaultValue
-  )
-
-  if ($null -eq $ConfigObject) { return $DefaultValue }
-
-  $val = $null
-  try { $val = $ConfigObject.$Name } catch { $val = $null }
-  if ($null -eq $val) { return $DefaultValue }
-
-  if ($val -is [bool]) { return [bool]$val }
-
-  $s = ([string]$val).Trim()
-  switch -Regex ($s.ToLowerInvariant()) {
-    '^(1|true|yes|y)$' { $true; break }
-    '^(0|false|no|n)$' { $false; break }
-    default { $DefaultValue; break }
-  }
-}
-
-function Get-AutoEnrollEvents {
-  param(
-    [Parameter(Mandatory)][DateTime]$StartTime,
-    [Parameter(Mandatory)][string]$OperationalLogName
-  )
-
-  $out = [pscustomobject]@{
-    Mode                 = $null
-    LogNameUsed          = $null
-    OperationalAvailable = $true
-    Error                = $null
-    Events               = @()
-  }
-
-  try {
-    $ev = Get-WinEvent -FilterHashtable @{ LogName = $OperationalLogName; StartTime = $StartTime } -ErrorAction Stop
-    $out.Mode = 'Operational'
-    $out.LogNameUsed = $OperationalLogName
-    $out.Events = $ev
-    return $out
-  } catch {
-    $out.OperationalAvailable = $false
-    $out.Error = $_.Exception.Message
-  }
-
-  try {
-    $providers = @(
-      'Microsoft-Windows-CertificateServicesClient-AutoEnrollment',
-      'Microsoft-Windows-CertificateServicesClient-CertEnroll',
-      'Microsoft-Windows-CertificateServicesClient'
-    )
-
-    $evAll = @()
-    foreach ($p in $providers) {
-      try {
-        $evAll += Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = $p; StartTime = $StartTime } -ErrorAction Stop
-      } catch {
-        Write-Verbose ("Certificate auto-enrollment event provider query failed for '{0}': {1}" -f $p,$_.Exception.Message)
-      }
-    }
-
-    $out.Mode = 'ApplicationFallback'
-    $out.LogNameUsed = 'Application'
-    $out.Events = $evAll
-    return $out
-  } catch {
-    $out.Mode = 'None'
-    $out.LogNameUsed = $null
-    $out.Events = @()
-    if ($out.Error) { $out.Error = $out.Error + " | Fallback failed: " + $_.Exception.Message }
-    else { $out.Error = $_.Exception.Message }
-    return $out
-  }
-}
-
 function Get-HealthStatus {
   param([Parameter(Mandatory)]$ResultObject)
 
-  if ($ResultObject.CertificateReadError) { return 'Error' }
-  if ($ResultObject.EventQueryMode -eq 'None') { return 'Error' }
-  if (-not $ResultObject.NoPulse -and -not $ResultObject.AutoEnrollmentTriggered) { return 'Warning' }
-  if ($ResultObject.ExpiringCertsFound -gt 0) { return 'Warning' }
+  if ($ResultObject.CertificateReadError -or $ResultObject.EventQueryMode -eq 'None') { return 'Error' }
+  $errorEvents = $ResultObject.PSObject.Properties['ErrorEventsFound']
+  $signals = @(
+    (-not $ResultObject.NoPulse -and $ResultObject.AutoEnrollmentError)
+    ($ResultObject.ExpiringCertsFound -gt 0)
+    [bool]$ResultObject.EventQueryError
+    ($errorEvents -and $errorEvents.Value -gt 0)
+  )
+  if ($signals -contains $true) { return 'Warning' }
 
   'OK'
 }
@@ -309,19 +213,19 @@ $status = Get-HealthStatus -ResultObject $RunState.ResultObject
   Write-UiLine ('-' * 40) -ForegroundColor DarkGray
 }
 
+function Write-CertPulseSummary {
+  param([Parameter(Mandatory)]$ResultObject)
+
+  if ($ResultObject.NoPulse) { Write-KeyValue -Key 'Pulse' -Value 'Skipped (NoPulse)' -ValueColor DarkGray; return }
+  if (-not $ResultObject.AutoEnrollmentTriggered -and -not $ResultObject.AutoEnrollmentError) { Write-KeyValue -Key 'Pulse' -Value 'Not run' -ValueColor DarkGray; return }
+  $pulseColor = if ($ResultObject.AutoEnrollmentTriggered) { 'Green' } else { 'Red' }
+  Write-KeyValue -Key 'PulseTriggered' -Value ([string]$ResultObject.AutoEnrollmentTriggered) -ValueColor $pulseColor
+  if ($ResultObject.AutoEnrollmentError) { Write-KeyValue -Key 'PulseError' -Value $ResultObject.AutoEnrollmentError -ValueColor Red }
+}
+
 function Show-ConsoleSummarySection02 {
   param([hashtable]$RunState)
-if ($RunState.ResultObject.NoPulse) {
-    Write-KeyValue -Key 'Pulse' -Value 'Skipped (NoPulse)' -ValueColor DarkGray
-  } else {
-    $pulseColor = 'Red'
-    if ($RunState.ResultObject.AutoEnrollmentTriggered) { $pulseColor = 'Green' }
-    Write-KeyValue -Key 'PulseTriggered' -Value ([string]$RunState.ResultObject.AutoEnrollmentTriggered) -ValueColor $pulseColor
-
-    if ($RunState.ResultObject.AutoEnrollmentError) {
-      Write-KeyValue -Key 'PulseError' -Value $RunState.ResultObject.AutoEnrollmentError -ValueColor Red
-    }
-  }
+  Write-CertPulseSummary -ResultObject $RunState.ResultObject
 
   Write-UiLine ""
   Write-UiLine "Event Log" -ForegroundColor Cyan
@@ -387,132 +291,73 @@ function Show-ConsoleSummary {
     . Show-ConsoleSummarySection03 -RunState $RunState
 }
 
-# Defaults + optional JSON config
-function Invoke-Capability24MainPhase01 {
-  param([hashtable]$RunState)
-  $defaults = [pscustomobject]@{
-    WarnDays          = 30
-    HoursBack         = 24
-    RequirePrivateKey = $true
-    IncludeExpired    = $false
-    ExportPath        = $null
-    LogName           = 'Microsoft-Windows-CertificateServicesClient-AutoEnrollment/Operational'
-  }
+# Defaults + optional JSON config; the command line wins.
+function Set-Capability24Settings {
+  param($EntryBoundParameters, [hashtable]$RunState)
 
-  $configObj = Read-JsonFileSafe -Path $ConfigPath
-
-  $WarnDays  = Get-ConfigValueInt -ConfigObject $configObj -Name 'WarnDays'  -DefaultValue $WarnDays  -Min 1 -Max 3650
-  $HoursBack = Get-ConfigValueInt -ConfigObject $configObj -Name 'HoursBack' -DefaultValue $HoursBack -Min 1 -Max 168
-
-  if (-not $script:__EntryBoundParameters.ContainsKey('RequirePrivateKey')) {
-    $RunState.RequirePrivateKey = Get-ConfigValueBool -ConfigObject $configObj -Name 'RequirePrivateKey' -DefaultValue $defaults.RequirePrivateKey
+  $config = Get-CertConfig -Path $ConfigPath
+  $RunState.configLoaded = $config.Loaded
+  # Expired certificates are reported unless the operator turns that off.
+  if (-not $EntryBoundParameters.ContainsKey('IncludeExpired')) { $RunState.IncludeExpired = $true }
+  foreach ($name in 'WarnDays','HoursBack','RequirePrivateKey','IncludeExpired') {
+    if (-not $EntryBoundParameters.ContainsKey($name) -and $config.Values.ContainsKey($name)) { $RunState[$name] = $config.Values[$name] }
   }
-  if (-not $script:__EntryBoundParameters.ContainsKey('IncludeExpired')) {
-    $RunState.IncludeExpired = Get-ConfigValueBool -ConfigObject $configObj -Name 'IncludeExpired' -DefaultValue $defaults.IncludeExpired
-  }
-  $configuredExportPath = Get-ConfigValueString -ConfigObject $configObj -Name 'ExportPath' -DefaultValue $defaults.ExportPath
   $RunState.ExportPath = Resolve-OperatorControlledOutputPath -ExplicitPath $RunState.ExportPath `
-    -DefaultPath $defaults.ExportPath -ConfiguredPath $configuredExportPath -SettingName 'ExportPath'
-
-  $RunState.logName = Get-ConfigValueString -ConfigObject $configObj -Name 'LogName' -DefaultValue $defaults.LogName
-
-  # Preconditions
-  Require-Admin
-
-  if (-not (Get-PSDrive -Name Cert -ErrorAction SilentlyContinue)) {
-    $msg = "Cert: drive is not available. The Microsoft.PowerShell.Security provider/module may be missing."
-    Write-Warning $msg
-    $v2Result = Get-V2ResultObject -ScriptName '24-Cert-AutoEnrollment-Health.ps1' -Mode $Mode -Result 'FAIL' -Findings @() -Summary @{ Error = $msg } -Metadata @{}
-    Write-ResultObject -ResultObject $v2Result -OutputFormat $OutputFormat -OutputPath $OutputPath
-    if ($PassThru) { $v2Result }
-    exit (Get-V2ExitCode -Result 'FAIL')
-  }
-
-  # 1) Trigger autoenrollment (optional)
-  $RunState.autoEnrollTriggered = $false
-  $RunState.autoEnrollError     = $null
-}
-function Test-CertutilPulseFailed {
-  param($Result)
-  return [bool]((($null -eq $Result) -or (-not $Result.Success)) -or $Result.TimedOut -or $Result.OutputTruncated -or $Result.StderrTruncated)
+    -DefaultPath $null -ConfiguredPath ([string]$config.Values['ExportPath']) -SettingName 'ExportPath'
+  $RunState.defaultLogName = 'Microsoft-Windows-CertificateServicesClient-AutoEnrollment/Operational'
+  $RunState.logName = if ($config.Values.ContainsKey('LogName')) { $config.Values['LogName'] } else { $RunState.defaultLogName }
 }
 
-function Invoke-Capability24MainPhase02 {
+function Read-Capability24State {
   param([hashtable]$RunState)
-  if ($NoPulse) {
-    $RunState.autoEnrollTriggered = $false
-    $RunState.autoEnrollError = "Skipped (NoPulse)."
-  } else {
-    try {
-      $pulse = Invoke-NativeCommand -Command 'certutil.exe' -Arguments @('-pulse') -CaptureOutput -Quiet -TimeoutSeconds 120 -MaxOutputBytes 262144
-      if (Test-CertutilPulseFailed -Result $pulse) { throw 'certutil -pulse timed out, failed, or produced truncated output.' }
-      $RunState.autoEnrollTriggered = $true
-    } catch {
-      $RunState.autoEnrollTriggered = $false
-      $RunState.autoEnrollError     = $_.Exception.Message
-    }
-  }
-}
-function Invoke-Capability24MainPhase03 {
-  param([hashtable]$RunState)
-  $startTime = (Get-Date).AddHours(-1 * $HoursBack)
 
-  $eventQuery = Get-AutoEnrollEvents -StartTime $startTime -OperationalLogName $RunState.logName
-
-  $eventsRaw = @($eventQuery.Events)
-  $RunState.eventOut = $eventsRaw | Select-Object TimeCreated, Id, LevelDisplayName, ProviderName, Message
-
-  # 3) Expiring machine certificates
-  $now      = Get-Date
-  $deadline = (Get-Date).AddDays($WarnDays)
-
-  $RunState.certReadError = $null
-  $RunState.certOut = @()
+  $query = Get-AutoEnrollEvents -StartTime (Get-Date).AddHours(-1 * $RunState.HoursBack) `
+    -OperationalLogName $RunState.logName -DefaultLogName $RunState.defaultLogName
+  $RunState.eventQuery = $query
+  $RunState.eventOut = @($query.Events | Select-Object TimeCreated, Id, Level, LevelDisplayName, ProviderName, Message)
+  Add-CertEventFinding -EventQuery $query
 
   try {
-    $certCandidates = Get-ChildItem -Path 'Cert:\LocalMachine\My' -ErrorAction Stop
-
-    if ($RunState.RequirePrivateKey) {
-      $certCandidates = $certCandidates | Where-Object { $_.HasPrivateKey }
-    }
-
-    $certCandidates = $certCandidates | Where-Object {
-      if ($RunState.IncludeExpired) { $_.NotAfter -le $deadline }
-      else { ($_.NotAfter -ge $now) -and ($_.NotAfter -le $deadline) }
-    }
-
-    $RunState.certOut = $certCandidates | Select-Object Subject, Thumbprint, NotAfter, Issuer, FriendlyName, HasPrivateKey
+    $RunState.certOut = @(Get-ExpiringMachineCertificate -WarnDays $RunState.WarnDays `
+        -IncludeExpired $RunState.IncludeExpired -RequirePrivateKey $RunState.RequirePrivateKey)
   } catch {
-    $RunState.certOut = @()
     $RunState.certReadError = $_.Exception.Message
+    $RunState.failed = $true
+    Add-Finding -FindingList $script:Findings -Code 'CERT-ReadError' -Severity 'High' `
+      -Message ("Certificates could not be checked: {0}" -f $RunState.certReadError)
   }
+  Add-CertExpiryFinding -Certificates $RunState.certOut
 }
-function Invoke-Capability24MainPhase04 {
+
+function Set-Capability24Result {
   param([hashtable]$RunState)
+
+  $query = $RunState.eventQuery
   $RunState.result = [pscustomobject]@{
     ComputerName              = $env:COMPUTERNAME
     Timestamp                 = Get-Date
 
-    WarnDays                  = $WarnDays
-    HoursBack                 = $HoursBack
+    WarnDays                  = $RunState.WarnDays
+    HoursBack                 = $RunState.HoursBack
     IncludeExpired            = [bool]$RunState.IncludeExpired
     RequirePrivateKey         = [bool]$RunState.RequirePrivateKey
-    NoPulse                   = [bool]$NoPulse
+    NoPulse                   = [bool]$RunState.NoPulse
 
     ConfigPath                = $ConfigPath
-    ConfigLoaded              = ($null -ne $configObj)
+    ConfigLoaded              = $RunState.configLoaded
 
     AutoEnrollmentTriggered   = $RunState.autoEnrollTriggered
     AutoEnrollmentError       = $RunState.autoEnrollError
 
-    EventQueryMode            = $eventQuery.Mode
+    EventQueryMode            = $query.Mode
     AutoEnrollmentLogName     = $RunState.logName
-    LogNameUsed               = $eventQuery.LogNameUsed
-    OperationalLogAvailable   = [bool]$eventQuery.OperationalAvailable
-    EventQueryError           = $eventQuery.Error
-    EventsFound               = @($RunState.eventOut).Count
+    LogNameUsed               = $query.LogNameUsed
+    OperationalLogAvailable   = [bool]$query.OperationalAvailable
+    EventQueryError           = $query.Error
+    EventsFound               = $RunState.eventOut.Count
+    ErrorEventsFound          = @($RunState.eventOut | Where-Object { $_.Level -in 1, 2 }).Count
 
-    ExpiringCertsFound        = @($RunState.certOut).Count
+    ExpiringCertsFound        = $RunState.certOut.Count
     CertificateReadError      = $RunState.certReadError
 
     ExportBasePath            = $RunState.ExportPath
@@ -520,78 +365,53 @@ function Invoke-Capability24MainPhase04 {
     Events                    = $RunState.eventOut
     ExpiringCertificates      = $RunState.certOut
   }
-
-  if ($RunState.certReadError) {
-    Add-Finding -FindingList $script:Findings -Code 'CERT-ReadError' -Severity 'High' `
-      -Message ("Certificate read error: {0}" -f $RunState.certReadError)
-  }
-  if ($eventQuery.Mode -eq 'None') {
-    Add-Finding -FindingList $script:Findings -Code 'CERT-EventQueryFailed' -Severity 'Medium' `
-      -Message ("Event log query failed: {0}" -f $eventQuery.Error)
-  }
-  if (-not $NoPulse -and -not $RunState.autoEnrollTriggered) {
-    Add-Finding -FindingList $script:Findings -Code 'CERT-PulseFailed' -Severity 'Medium' `
-      -Message ("AutoEnrollment pulse failed: {0}" -f $RunState.autoEnrollError)
-  }
 }
-function Invoke-Capability24MainPhase05 {
-  param([hashtable]$RunState)
-  foreach ($cert in @($RunState.certOut)) {
-    $daysLeft = [math]::Round(($cert.NotAfter - (Get-Date)).TotalDays, 0)
-    $sev = if ($daysLeft -le 7) { 'High' } elseif ($daysLeft -le 14) { 'Medium' } else { 'Low' }
-    Add-Finding -FindingList $script:Findings -Code 'CERT-Expiring' -Severity $sev `
-      -Message ("Certificate expiring in {0} days: {1} (Thumbprint: {2})" -f $daysLeft, $cert.Subject, $cert.Thumbprint) `
-      -Extra @{ Subject = $cert.Subject; Thumbprint = $cert.Thumbprint; NotAfter = $cert.NotAfter; DaysLeft = $daysLeft }
-  }
 
-  # 5) Optional CSV export
-  if ($RunState.ExportPath) {
+function Export-Capability24Csv {
+  param([hashtable]$RunState)
+
+  try {
     $folder = Split-Path -Path $RunState.ExportPath -Parent
     if (-not $folder) { $folder = (Get-Location).Path }
-    [void](Ensure-Directory -Path $folder)
-
     $base = [IO.Path]::GetFileNameWithoutExtension($RunState.ExportPath)
-
-    $summaryPath = Join-Path $folder ($base + "_summary.csv")
-    $eventsPath  = Join-Path $folder ($base + "_events.csv")
-    $certsPath   = Join-Path $folder ($base + "_expiring.csv")
-
-    $RunState.result |
-      Select-Object ComputerName, Timestamp, WarnDays, HoursBack, IncludeExpired, RequirePrivateKey, NoPulse,
-                    ConfigPath, ConfigLoaded,
-                    AutoEnrollmentTriggered, AutoEnrollmentError,
-                    EventQueryMode, AutoEnrollmentLogName, LogNameUsed, OperationalLogAvailable, EventQueryError, EventsFound,
-                    ExpiringCertsFound, CertificateReadError, ExportBasePath |
-      Export-Csv -Path $summaryPath -NoTypeInformation -Encoding UTF8
-
-    $RunState.eventOut | Export-Csv -Path $eventsPath -NoTypeInformation -Encoding UTF8
-    $RunState.certOut  | Export-Csv -Path $certsPath  -NoTypeInformation -Encoding UTF8
+    $summary = $RunState.result | Select-Object * -ExcludeProperty Events, ExpiringCertificates, ErrorEventsFound
+    Save-Csv -InputObject @($summary) -Path (Join-Path $folder ($base + '_summary.csv'))
+    Save-Csv -InputObject $RunState.eventOut -Path (Join-Path $folder ($base + '_events.csv'))
+    Save-Csv -InputObject $RunState.certOut -Path (Join-Path $folder ($base + '_expiring.csv'))
+  } catch {
+    Add-Finding -FindingList $script:Findings -Code 'CERT-ExportFailed' -Severity 'Medium' -Message ("CSV export failed: {0}" -f $_.Exception.Message)
   }
 }
-function Invoke-Capability24MainPhase06 {
-  param([hashtable]$RunState)
+
+function Invoke-Capability24Main {
+  param($EntryBoundParameters, [hashtable]$RunState)
+
+  Set-Capability24Settings -EntryBoundParameters $EntryBoundParameters -RunState $RunState
+  Require-Admin
+  Invoke-CertificateEnrollmentPulse -RunState $RunState
+  Read-Capability24State -RunState $RunState
+  Set-Capability24Result -RunState $RunState
+  if ($RunState.ExportPath) { Export-Capability24Csv -RunState $RunState }
   if (-not $NoConsoleSummary) {
     Show-ConsoleSummary -ResultObject $RunState.result -RunState $RunState
   }
 }
-function Invoke-Capability24Main {
+
+function Invoke-Capability24Run {
   param($EntryBoundParameters, [hashtable]$RunState)
-  $script:__EntryBoundParameters = $EntryBoundParameters
-  . Invoke-Capability24MainPhase01 -RunState $RunState
-  . Invoke-Capability24MainPhase02 -RunState $RunState
-  . Invoke-Capability24MainPhase03 -RunState $RunState
-  . Invoke-Capability24MainPhase04 -RunState $RunState
-  . Invoke-Capability24MainPhase05 -RunState $RunState
-  . Invoke-Capability24MainPhase06 -RunState $RunState
+
+  try {
+    Invoke-Capability24Main -EntryBoundParameters $EntryBoundParameters -RunState $RunState
+  } catch {
+    $RunState.failed = $true
+    Add-Finding -FindingList $script:Findings -Code 'CERT-RunFailed' -Severity 'High' -Message ("Certificate check failed: {0}" -f $_.Exception.Message)
+    if (-not $RunState.result) { $RunState.result = [pscustomobject]@{ ComputerName = $env:COMPUTERNAME; Error = $_.Exception.Message } }
+  }
 }
-. Invoke-Capability24Main -EntryBoundParameters $PSBoundParameters -RunState $RunState
+Invoke-Capability24Run -EntryBoundParameters $PSBoundParameters -RunState $RunState
 
 # V2 output contract
-function Get-Capability24ResultToken {
-  $resultToken = if ($script:Findings.Count -gt 0) { 'WARN' } else { 'OK' }
-  return $resultToken
-}
-$resultToken = Get-Capability24ResultToken
+$resultToken = Get-OpenFindingResultToken -Findings $script:Findings -Strict:$Strict -Failed:$RunState.failed
 $v2Result = Get-V2ResultObject -ScriptName '24-Cert-AutoEnrollment-Health.ps1' -Mode $Mode -Result $resultToken -Findings (ConvertTo-ObjectArray -InputObject $script:Findings) -Summary $RunState.result -Metadata @{}
 Write-ResultObject -ResultObject $v2Result -OutputFormat $OutputFormat -OutputPath $OutputPath
 if ($PassThru) { $v2Result }

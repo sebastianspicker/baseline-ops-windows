@@ -10,11 +10,11 @@ loaded by the primary Sysmon helper after repository trust validation.
 
 function Get-SysmonChannelXmlValue {
   param($Xml, [string]$Property)
-  try { return $Xml.channel.$Property.'#text' } catch { return $null }
+  try { return $Xml.channel.$Property } catch { return $null }
 }
 function Get-SysmonChannelMaxSize {
   param($Xml)
-  try { return $Xml.channel.logging.maxSize.'#text' } catch { return $null }
+  try { return $Xml.channel.logging.maxSize } catch { return $null }
 }
 function Test-WevtutilResultFailed {
   param($Result)
@@ -38,6 +38,7 @@ function Get-SysmonChannelStatus {
     Enabled = $false
     MaxSize = 0
     OldestRecord = $null
+    EnableAction = $null
     Error = $null
   }
   try {
@@ -63,33 +64,47 @@ function Get-SysmonChannelStatus {
   return $info
 }
 
-function Enable-SysmonChannelIfRequested {
-  param([pscustomobject]$ChannelStatus)
-  if ($Mode -ne 'Remediate' -or -not $AttemptEnableChannel) { return $ChannelStatus }
-  if (-not $ChannelStatus.Exists) { return $ChannelStatus }
-  if ($ChannelStatus.Enabled) { return $ChannelStatus }
-  if (-not (Test-IsAdmin)) { return $ChannelStatus }
+function Invoke-SysmonChannelEnable {
+  [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'High')]
+  param()
+  if ($Mode -ne 'Remediate') { return 'RequiresRemediate' }
+  if (-not (Test-IsAdmin)) { return 'NotElevated' }
+  if (-not $PSCmdlet.ShouldProcess($script:SysmonLogName, 'Enable the event channel')) { return 'NotConfirmed' }
   try {
     # S9 fix: use Invoke-Wevtutil wrapper with array-based args instead of direct wevtutil call
     Invoke-Wevtutil -Arguments @('sl', $script:SysmonLogName, '/e:true') | Out-Null
   } catch {
     Write-Verbose ("Sysmon channel enable failed: {0}" -f $_.Exception.Message)
   }
-  return (Get-SysmonChannelStatus)
+  return 'Requested'
+}
+
+function Enable-SysmonChannelIfRequested {
+  param([pscustomobject]$ChannelStatus)
+  if (-not $AttemptEnableChannel -or -not $ChannelStatus.Exists -or $ChannelStatus.Enabled) { return $ChannelStatus }
+  $action = Invoke-SysmonChannelEnable
+  if ($action -eq 'Requested') {
+    # The channel counts as enabled only when it says so afterwards.
+    $ChannelStatus = Get-SysmonChannelStatus
+    $action = if ($ChannelStatus.Enabled) { 'Enabled' } else { 'Failed' }
+  }
+  $ChannelStatus.EnableAction = $action
+  return $ChannelStatus
 }
 
 function Invoke-BoundedSysmonEventQuerySection01 {
   param([hashtable]$RunState)
 $RunState.pipeline = [powershell]::Create()
   $RunState.async = $null
-  $RunState.events = @(); $RunState.queryError = $null; $RunState.timedOut = $false
-  $RunState.stopwatch = [Diagnostics.Stopwatch]::StartNew()
+  # Own names: the caller keeps its evidence list and clock in the same table.
+  $RunState.queryEvents = @(); $RunState.queryError = $null; $RunState.timedOut = $false
+  $RunState.queryStopwatch = [Diagnostics.Stopwatch]::StartNew()
 }
 
 function Complete-BoundedSysmonEventQuery {
   param([hashtable]$RunState)
       $invokeException = $null
-      try { $RunState.events = @($RunState.pipeline.EndInvoke($RunState.async)) } catch { $invokeException = $_.Exception.Message }
+      try { $RunState.queryEvents = @($RunState.pipeline.EndInvoke($RunState.async)) } catch { $invokeException = $_.Exception.Message }
       $queryErrors = @($RunState.pipeline.Streams.Error)
       $materialErrors = @($queryErrors | Where-Object { $_.FullyQualifiedErrorId -notmatch '^NoMatchingEventsFound(?:,|$)' })
       if ($materialErrors.Count -gt 0) { $RunState.queryError = ($materialErrors | ForEach-Object { $_.Exception.Message } | Select-Object -Unique) -join '; ' }
@@ -108,7 +123,7 @@ try {
     }
   } catch { $RunState.queryError = $_.Exception.Message }
   finally {
-    $RunState.stopwatch.Stop()
+    $RunState.queryStopwatch.Stop()
     if (($RunState.async) -and ($RunState.async.AsyncWaitHandle)) { $RunState.async.AsyncWaitHandle.Close() }
     $RunState.pipeline.Dispose()
   }
@@ -116,7 +131,7 @@ try {
 
 function Invoke-BoundedSysmonEventQuerySection03 {
   param([hashtable]$RunState)
-[pscustomobject]@{ Events = $RunState.events; Error = $RunState.queryError; TimedOut = $RunState.timedOut; ElapsedMilliseconds = $RunState.stopwatch.ElapsedMilliseconds }
+[pscustomobject]@{ Events = $RunState.queryEvents; Error = $RunState.queryError; TimedOut = $RunState.timedOut; ElapsedMilliseconds = $RunState.queryStopwatch.ElapsedMilliseconds }
 }
 
 function Invoke-BoundedSysmonEventQuery {
@@ -214,13 +229,14 @@ function Get-EventCountFromEvidence {
 function Resolve-SysmonOverallStatus {
   param([object[]]$Rules,[bool]$StateWriteOk,[bool]$EvidenceComplete)
   if (-not $EvidenceComplete -or @($Rules | Where-Object { $_.Status -in @('QUERY_ERROR','INCOMPLETE') }).Count -gt 0) { return 'ERROR' }
+  if (@($Rules).Count -eq 0) { return 'NO_RULES' }
   if (@($Rules | Where-Object { $_.Status -ne 'OK' }).Count -gt 0 -or -not $StateWriteOk) { return 'ANOMALIES_DETECTED' }
   return 'OK'
 }
 
 function Resolve-RemediationScriptPath {
   param([Parameter(Mandatory)][string]$ScriptPath)
-  $scriptRoot = Split-Path -Parent $PSScriptRoot  # repo root
+  $scriptRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)  # repo root
   $scriptsDir = Join-Path $scriptRoot 'scripts'
   try {
     $resolvedScriptsDir = Resolve-Path -LiteralPath $scriptsDir -ErrorAction Stop
@@ -312,7 +328,7 @@ function Open-SysmonRemediationClosure {
 function Assert-SysmonRemediationSignature {
   param([hashtable]$RunState)
     if (-not $RunState.RequireSignature) { return }
-    $signature = Get-AuthenticodeSignature -FilePath $ScriptPath -ErrorAction Stop
+    $signature = Get-AuthenticodeSignature -LiteralPath $ScriptPath -ErrorAction Stop
     if ($signature.Status -ne 'Valid') { throw "Remediation script signature is not valid: $($signature.Status)." }
 }
 function Test-SysmonRemediationSucceeded {
@@ -324,12 +340,21 @@ function Invoke-SysmonRemediationProcess {
   param([hashtable]$RunState)
     $argList = @('-NoProfile')
     if ($AllowExecutionPolicyBypass) { $argList += @('-ExecutionPolicy', 'Bypass') }
-    $argList += @('-File', $stage.Path, '-Mode', 'Remediate')
+    $argList += @('-File', $stage.Path, '-Mode', 'Remediate', '-ConfigPath', $RunState.sysmonConfigPath)
     $native = Invoke-NativeCommand -Command $windowsPowerShell -Arguments $argList -CaptureOutput -Quiet -TimeoutSeconds 300 -MaxOutputBytes 65536
     $RunState.result.ExitCode = if ($native) { $native.ExitCode } else { $null }
     $RunState.result.Success = Test-SysmonRemediationSucceeded -Result $native
     if ((-not $RunState.result.Success) -and ($native)) { $RunState.result.Error = (($native.Stderr, $native.Stdout | Where-Object { $_ }) -join [Environment]::NewLine).Trim() }
 }
+function Invoke-SysmonHardZeroReapply {
+  param([Parameter(Mandatory)][string]$ScriptPath, [switch]$RequireSignature, [hashtable]$RunState)
+  if (@($RunState.ruleResults | Where-Object { $_.Status -eq 'HARDZERO' }).Count -eq 0) { return $null }
+  if (-not $RunState.sysmonConfigPath) {
+    return [pscustomobject]@{ Attempted = $false; Success = $false; ExitCode = $null; Error = 'give -ConfigPath with the Sysmon configuration XML to apply.'; ScriptPath = $null }
+  }
+  return Invoke-RemediationScript -ScriptPath $ScriptPath -RequireSignature:$RequireSignature -RunState $RunState
+}
+
 function Invoke-RemediationScript {
   [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'High')]
   param(

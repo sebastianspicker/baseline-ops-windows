@@ -147,8 +147,11 @@ jobs:
           }
           Import-Module PSScriptAnalyzer -RequiredVersion $env:PSSCRIPTANALYZER_VERSION -Force
           ./tools/secret-scan.ps1 -RootPath $env:GITHUB_WORKSPACE
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./tools/Test-Documentation.ps1 -RootPath $env:GITHUB_WORKSPACE
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./tools/verify.ps1 -RootPath $env:GITHUB_WORKSPACE
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build package
         env:

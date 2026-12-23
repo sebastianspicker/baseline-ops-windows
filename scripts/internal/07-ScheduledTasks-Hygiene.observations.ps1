@@ -17,7 +17,7 @@ function Export-TaskXmlObject {
 
 function ConvertFrom-TaskExecAction {
   param($Action)
-  $command = Expand-NormalizePath ([string](Get-PropValue $Action 'Command' $null))
+  $command = Resolve-TaskCommandPath ([string](Get-PropValue $Action 'Command' $null))
   $arguments = [string](Get-PropValue $Action 'Arguments' $null)
   $workingDirectory = Expand-NormalizePath ([string](Get-PropValue $Action 'WorkingDirectory' $null))
   return [pscustomobject]([ordered]@{
@@ -29,63 +29,45 @@ function ConvertFrom-TaskExecAction {
   })
 }
 
+function Get-TaskXmlChild {
+  # Under strict mode a missing or empty element cannot be read as a property.
+  param($Node, [string]$Name)
+  if ($null -eq $Node) { return $null }
+  return ($Node.ChildNodes | Where-Object { $_.LocalName -eq $Name } | Select-Object -First 1)
+}
+
+function Get-TaskXmlText {
+  param($Node, [string]$Name)
+  $child = Get-TaskXmlChild -Node $Node -Name $Name
+  if ($child) { return $child.InnerText }
+  return $null
+}
+
 function Get-TaskActionsFromXml {
-  param([xml]$Xml)
-  if ($null -eq $Xml -or $null -eq $Xml.Task) { return @() }
-  $actNode = $Xml.Task.Actions
-  if ($null -eq $actNode) { return @() }
-  # Exec is optional; other action types may exist.
-  if (-not ($actNode.PSObject.Properties.Name -contains 'Exec')) { return @() }
-  $actions = @()
-  foreach($a in @($actNode.Exec)) {
-    if ($null -eq $a) { continue }
-    $actions += ConvertFrom-TaskExecAction -Action $a
+  param($ActionsNode)
+  if ($null -eq $ActionsNode) { return @() }
+  foreach ($node in @($ActionsNode.ChildNodes | Where-Object { $_.NodeType -eq 'Element' })) {
+    if ($node.LocalName -eq 'Exec') { ConvertFrom-TaskExecAction -Action $node }
+    else { [pscustomobject]([ordered]@{ Command = $null; Arguments = $null; WorkingDirectory = $null; CommandLine = $null; ActionType = $node.LocalName }) }
   }
-  return $actions
-}
-
-function Get-TaskPrincipalMeta {
-  param([xml]$Xml)
-  $result = @{ PrincipalUser = $null; RunLevel = $null }
-  if ($Xml.Task.Principals -and $Xml.Task.Principals.Principal) {
-    try { $result.PrincipalUser = $Xml.Task.Principals.Principal.UserId } catch { $result.PrincipalUser = $null }
-    try { $result.RunLevel = $Xml.Task.Principals.Principal.RunLevel } catch { $result.RunLevel = $null }
-  }
-  return $result
-}
-
-function Get-TaskHiddenSetting {
-  param([xml]$Xml)
-  $hiddenRaw = $null
-  if ($Xml.Task.Settings) {
-    try { $hiddenRaw = [string]$Xml.Task.Settings.Hidden } catch { $hiddenRaw = $null }
-  }
-  if ([string]::IsNullOrWhiteSpace($hiddenRaw)) { return $false }
-  try { return [bool]::Parse($hiddenRaw) } catch { return $false }
 }
 
 function Get-TaskTriggerNames {
-  param([xml]$Xml)
-  $triggers = @()
-  if ($Xml.Task.Triggers -and $Xml.Task.Triggers.ChildNodes) {
-    foreach($n in $Xml.Task.Triggers.ChildNodes) { $triggers += $n.Name }
-  }
-  return @($triggers)
+  param($Root)
+  $triggers = Get-TaskXmlChild -Node $Root -Name 'Triggers'
+  if ($null -eq $triggers) { return @() }
+  return @($triggers.ChildNodes | ForEach-Object { $_.LocalName })
 }
 
 function Get-TaskMetaFromXml {
-  param([xml]$Xml)
-  if ($null -eq $Xml -or $null -eq $Xml.Task) {
-    return [pscustomobject]([ordered]@{ Author=$null; PrincipalUser=$null; RunLevel=$null; Hidden=$false; Triggers=@() })
-  }
-  $author = try { $Xml.Task.RegistrationInfo.Author } catch { $null }
-  $principal = Get-TaskPrincipalMeta -Xml $Xml
+  param($Root)
+  $principal = Get-TaskXmlChild -Node (Get-TaskXmlChild -Node $Root -Name 'Principals') -Name 'Principal'
   return [pscustomobject]([ordered]@{
-    Author = $author
-    PrincipalUser = $principal.PrincipalUser
-    RunLevel = $principal.RunLevel
-    Hidden = Get-TaskHiddenSetting -Xml $Xml
-    Triggers = @(Get-TaskTriggerNames -Xml $Xml)
+    Author = Get-TaskXmlText -Node (Get-TaskXmlChild -Node $Root -Name 'RegistrationInfo') -Name 'Author'
+    PrincipalUser = Get-TaskXmlText -Node $principal -Name 'UserId'
+    RunLevel = Get-TaskXmlText -Node $principal -Name 'RunLevel'
+    Hidden = (Get-TaskXmlText -Node (Get-TaskXmlChild -Node $Root -Name 'Settings') -Name 'Hidden') -eq 'true'
+    Triggers = @(Get-TaskTriggerNames -Root $Root)
   })
 }
 
@@ -99,12 +81,6 @@ function Get-ValidTaskRunTime {
   return $null
 }
 
-function Get-TaskInfoStateName {
-  param($TaskInfo)
-  try { if ($TaskInfo.State) { return $TaskInfo.State.ToString() } } catch { return 'Unknown' }
-  return 'Unknown'
-}
-
 function Get-TaskStateEnabled {
   param([string]$State)
   if ($state -eq 'Disabled') { $enabled = $false }
@@ -114,10 +90,11 @@ function Get-TaskStateEnabled {
 }
 
 function Get-TaskStateInfo {
-  param([string]$TaskName,[string]$TaskPath)
+  # The state is a property of the task; the run information has none.
+  param([string]$TaskName,[string]$TaskPath,[string]$State)
   $TaskPath = Normalize-TaskPath $TaskPath
   try { $taskInfo = Get-ScheduledTaskInfo -TaskName $TaskName -TaskPath $TaskPath -ErrorAction Stop } catch { $taskInfo = $null }
-  $state = if ($taskInfo) { Get-TaskInfoStateName -TaskInfo $taskInfo } else { 'Unknown' }
+  $state = if ($State) { $State } else { 'Unknown' }
   $lastResult = try { if ($taskInfo) { $taskInfo.LastTaskResult } else { $null } } catch { $null }
   return [pscustomobject]([ordered]@{
     State          = $state
@@ -148,12 +125,15 @@ function Get-TaskInfo {
       Hidden         = $false
       Triggers       = @()
       Actions        = @()
+      Unreadable     = $true
     })
   }
   $xml     = Export-TaskXmlObject -TaskName $taskName -TaskPath $taskPath
-  $actions = @(Get-TaskActionsFromXml -Xml $xml)
-  $meta    = Get-TaskMetaFromXml -Xml $xml
-  $si      = Get-TaskStateInfo -TaskName $taskName -TaskPath $taskPath
+  $root    = if ($xml) { $xml.DocumentElement } else { $null }
+  $actionsNode = Get-TaskXmlChild -Node $root -Name 'Actions'
+  $actions = @(Get-TaskActionsFromXml -ActionsNode $actionsNode)
+  $meta    = Get-TaskMetaFromXml -Root $root
+  $si      = Get-TaskStateInfo -TaskName $taskName -TaskPath $taskPath -State ([string](Get-PropValue -Object $Task -Name 'State' -Default ''))
   return [pscustomobject]([ordered]@{
     Name           = $taskName
     TaskPath       = $taskPath
@@ -169,16 +149,17 @@ function Get-TaskInfo {
     Hidden         = $meta.Hidden
     Triggers       = @($meta.Triggers)
     Actions        = $actions
+    Unreadable     = ($null -eq $actionsNode)
   })
 }
 
 function Get-PublisherInfo {
   param([string]$FilePath)
-  if (-not $FilePath -or -not (Test-Path $FilePath)) {
+  if (-not $FilePath -or -not (Test-Path -LiteralPath $FilePath)) {
     return [pscustomobject]([ordered]@{ Subject=$null; IsSigned=$false; IsValid=$false; Status=$null })
   }
   try {
-    $sig = Get-AuthenticodeSignature -FilePath $FilePath -ErrorAction Stop
+    $sig = Get-AuthenticodeSignature -LiteralPath $FilePath -ErrorAction Stop
     $subject = $null
     try { $subject = $sig.SignerCertificate.Subject } catch { $subject = $null }
     return [pscustomobject]([ordered]@{
@@ -208,10 +189,7 @@ function New-TaskRiskRecord {
 }
 
 function Set-TaskRiskActionMetadata {
-  param($Risk, $TaskInfo)
-  $actions = @($TaskInfo.Actions)
-  if ($actions.Count -eq 0) { return }
-  $action = $actions[0]
+  param($Risk, $Action)
   $Risk.ActionPath = $action.Command
   $Risk.CommandLine = $action.CommandLine
   $Risk.WorkingDirectory = $action.WorkingDirectory
@@ -247,6 +225,7 @@ function Test-TaskPublisherApproved {
 
 function Add-TaskPrivilegeRisk {
   param($Risk, $TaskInfo, [object]$Catalog)
+  # RunLevel belongs to the task, the path and signature to one action.
   if ($TaskInfo.RunLevel -notmatch 'Highest' -or -not $Risk.ActionPath) { return }
   if (-not $Risk.PublisherValid) {
     $Risk.Risky = $true; $Risk.Reasons += 'HighestPrivileges with non-valid signature'
@@ -270,19 +249,31 @@ function Add-HiddenTaskRisk {
   }
 }
 
-function Evaluate-TaskRisk {
-  param([pscustomobject]$TaskInfo,[object]$Catalog)
+function Get-TaskActionRisk {
+  param($Action, $TaskInfo, [object]$Catalog, [bool]$Enabled)
   $risk = New-TaskRiskRecord
-  $full = [string]$TaskInfo.FullPath
-  if (Match-AnyRegex $full (Get-PropValue $Catalog 'CriticalTasks' @()))  { $risk.IsCritical = $true }
-  if (Match-AnyRegex $full (Get-PropValue $Catalog 'AllowTaskExact' @())) { $risk.IsAllowed  = $true }
-  Set-TaskRiskActionMetadata -Risk $risk -TaskInfo $TaskInfo
-  $enabled = Get-TaskEffectiveEnabled -TaskInfo $TaskInfo
-  Add-TaskActionPathRisks -Risk $risk -Catalog $Catalog -Enabled $enabled
-  if ($enabled -and $risk.CommandLine -and (Match-AnyRegex $risk.CommandLine (Get-PropValue $Catalog 'DenyCommandLineRegex' @()))) {
+  Set-TaskRiskActionMetadata -Risk $risk -Action $Action
+  Add-TaskActionPathRisks -Risk $risk -Catalog $Catalog -Enabled $Enabled
+  if ($Enabled -and $risk.CommandLine -and (Match-AnyRegex $risk.CommandLine (Get-PropValue $Catalog 'DenyCommandLineRegex' @()))) {
     $risk.Risky = $true; $risk.Reasons += 'CommandLine matches denied patterns'
   }
   Add-TaskPrivilegeRisk -Risk $risk -TaskInfo $TaskInfo -Catalog $Catalog
+  return $risk
+}
+
+function Evaluate-TaskRisk {
+  # Every program action counts; the record shows the first risky one.
+  param([pscustomobject]$TaskInfo,[object]$Catalog,[switch]$AsEnabled)
+  $enabled = $AsEnabled -or (Get-TaskEffectiveEnabled -TaskInfo $TaskInfo)
+  $assessed = @(foreach ($action in @($TaskInfo.Actions)) {
+      if ([string](Get-PropValue $action 'ActionType' 'Exec') -eq 'Exec') { Get-TaskActionRisk -Action $action -TaskInfo $TaskInfo -Catalog $Catalog -Enabled $enabled }
+    })
+  $risky = @($assessed | Where-Object { $_.Risky })
+  $risk = @($risky + $assessed + (New-TaskRiskRecord)) | Select-Object -First 1
+  $risk.Reasons = @($risky | ForEach-Object { $_.Reasons } | Select-Object -Unique)
+  $full = [string]$TaskInfo.FullPath
+  if (Match-AnyRegex $full (Get-PropValue $Catalog 'CriticalTasks' @()))  { $risk.IsCritical = $true }
+  if (Match-AnyRegex $full (Get-PropValue $Catalog 'AllowTaskExact' @())) { $risk.IsAllowed  = $true }
   Add-HiddenTaskRisk -Risk $risk -TaskInfo $TaskInfo
   return $risk
 }

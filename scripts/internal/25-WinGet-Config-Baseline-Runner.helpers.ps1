@@ -222,7 +222,7 @@ function New-WinGetStagedConfiguration {
     if ($null -ne $writeStream) { $writeStream.Dispose() }
     if ($null -ne $stageStream) { $stageStream.Dispose() }
     if (Test-WinGetWorkDirectoryPresent -Path $workDirectory) {
-      Remove-Item -LiteralPath $workDirectory -Recurse -Force -ErrorAction SilentlyContinue
+      Remove-Item -LiteralPath $workDirectory -Recurse -Force -ErrorAction SilentlyContinue -WhatIf:$false -Confirm:$false
     }
     throw
   } finally {
@@ -274,10 +274,34 @@ function Remove-WinGetStagedConfiguration {
   if ($null -eq $StagedConfiguration) { return }
   if ($null -ne $StagedConfiguration.Stream) { $StagedConfiguration.Stream.Dispose() }
   if ($StagedConfiguration.Directory -and (Test-Path -LiteralPath $StagedConfiguration.Directory -PathType Container)) {
-    Remove-Item -LiteralPath $StagedConfiguration.Directory -Recurse -Force -ErrorAction Stop
+    # The folder is this run's own copy, so -WhatIf and -Confirm of the caller do not keep it.
+    Remove-Item -LiteralPath $StagedConfiguration.Directory -Recurse -Force -ErrorAction Stop -WhatIf:$false -Confirm:$false
   }
 }
 
+
+# Settings of the summary JSON. A file that was given but cannot be used throws; a wrong value must not become a default.
+function Read-WinGetSummarySettings {
+  param([AllowNull()][AllowEmptyString()][string]$Path, [bool]$Explicit)
+
+  $settings = @{}
+  if (-not $Explicit -and -not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $settings }
+  $config = Read-RequiredJsonFile -Path $Path -Label 'Summary JSON'
+  if ($null -eq $config) { return $settings }
+  foreach ($property in $config.PSObject.Properties) { $settings[$property.Name] = $property.Value }
+  Assert-WinGetSummarySwitches -Settings $settings
+  return $settings
+}
+
+function Assert-WinGetSummarySwitches {
+  param([Parameter(Mandatory)][hashtable]$Settings)
+
+  foreach ($name in 'AcceptAgreements','DisableInteractivity','FailFast','PassThru','TestOnly','QuietConsole') {
+    if ($null -ne $Settings[$name] -and [string]$Settings[$name] -notin 'true','false','1','0') {
+      throw "Summary JSON cannot be used: $name must be true or false."
+    }
+  }
+}
 
 function To-BoolOrDefault {
   param($Value, [Parameter(Mandatory = $true)][bool]$Default)
@@ -340,7 +364,8 @@ function Get-WinGetConsoleFindings {
   if ($findingsVar -and $findingsVar.Value) {
     foreach ($finding in @($findingsVar.Value.ToArray())) { [void]$findings.Add($finding) }
   }
-  return $findings
+  # The comma keeps an empty or single-item list a list.
+  return ,$findings
 }
 function Write-WinGetPhaseSummary {
   param($Summary)
@@ -367,7 +392,7 @@ function Write-UserFriendlyFailure {
 
   if (-not $Data.QuietConsoleEffective) {
     Write-UiLine -Message ("ERROR: {0}" -f $Data.Message) -Style 'Error'
-    Write-UiLine "Hint: Provide a configuration file with -ConfigPath, or set 'ConfigPath' in the summary JSON passed with -SummaryJsonPath." -Style 'Warning'
+    Write-UiLine "Hint: Provide the WinGet configuration file with -ConfigPath." -Style 'Warning'
   }
 
   $safeResults = $Data.Results

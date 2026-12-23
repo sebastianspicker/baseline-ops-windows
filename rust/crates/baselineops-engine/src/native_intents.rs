@@ -1,7 +1,7 @@
 //! Worker-retained typed proposals. Wire metadata is compared, never executed.
 
 use crate::{ApprovalError, PlanningError, planner::WorkerPlan};
-use baselineops_capabilities::{NativeHandler, SemanticPlan, plan_observed};
+use baselineops_capabilities::{NativeHandler, SemanticPlan};
 use baselineops_domain::{ActionId, CapabilityId, PlanV3};
 
 pub(crate) struct RetainedIntents(Vec<RetainedIntent>);
@@ -81,8 +81,9 @@ fn retain_intent(
         .ok_or_else(|| PlanningError::Derivation("worker native observation is absent".into()))?;
     let parameters = serde_json::to_value(&action.parameters)
         .map_err(|error| PlanningError::Derivation(error.to_string()))?;
-    let semantic = plan_observed(action.capability.as_str(), &parameters, native)
-        .map_err(PlanningError::Derivation)?;
+    let semantic =
+        crate::result_bounds::semantic_plan(action.capability.as_str(), &parameters, native)
+            .map_err(PlanningError::Derivation)?;
     let serialized = serde_json::to_value(&semantic)
         .map_err(|error| PlanningError::Derivation(error.to_string()))?;
     if action.metadata.get("semantic_plan") != Some(&serialized) {

@@ -75,7 +75,7 @@ function Write-LapsConsole {
   # Formatted console output (never via pipeline)
   Write-UiLine -Text "" -Style 'Default'
   Write-UiSeparator -Char '=' -Width $RunState.Config.Console.Width -Style 'Dim'
-  Write-UiLine -Text "LAPS Hygiene (Windows PowerShell 5.1)" -Style 'Title'
+  Write-UiLine -Text "LAPS Hygiene" -Style 'Title'
   Write-UiSeparator -Char '=' -Width $RunState.Config.Console.Width -Style 'Dim'
   Write-KeyValue -Key "Time (UTC)"     -Value ((Get-Date $RunState.result.TimestampUtc -Format s) + "Z") -ValueStyle 'Dim'
   if ($RunState.Config.Console.ShowConfigPath) {

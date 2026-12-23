@@ -104,7 +104,7 @@ function Test-RunProfileTerminal {
 
   return [bool](
     $null -ne $Value -and
-    $Value.PSObject.Properties.Name -contains 'IsRunProfileTerminal' -and
+    $null -ne $Value.PSObject.Properties['IsRunProfileTerminal'] -and
     $Value.IsRunProfileTerminal
   )
 }
@@ -138,6 +138,12 @@ function Initialize-RunProfileContext {
 function Test-RunProfileControlFiles {
   param($Options, $Bootstrap)
 
+  if (-not [string]::IsNullOrWhiteSpace($Options.ConfigPath)) {
+    return New-RunProfileFailureTerminal `
+      -Options $Options `
+      -Code 'Profile-ConfigPathNotSupported' `
+      -Message 'ConfigPath cannot be applied to a whole profile. Run the capability with 00-Run-Local.ps1 and its own ConfigPath.'
+  }
   if (-not (Test-Path -LiteralPath $Bootstrap.ValidatorPath -PathType Leaf)) {
     return New-RunProfileFailureTerminal `
       -Options $Options `

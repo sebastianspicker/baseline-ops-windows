@@ -7,30 +7,6 @@ Keeps the public endpoint thin while preserving registry ordering, filtering,
 deduplication, classification, event, proof, console, and v2 result contracts.
 #>
 
-function Test-HasProperty {
-  [CmdletBinding()]
-  param([Parameter(Mandatory)]$Object, [Parameter(Mandatory)][string]$Name)
-  if (-not $Object) {
-    return $false
-  }
-  return ($Object.PSObject.Properties.Match($Name).Count -gt 0)
-}
-
-
-function ConvertFrom-JsonSafe {
-  [CmdletBinding()]
-  param([Parameter(Mandatory)][string]$Json)
-  try {
-    if ([string]::IsNullOrWhiteSpace($Json)) {
-      return $null
-    }
-    return ($Json | ConvertFrom-Json -ErrorAction Stop)
-  }
-  catch {
-    return $null
-  }
-}
-
 function Get-SoftwareCatalogRuleArray {
   [CmdletBinding()]
   [OutputType([object[]])]
@@ -65,99 +41,50 @@ function Get-CatalogWrapper {
   }
 }
 
-function Get-CatalogLoadIssue {
-  [CmdletBinding()]
-  param([Parameter(Mandatory)][string]$Kind, [Parameter(Mandatory)]$Meta)
-  [pscustomobject]@{ Kind = $Kind
-    Path = $Meta.Path
-    Status = $Meta.Status
-    Error = $Meta.Error
-  }
+# A catalog that was asked for is never replaced by the built-in one: the audit stops instead.
+function Assert-SoftwareRule {
+  param($Rule, [string]$List)
+  if ($Rule -isnot [System.Management.Automation.PSCustomObject]) { throw "Software catalog cannot be used: every $List entry must be an object." }
+  $patterns = @('NameRegex', 'VendorRegex' | ForEach-Object { Get-OptionalProperty -Object $Rule -Name $_ } | Where-Object { $null -ne $_ -and '' -ne $_ })
+  # A rule without any pattern would match every program.
+  if ($patterns.Count -eq 0) { throw "Software catalog cannot be used: a $List entry has neither NameRegex nor VendorRegex." }
+  foreach ($pattern in $patterns) { Assert-SoftwarePattern -Pattern $pattern -List $List }
 }
 
-function Get-ExplicitSoftwareCatalog {
-  [CmdletBinding()]
-  param([string]$CatalogPath, [bool]$CatalogPathProvided, [Parameter(Mandatory)]$Issues, [Parameter(Mandatory)]$Attempts)
-  if ([string]::IsNullOrWhiteSpace($CatalogPath)) {
-    return $null
-  }
-  $load = Read-JsonFileWithStatus -Path $CatalogPath
-  $Attempts.Add([pscustomobject]@{ Kind = 'CatalogPath'
-      Meta = $load.Meta
-    })
-  if ($load.Meta.Loaded) {
-    return (Get-CatalogWrapper -Source 'CatalogPath' -Loaded $true -CatalogObject $load.Data -Issues $Issues -Attempts $Attempts)
-  }
-  if ($CatalogPathProvided) {
-    $Issues.Add((Get-CatalogLoadIssue -Kind 'CatalogPath' -Meta $load.Meta))
-  }
-  return $null
+function Assert-SoftwarePattern {
+  param($Pattern, [string]$List)
+  if ($Pattern -isnot [string]) { throw "Software catalog cannot be used: a $List pattern is not a string." }
+  try { $null = [regex]::new($Pattern) }
+  catch { throw "Software catalog cannot be used: invalid $List pattern '$Pattern'." }
 }
 
-function Get-SoftwareCatalogPathFromConfig {
-  [CmdletBinding()]
-  param($Config)
-  if (-not $Config) {
-    return $null
+function Assert-SoftwareCatalog {
+  param([Parameter(Mandatory)]$Catalog)
+  $count = 0
+  foreach ($list in 'Whitelist', 'Blacklist') {
+    $property = $Catalog.PSObject.Properties[$list]
+    if (-not $property -or $null -eq $property.Value) { continue }
+    if ($property.Value -isnot [System.Array]) { throw "Software catalog cannot be used: $list must be an array." }
+    foreach ($rule in $property.Value) { Assert-SoftwareRule -Rule $rule -List $list; $count++ }
   }
-  if (-not (Test-HasProperty $Config 'Software')) {
-    return $null
-  }
-  if (-not $Config.Software) {
-    return $null
-  }
-  if (-not (Test-HasProperty $Config.Software 'CatalogPath')) {
-    return $null
-  }
-  return [string]$Config.Software.CatalogPath
-}
-
-function Get-ConfiguredSoftwareCatalog {
-  [CmdletBinding()]
-  param([string]$ConfigPath, [bool]$ConfigPathProvided, [Parameter(Mandatory)]$Issues, [Parameter(Mandatory)]$Attempts)
-  if ([string]::IsNullOrWhiteSpace($ConfigPath)) {
-    return $null
-  }
-  $configLoad = Read-JsonFileWithStatus -Path $ConfigPath
-  $Attempts.Add([pscustomobject]@{ Kind = 'ConfigPath'
-      Meta = $configLoad.Meta
-    })
-  if ($ConfigPathProvided -and -not $configLoad.Meta.Loaded) {
-    $Issues.Add((Get-CatalogLoadIssue -Kind 'ConfigPath' -Meta $configLoad.Meta))
-  }
-  $path = Get-SoftwareCatalogPathFromConfig -Config $configLoad.Data
-  if ([string]::IsNullOrWhiteSpace($path)) {
-    return $null
-  }
-  $catalogLoad = Read-JsonFileWithStatus -Path $path
-  $Attempts.Add([pscustomobject]@{ Kind = 'ConfigPath:Software.CatalogPath'
-      Meta = $catalogLoad.Meta
-    })
-  if ($catalogLoad.Meta.Loaded) {
-    return (Get-CatalogWrapper -Source 'ConfigPath:Software.CatalogPath' -Loaded $true -CatalogObject $catalogLoad.Data -Issues $Issues -Attempts $Attempts)
-  }
-  $Issues.Add((Get-CatalogLoadIssue -Kind 'ConfigPath:Software.CatalogPath' -Meta $catalogLoad.Meta))
-  return $null
+  if ($count -eq 0) { throw 'Software catalog cannot be used: it has no Whitelist or Blacklist rule.' }
 }
 
 function Load-Catalog {
   [CmdletBinding()]
-  param([string]$CatalogPath, [string]$ConfigPath, [bool]$CatalogPathProvided, [bool]$ConfigPathProvided)
-  $issues = [System.Collections.Generic.List[object]]::new()
-  $attempts = [System.Collections.Generic.List[object]]::new()
-  $catalog = Get-ExplicitSoftwareCatalog -CatalogPath $CatalogPath -CatalogPathProvided $CatalogPathProvided -Issues $issues -Attempts $attempts
-  if ($catalog) {
-    return $catalog
+  param([string]$CatalogPath, [string]$ConfigPath)
+  $source = 'CatalogPath'
+  $data = Read-RequiredJsonFile -Path $CatalogPath -Label 'Software catalog'
+  if ($null -eq $data) {
+    $source = 'ConfigPath:Software.CatalogPath'
+    $data = Read-ConfiguredCatalog -ConfigPath $ConfigPath -Section 'Software'
   }
-  $catalog = Get-ConfiguredSoftwareCatalog -ConfigPath $ConfigPath -ConfigPathProvided $ConfigPathProvided -Issues $issues -Attempts $attempts
-  if ($catalog) {
-    return $catalog
+  if ($null -eq $data) {
+    $source = 'EmbeddedDefault'
+    $data = $Script:DefaultCatalogJson | ConvertFrom-Json
   }
-  $fallback = ConvertFrom-JsonSafe -Json $Script:DefaultCatalogJson
-  if ($fallback) {
-    return (Get-CatalogWrapper -Source 'EmbeddedDefault' -Loaded $true -CatalogObject $fallback -Issues $issues -Attempts $attempts)
-  }
-  return (Get-CatalogWrapper -Source 'EmptyFallback' -Loaded $false -CatalogObject $null -Issues $issues -Attempts $attempts)
+  Assert-SoftwareCatalog -Catalog $data
+  return (Get-CatalogWrapper -Source $source -Loaded $true -CatalogObject $data)
 }
 
 function ConvertTo-SoftwareInventoryItem {
@@ -217,32 +144,67 @@ function Get-SoftwareRegistryInt {
   }
 }
 
+function Add-SoftwareSourceProblem {
+  param($Problems, [string]$Path, [string]$Message)
+  if ($null -ne $Problems) { Add-Finding -FindingList $Problems -Code 'SW-SourceFailed' -Severity 'Medium' -Message "Installed software could not be read from $($Path): $Message" }
+}
+
+# A missing key is a normal result; any other error is reported.
+function Get-SoftwareRegistryKeys {
+  param([string]$Path, $Problems)
+  try { return @(Get-ChildItem -Path $Path -ErrorAction Stop) }
+  catch {
+    if ($_.CategoryInfo.Category -ne 'ObjectNotFound') { Add-SoftwareSourceProblem -Problems $Problems -Path $Path -Message $_.Exception.Message }
+    return @()
+  }
+}
+
+function Get-SoftwareUserSids {
+  param([string]$Path, $Problems)
+  return @(Get-SoftwareRegistryKeys -Path $Path -Problems $Problems | ForEach-Object { [string]$_.PSChildName } | Where-Object { $_ -match '^S-1-(5-18|5-21-[\d-]+|12-1-[\d-]+)$' })
+}
+
+function Get-SoftwareUninstallPaths {
+  param($Problems)
+  'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'
+  'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall'
+  foreach ($sid in Get-SoftwareUserSids -Path 'Registry::HKEY_USERS' -Problems $Problems) { "Registry::HKEY_USERS\$sid\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall" }
+}
+
+function Get-SoftwareProfileName {
+  param([string]$Path, [string]$Sid)
+  try { return (Split-Path -Leaf ([string](Get-ItemProperty -LiteralPath "$Path\$Sid" -ErrorAction Stop).ProfileImagePath).Replace('\', '/')) }
+  catch { return 'unknown' }
+}
+
+# Users who are not signed in have no loaded registry hive, so their own programs cannot be seen.
+function Get-SoftwareUncoveredUsers {
+  param($Problems)
+  $profiles = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList'
+  $loaded = @(Get-SoftwareUserSids -Path 'Registry::HKEY_USERS')
+  foreach ($sid in Get-SoftwareUserSids -Path $profiles -Problems $Problems) {
+    if ($sid -ne 'S-1-5-18' -and $loaded -notcontains $sid) { "$(Get-SoftwareProfileName -Path $profiles -Sid $sid) ($sid)" }
+  }
+}
+
+function Read-SoftwareUninstallKey {
+  param($Key, [string]$HivePath, $Problems)
+  try { $value = Get-ItemProperty -LiteralPath $Key.PSPath -ErrorAction Stop }
+  catch { Add-SoftwareSourceProblem -Problems $Problems -Path $HivePath -Message $_.Exception.Message; return $null }
+  if (-not $value) { return $null }
+  return (ConvertTo-SoftwareInventoryItem -RegistryValue $value -RegistryKey $Key -HivePath $HivePath)
+}
+
 function Get-InstalledSoftware {
   [CmdletBinding()]
-  param()
-  $paths = @(
-    'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall',
-    'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall',
-    'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'
-  )
-  $items = [System.Collections.Generic.List[object]]::new()
-  foreach ($path in $paths) {
-    foreach ($key in Get-ChildItem -Path $path -ErrorAction SilentlyContinue) {
-      $value = Get-ItemProperty -Path $key.PSPath -ErrorAction SilentlyContinue
-      if (-not $value) {
-        continue
-      }
-      $item = ConvertTo-SoftwareInventoryItem -RegistryValue $value -RegistryKey $key -HivePath $path
-      if ($null -ne $item) {
-        $items.Add($item)
-      }
-    }
-  }
+  param([AllowNull()][AllowEmptyCollection()][System.Collections.Generic.List[object]]$Problems)
   $dedup = @{}
-  foreach ($item in $items) {
-    $identity = '{0}||{1}||{2}' -f $item.Name, $item.Version, $item.Publisher
-    if (-not $dedup.ContainsKey($identity)) {
-      $dedup[$identity] = $item
+  foreach ($path in Get-SoftwareUninstallPaths -Problems $Problems) {
+    foreach ($key in Get-SoftwareRegistryKeys -Path $path -Problems $Problems) {
+      $item = Read-SoftwareUninstallKey -Key $key -HivePath $path -Problems $Problems
+      if ($null -eq $item) { continue }
+      $identity = '{0}||{1}||{2}' -f $item.Name, $item.Version, $item.Publisher
+      if (-not $dedup.ContainsKey($identity)) { $dedup[$identity] = $item }
     }
   }
   return @($dedup.Values | Sort-Object Name, Version)
@@ -253,8 +215,8 @@ function Test-SoftwareRuleMatch {
   [OutputType([bool])]
   param([Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Rules, [Parameter(Mandatory)][string]$Name, [AllowEmptyString()][string]$Publisher)
   foreach ($rule in $Rules) {
-    $nameRegex = [string]$rule.NameRegex
-    $vendorRegex = [string]$rule.VendorRegex
+    $nameRegex = [string](Get-OptionalProperty -Object $rule -Name 'NameRegex')
+    $vendorRegex = [string](Get-OptionalProperty -Object $rule -Name 'VendorRegex')
     $nameMatches = [string]::IsNullOrWhiteSpace($nameRegex) -or $Name -match $nameRegex
     $publisherMatches = [string]::IsNullOrWhiteSpace($vendorRegex) -or $Publisher -match $vendorRegex
     if ($nameMatches -and $publisherMatches) {
@@ -293,14 +255,13 @@ function Test-SoftwareCompliance {
 
 function Get-AuditStatus {
   [CmdletBinding()]
-  param([Parameter(Mandatory)][int]$BlacklistedCount, [Parameter(Mandatory)][int]$UnknownCount, [int]$ConfigIssueCount = 0, [switch]$Strict)
-  [void]$Strict
+  param([Parameter(Mandatory)][int]$BlacklistedCount, [Parameter(Mandatory)][int]$UnknownCount, [int]$ProblemCount = 0)
   if ($BlacklistedCount -gt 0) {
     return [pscustomobject]@{ EventId = 4902
       Level = 'Error'
     }
   }
-  if ($UnknownCount -gt 0 -or $ConfigIssueCount -gt 0) {
+  if ($UnknownCount -gt 0 -or $ProblemCount -gt 0) {
     return [pscustomobject]@{ EventId = 4901
       Level = 'Warning'
     }
@@ -324,33 +285,30 @@ function Get-SummaryLines {
   return , $lines.ToArray()
 }
 
-function Get-SoftwareCatalogFindings {
+function Get-SoftwareAuditFindings {
   [CmdletBinding()]
-  param([Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Issues)
-  $findings = [System.Collections.Generic.List[object]]::new()
-  foreach ($issue in $Issues) {
-    $findings.Add([pscustomobject]@{
-        Code = 'CFG-CatalogLoadFailed'
-        Severity = 'Medium'
-        Message = ('Explicit catalog/config input was not loaded ({0}: {1}). Defaults were used.' -f $issue.Kind, $issue.Status)
-        Kind = $issue.Kind
-        Path = $issue.Path
-        Status = $issue.Status
-        Error = $issue.Error
-      })
+  param([Parameter(Mandatory)]$Audit, [AllowEmptyCollection()][string[]]$UsersNotCovered = @())
+  foreach ($software in @($Audit.Blacklisted)) {
+    [pscustomobject]@{ Code = 'SW-Blacklisted'; Severity = 'High'; Message = "Blacklisted software installed: $($software.Name) $($software.Version)".TrimEnd() }
   }
-  return $findings.ToArray()
+  $unknown = @($Audit.Unknown | ForEach-Object { $_.Name })
+  if ($unknown.Count -gt 0) {
+    [pscustomobject]@{ Code = 'SW-Unknown'; Severity = 'Low'; Message = "$($unknown.Count) installed programs match neither list."; Names = $unknown }
+  }
+  if ($UsersNotCovered.Count -gt 0) {
+    [pscustomobject]@{ Code = 'SW-UsersNotCovered'; Severity = 'Info'; Message = "Programs installed only for these users were not checked, because their registry hive is not loaded: $($UsersNotCovered -join '; ')" }
+  }
 }
 
 function New-SoftwareAuditResult {
   [CmdletBinding()]
-  param([Parameter(Mandatory)]$Inventory, [Parameter(Mandatory)]$Audit, [Parameter(Mandatory)]$Catalog, [bool]$EventSourceReady, [switch]$Strict)
+  param([Parameter(Mandatory)][AllowEmptyCollection()]$Inventory, [Parameter(Mandatory)]$Audit, [Parameter(Mandatory)]$Catalog, [bool]$EventSourceReady,
+    [AllowEmptyCollection()][object[]]$Problems = @(), [AllowEmptyCollection()][string[]]$UsersNotCovered = @())
   $total = [int]@($Inventory).Count
   $blacklisted = [int]@($Audit.Blacklisted).Count
   $whitelisted = [int]@($Audit.Whitelisted).Count
   $unknown = [int]@($Audit.Unknown).Count
-  $issues = @($Catalog.Meta.Issues)
-  $status = Get-AuditStatus -BlacklistedCount $blacklisted -UnknownCount $unknown -ConfigIssueCount $issues.Count -Strict:$Strict
+  $status = Get-AuditStatus -BlacklistedCount $blacklisted -UnknownCount $unknown -ProblemCount $Problems.Count
   $summary = Get-SummaryLines -Total $total -Whitelisted $whitelisted -Unknown $unknown -Blacklisted $blacklisted -Audit $Audit
   return [pscustomobject]@{
     Time = (Get-Date).ToString('s')
@@ -365,7 +323,8 @@ function New-SoftwareAuditResult {
     CountUnknown = $unknown
     CountBlacklisted = $blacklisted
     Summary = @($summary)
-    Findings = @(Get-SoftwareCatalogFindings -Issues $issues)
+    Findings = @($Problems) + @(Get-SoftwareAuditFindings -Audit $Audit -UsersNotCovered $UsersNotCovered)
+    UsersNotCovered = @($UsersNotCovered)
     Whitelisted = @($Audit.Whitelisted)
     Blacklisted = @($Audit.Blacklisted)
     Unknown = @($Audit.Unknown)
@@ -375,18 +334,14 @@ function New-SoftwareAuditResult {
 function Write-SoftwareAuditState {
   [CmdletBinding()]
   param([Parameter(Mandatory)]$Result, [string]$StatePath)
-  if ([string]::IsNullOrWhiteSpace($StatePath)) {
+  if ([string]::IsNullOrWhiteSpace($StatePath) -or $WhatIfPreference) {
     return
   }
   try {
-    $directory = Split-Path -Parent $StatePath
-    if ($directory) {
-      Ensure-Directory -Path $directory | Out-Null
-    }
-    ($Result | ConvertTo-Json -Depth 7) | Set-Content -Encoding UTF8 -LiteralPath $StatePath
+    Save-Json -InputObject $Result -Path $StatePath -Depth 7
   }
   catch {
-    Write-Verbose ("Software audit state write failed for '{0}': {1}" -f $StatePath, $_.Exception.Message)
+    $Result.Findings = @($Result.Findings) + [pscustomobject]@{ Code = 'SW-StateNotWritten'; Severity = 'Medium'; Message = "The result file was not written to $($StatePath): $($_.Exception.Message)" }
   }
 }
 
@@ -403,15 +358,15 @@ function Write-SoftwareAuditConsole {
       Whitelisted = $Result.CountWhitelisted
       Unknown = $Result.CountUnknown
       Blacklisted = $Result.CountBlacklisted
-      CatalogWarnings = @($Result.Catalog.Meta.Issues).Count
+      UsersNotCovered = @($Result.UsersNotCovered).Count
     })
   Write-UiLine ''
   Write-UiLine 'Summary:' -ForegroundColor 'Gray'
   foreach ($line in @($Result.Summary)) {
     Write-UiLine ('  ' + [string]$line) -ForegroundColor 'Gray'
   }
-  $blacklistedNames = @($Result.Blacklisted.Name | Sort-Object)
-  $unknownNames = @($Result.Unknown.Name | Sort-Object)
+  $blacklistedNames = @($Result.Blacklisted | ForEach-Object { $_.Name } | Sort-Object)
+  $unknownNames = @($Result.Unknown | ForEach-Object { $_.Name } | Sort-Object)
   Write-UiLine ''
   Write-ConsoleList -Header 'Blacklisted items:' -Items $blacklistedNames -HeaderColor 'Red' -ItemColor 'Red' -MaxItems 20
   Write-ConsoleList -Header 'Unknown items:' -Items $unknownNames -HeaderColor 'Yellow' -ItemColor 'Yellow' -MaxItems 20
@@ -419,9 +374,9 @@ function Write-SoftwareAuditConsole {
 
 function Write-SoftwareAuditFailure {
   [CmdletBinding()]
-  param([Parameter(Mandatory)]$ErrorRecord)
+  param([Parameter(Mandatory)]$ErrorRecord, [string]$Code = 'SW-AuditFailed')
   $message = [string]('SW Inventory Error: ' + $ErrorRecord.Exception.Message)
-  Write-HealthEvent -Id 4902 -Msg $message -Level 'Error' | Out-Null
+  Write-HealthEvent -Id 4902 -Msg $message -Level 'Error' -Source $Script:EventSourceName -LogName $Script:EventLogName
   Write-ConsoleBanner -Title 'Software Audit (FAILED)' -Color 'Red'
   Write-UiLine ('Error: {0}' -f $message) -ForegroundColor 'Red'
   if ($ErrorRecord.InvocationInfo) {
@@ -430,10 +385,7 @@ function Write-SoftwareAuditFailure {
   }
   Write-UiLine ''
   return [pscustomobject]@{ Message = $message
-    Status = [pscustomobject]@{ EventId = 4902
-      Level = 'Error'
-    }
-    Findings = @([pscustomobject]@{ Code = 'SW-AuditFailed'
+    Findings = @([pscustomobject]@{ Code = $Code
         Severity = 'High'
         Message = $message
       })
@@ -442,16 +394,9 @@ function Write-SoftwareAuditFailure {
 
 function New-SoftwareAuditCompletion {
   [CmdletBinding()]
-  param($Result, [Parameter(Mandatory)]$Status, [object[]]$Findings, [string]$RuntimeError)
-  $token = if ($RuntimeError -or $Status.EventId -eq 4902) {
-    'FAIL'
-  }
-  elseif ($Status.EventId -eq 4901) {
-    'WARN'
-  }
-  else {
-    'OK'
-  }
+  param($Result, [AllowEmptyCollection()][object[]]$Findings, [string]$RuntimeError)
+  $failed = [bool]$RuntimeError -or ($Result -and $Result.CountBlacklisted -gt 0)
+  $token = Get-OpenFindingResultToken -Findings $Findings -Strict:$Strict -Failed:$failed
   $summary = if ($Result) {
     $Result
   }
@@ -467,33 +412,38 @@ function New-SoftwareAuditCompletion {
   }
 }
 
+# An empty inventory is not plausible on Windows, so it is an error and never a clean result.
+function Invoke-SoftwareInventoryAudit {
+  param($Catalog, [bool]$EventSourceReady)
+  $problems = [System.Collections.Generic.List[object]]::new()
+  $inventory = @(Get-InstalledSoftware -Problems $problems)
+  if ($inventory.Count -eq 0) { throw ('No installed software could be read from the registry. ' + ($problems | Select-Object -First 1 | ForEach-Object { $_.Message })) }
+  $audit = Test-SoftwareCompliance -Inventory $inventory -Catalog $Catalog
+  $users = @(Get-SoftwareUncoveredUsers -Problems $problems)
+  return (New-SoftwareAuditResult -Inventory $inventory -Audit $audit -Catalog $Catalog -EventSourceReady $EventSourceReady -Problems $problems.ToArray() -UsersNotCovered $users)
+}
+
 function Invoke-SoftwareAudit {
   [CmdletBinding()]
-  param([bool]$CatalogPathProvided, [bool]$ConfigPathProvided)
-  $eventSourceReady = Ensure-EventSource
-  if (-not $eventSourceReady) {
-    Write-Warning 'EventSource could not be registered. EventLog tracing will be unavailable.'
-  }
+  param()
+  $eventSourceReady = Ensure-EventSource -Source $Script:EventSourceName -LogName $Script:EventLogName -Mode $Mode -WhatIf:$WhatIfPreference
   $result = $null
-  $status = $null
   $findings = @()
   $runtimeError = $null
+  $code = 'SW-CatalogUnusable'
   try {
-    $catalog = Load-Catalog -CatalogPath $CatalogPath -ConfigPath $ConfigPath -CatalogPathProvided $CatalogPathProvided -ConfigPathProvided $ConfigPathProvided
-    $inventory = Get-InstalledSoftware
-    $audit = Test-SoftwareCompliance -Inventory $inventory -Catalog $catalog
-    $result = New-SoftwareAuditResult -Inventory $inventory -Audit $audit -Catalog $catalog -EventSourceReady $eventSourceReady -Strict:$Strict
-    $status = $result.Status
-    $findings = @($result.Findings)
+    $catalog = Load-Catalog -CatalogPath $CatalogPath -ConfigPath $ConfigPath
+    $code = 'SW-AuditFailed'
+    $result = Invoke-SoftwareInventoryAudit -Catalog $catalog -EventSourceReady $eventSourceReady
     Write-SoftwareAuditState -Result $result -StatePath $StatePath
-    Write-HealthEvent -Id $status.EventId -Msg ([string](@($result.Summary) -join "`r`n")) -Level $status.Level | Out-Null
+    $findings = @($result.Findings)
+    Write-HealthEvent -Id $result.Status.EventId -Msg ([string](@($result.Summary) -join "`r`n")) -Level $result.Status.Level -Source $Script:EventSourceName -LogName $Script:EventLogName
     Write-SoftwareAuditConsole -Result $result
   }
   catch {
-    $failure = Write-SoftwareAuditFailure -ErrorRecord $_
+    $failure = Write-SoftwareAuditFailure -ErrorRecord $_ -Code $code
     $runtimeError = $failure.Message
-    $status = $failure.Status
     $findings = @($failure.Findings)
   }
-  return (New-SoftwareAuditCompletion -Result $result -Status $status -Findings $findings -RuntimeError $runtimeError)
+  return (New-SoftwareAuditCompletion -Result $result -Findings $findings -RuntimeError $runtimeError)
 }

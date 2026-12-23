@@ -4,6 +4,8 @@
 //! accepts no commands, paths, WQL, or mutation inputs from a caller.
 
 use crate::PlatformError;
+#[cfg(any(windows, test))]
+use baselineops_capabilities::Observation;
 use baselineops_capabilities::{
     BitLockerObservation, HardwareTpmObservation, SecureBootObservation,
 };
@@ -38,6 +40,22 @@ pub fn audit_secure_boot() -> Result<SecureBootObservation, PlatformError> {
     platform::audit_secure_boot()
 }
 
+/// Win32 `Win32_EncryptableVolume.GetProtectionStatus` result.
+#[cfg(any(windows, test))]
+fn protection_state(status: &Observation<u32>) -> Observation<bool> {
+    match status {
+        Observation::Present(1) => Observation::Present(true),
+        Observation::Present(0 | 2) => Observation::Present(false),
+        _ => Observation::Unparsed,
+    }
+}
+
+/// Recovery and EFI volumes have no drive letter and are never the system volume.
+#[cfg(any(windows, test))]
+fn is_system_volume(drive_letter: Option<&str>, system_drive: &str) -> bool {
+    drive_letter.is_some_and(|letter| letter.eq_ignore_ascii_case(system_drive))
+}
+
 #[cfg(not(windows))]
 mod platform {
     use super::{
@@ -62,9 +80,11 @@ mod platform {
     #![allow(unsafe_code, unsafe_op_in_unsafe_fn)]
 
     use super::{
-        BitLockerObservation, HardwareTpmObservation, PlatformError, SecureBootObservation,
+        BitLockerObservation, HardwareTpmObservation, Observation, PlatformError,
+        SecureBootObservation, is_system_volume, protection_state,
     };
-    use baselineops_capabilities::{FirmwareType, Observation, TpmDeviceObservation};
+    use crate::wmi_value;
+    use baselineops_capabilities::{FirmwareType, TpmDeviceObservation};
     use std::mem::size_of;
     use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
     use windows::Win32::System::Com::{
@@ -82,10 +102,10 @@ mod platform {
     use windows::Win32::System::TpmBaseServices::{
         TBS_SUCCESS, TPM_DEVICE_INFO, TPM_VERSION_12, TPM_VERSION_20, Tbsi_GetDeviceInfo,
     };
-    use windows::Win32::System::Variant::{VARIANT, VARIANT_0_0, VT_BSTR, VT_UI4, VariantClear};
+    use windows::Win32::System::Variant::{VARIANT, VARIANT_0_0, VT_BSTR, VariantClear};
     use windows::Win32::System::Wmi::{
         IEnumWbemClassObject, IWbemClassObject, IWbemLocator, WBEM_FLAG_FORWARD_ONLY,
-        WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_INFINITE, WbemLocator,
+        WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_GENERIC_FLAG_TYPE, WBEM_INFINITE, WbemLocator,
     };
     use windows::core::{BSTR, PCWSTR};
 
@@ -209,16 +229,17 @@ mod platform {
         Observation::Present(value)
     }
 
-    fn bitlocker_protection() -> Observation<bool> {
-        match bitlocker_protection_inner() {
-            Ok(value) => value,
-            Err(error) if error.contains("access denied") => Observation::AccessDenied,
-            Err(error) if error.contains("no operating-system volume") => Observation::Missing,
-            Err(_) => Observation::Unparsed,
-        }
+    type Failure = Observation<bool>;
+
+    fn failure(error: &windows::core::Error) -> Failure {
+        wmi_value::error_state(error.code().0)
     }
 
-    fn bitlocker_protection_inner() -> Result<Observation<bool>, String> {
+    fn bitlocker_protection() -> Observation<bool> {
+        bitlocker_protection_inner().unwrap_or_else(|state| state)
+    }
+
+    fn bitlocker_protection_inner() -> Result<Observation<bool>, Failure> {
         let _apartment = ComApartment::initialize()?;
         unsafe {
             let (services, volumes) = bitlocker_provider()?;
@@ -231,18 +252,17 @@ mod platform {
             windows::Win32::System::Wmi::IWbemServices,
             IEnumWbemClassObject,
         ),
-        String,
+        Failure,
     > {
-        crate::com_security::initialize_wmi_security()
-            .map_err(|error| format!("WMI security initialization failed: {error}"))?;
+        crate::com_security::initialize_wmi_security().map_err(|error| failure(&error))?;
         let services = bitlocker_services()?;
         let volumes = bitlocker_query(&services)?;
         Ok((services, volumes))
     }
 
-    unsafe fn bitlocker_services() -> Result<windows::Win32::System::Wmi::IWbemServices, String> {
+    unsafe fn bitlocker_services() -> Result<windows::Win32::System::Wmi::IWbemServices, Failure> {
         let locator: IWbemLocator = CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER)
-            .map_err(|error| format!("WMI locator failed: {error}"))?;
+            .map_err(|error| failure(&error))?;
         let empty = BSTR::new();
         let services = locator
             .ConnectServer(
@@ -254,7 +274,7 @@ mod platform {
                 &empty,
                 None,
             )
-            .map_err(|error| format!("WMI provider access denied or failed: {error}"))?;
+            .map_err(|error| failure(&error))?;
         CoSetProxyBlanket(
             &services,
             RPC_C_AUTHN_WINNT,
@@ -265,13 +285,13 @@ mod platform {
             None,
             EOAC_NONE,
         )
-        .map_err(|error| format!("WMI proxy access denied or failed: {error}"))?;
+        .map_err(|error| failure(&error))?;
         Ok(services)
     }
 
     unsafe fn bitlocker_query(
         services: &windows::Win32::System::Wmi::IWbemServices,
-    ) -> Result<IEnumWbemClassObject, String> {
+    ) -> Result<IEnumWbemClassObject, Failure> {
         services
             .ExecQuery(
                 &BSTR::from("WQL"),
@@ -279,84 +299,96 @@ mod platform {
                 WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
                 None,
             )
-            .map_err(|error| format!("BitLocker WMI query failed: {error}"))
+            .map_err(|error| failure(&error))
     }
 
     unsafe fn protection_for_system_drive(
         services: &windows::Win32::System::Wmi::IWbemServices,
         volumes: &IEnumWbemClassObject,
         system_drive: &str,
-    ) -> Result<Observation<bool>, String> {
+    ) -> Result<Observation<bool>, Failure> {
         loop {
-            let mut values = [None];
-            let mut returned = 0_u32;
-            volumes
-                .Next(WBEM_INFINITE, &mut values, &raw mut returned)
-                .ok()
-                .map_err(|error| format!("BitLocker WMI enumeration failed: {error}"))?;
-            if returned == 0 {
-                return Err("no operating-system volume was returned by BitLocker WMI".into());
-            }
-            let volume = values[0].take().ok_or("WMI returned an empty volume")?;
-            if string_property(&volume, "DriveLetter")? == system_drive {
-                return protection_status(services, &string_property(&volume, "__PATH")?);
+            let volume = next_volume(volumes)?;
+            let letter = string_property(&volume, "DriveLetter")?;
+            if is_system_volume(letter.as_deref(), system_drive) {
+                let path = string_property(&volume, "__PATH")?.ok_or(Observation::Unparsed)?;
+                return protection_status(services, &path);
             }
         }
+    }
+
+    /// The next volume; `Missing` once no system volume was among them.
+    unsafe fn next_volume(volumes: &IEnumWbemClassObject) -> Result<IWbemClassObject, Failure> {
+        let mut values = [None];
+        let mut returned = 0_u32;
+        volumes
+            .Next(WBEM_INFINITE, &mut values, &raw mut returned)
+            .ok()
+            .map_err(|error| failure(&error))?;
+        if returned == 0 {
+            return Err(Observation::Missing);
+        }
+        values[0].take().ok_or(Observation::Unparsed)
     }
 
     unsafe fn protection_status(
         services: &windows::Win32::System::Wmi::IWbemServices,
         path: &str,
-    ) -> Result<Observation<bool>, String> {
+    ) -> Result<Observation<bool>, Failure> {
         let mut output = None;
+        // Synchronous call: with WBEM_FLAG_RETURN_IMMEDIATELY the output stays empty.
         services
             .ExecMethod(
                 &BSTR::from(path),
                 &BSTR::from("GetProtectionStatus"),
-                WBEM_FLAG_RETURN_IMMEDIATELY,
+                WBEM_GENERIC_FLAG_TYPE(0),
                 None,
                 None,
                 Some(&raw mut output),
                 None,
             )
-            .map_err(|error| format!("GetProtectionStatus failed: {error}"))?;
-        let output = output.ok_or("GetProtectionStatus returned no output")?;
-        match u32_property(&output, "ProtectionStatus")? {
-            1 => Ok(Observation::Present(true)),
-            0 | 2 => Ok(Observation::Present(false)),
-            _ => Ok(Observation::Unparsed),
-        }
+            .map_err(|error| failure(&error))?;
+        let output = output.ok_or(Observation::Unparsed)?;
+        let status = integer_property(&output, "ProtectionStatus")?;
+        Ok(protection_state(&status))
     }
 
-    unsafe fn string_property(object: &IWbemClassObject, name: &str) -> Result<String, String> {
+    /// Read one property; the caller clears the returned variant.
+    unsafe fn property(object: &IWbemClassObject, name: &str) -> Result<VARIANT, Failure> {
         let mut value = VARIANT::default();
         let name = wide(name);
         object
             .Get(PCWSTR(name.as_ptr()), 0, &raw mut value, None, None)
-            .map_err(|error| format!("WMI property {name:?} failed: {error}"))?;
+            .map_err(|error| failure(&error))?;
+        Ok(value)
+    }
+
+    /// Read one string property; `None` when WMI reports it without a value.
+    unsafe fn string_property(
+        object: &IWbemClassObject,
+        name: &str,
+    ) -> Result<Option<String>, Failure> {
+        let mut value = property(object, name)?;
         let body = variant_body(&value);
-        if body.vt != VT_BSTR {
-            let _ = VariantClear(&raw mut value);
-            return Err("WMI string property had an unexpected type".into());
-        }
-        let raw = (&raw const body.Anonymous.bstrVal).cast::<BSTR>();
-        let result = (*raw).to_string();
+        let result = if body.vt == VT_BSTR {
+            let raw = (&raw const body.Anonymous.bstrVal).cast::<BSTR>();
+            Ok(Some((*raw).to_string()))
+        } else if wmi_value::is_unset(body.vt.0) {
+            Ok(None)
+        } else {
+            Err(Observation::Unparsed)
+        };
         let _ = VariantClear(&raw mut value);
-        Ok(result)
+        result
     }
 
-    unsafe fn u32_property(object: &IWbemClassObject, name: &str) -> Result<u32, String> {
-        let mut value = VARIANT::default();
-        let name = wide(name);
-        object
-            .Get(PCWSTR(name.as_ptr()), 0, &raw mut value, None, None)
-            .map_err(|error| format!("WMI property {name:?} failed: {error}"))?;
+    unsafe fn integer_property(
+        object: &IWbemClassObject,
+        name: &str,
+    ) -> Result<Observation<u32>, Failure> {
+        let mut value = property(object, name)?;
         let body = variant_body(&value);
-        if body.vt != VT_UI4 {
-            let _ = VariantClear(&raw mut value);
-            return Err("WMI integer property had an unexpected type".into());
-        }
-        let result = body.Anonymous.ulVal;
+        let result = wmi_value::unsigned(body.vt.0, body.Anonymous.ulVal);
         let _ = VariantClear(&raw mut value);
         Ok(result)
     }
@@ -365,19 +397,19 @@ mod platform {
         std::ptr::read_unaligned(std::ptr::from_ref(&value.Anonymous).cast::<VARIANT_0_0>())
     }
 
-    fn system_drive() -> Result<String, String> {
+    fn system_drive() -> Result<String, Failure> {
         use windows::Win32::System::SystemInformation::GetWindowsDirectoryW;
 
         let mut path = vec![0_u16; 32_768];
         let length = unsafe { GetWindowsDirectoryW(Some(&mut path)) };
         if !(3..u32::try_from(path.len()).expect("path length fits u32")).contains(&length) {
-            return Err("Windows directory had an invalid length".into());
+            return Err(Observation::Unparsed);
         }
         let value = String::from_utf16(&path[..usize::try_from(length).unwrap_or(0)])
-            .map_err(|_| "Windows directory was not UTF-16".to_owned())?;
+            .map_err(|_| Observation::Unparsed)?;
         let bytes = value.as_bytes();
         if bytes.len() < 2 || bytes[1] != b':' || !bytes[0].is_ascii_alphabetic() {
-            return Err("Windows directory did not begin with a drive letter".into());
+            return Err(Observation::Unparsed);
         }
         Ok(value[..2].to_ascii_uppercase())
     }
@@ -401,12 +433,12 @@ mod platform {
     }
 
     impl ComApartment {
-        fn initialize() -> Result<Self, String> {
+        fn initialize() -> Result<Self, Failure> {
             let result = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
             if result.is_ok() {
                 Ok(Self { uninitialize: true })
             } else {
-                Err(format!("WMI COM initialization failed: {result}"))
+                Err(Failure::Unparsed)
             }
         }
     }
@@ -419,5 +451,21 @@ mod platform {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protection_status_is_read_from_the_system_volume_only() {
+        assert!(!is_system_volume(None, "C:"));
+        assert!(!is_system_volume(Some("D:"), "C:"));
+        assert!(is_system_volume(Some("c:"), "C:"));
+        let decoded = |raw| protection_state(&crate::wmi_value::unsigned(3, raw));
+        assert_eq!(decoded(1), Observation::Present(true));
+        assert_eq!(decoded(0), Observation::Present(false));
+        assert_eq!(decoded(9), Observation::Unparsed);
     }
 }

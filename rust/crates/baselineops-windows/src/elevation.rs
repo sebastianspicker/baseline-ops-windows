@@ -21,8 +21,6 @@ pub struct ElevatedLaunchPolicy {
 pub enum ElevatedLaunchStatus {
     /// The worker exited and returned its process exit code.
     Exited(i32),
-    /// UAC was declined before process creation.
-    Cancelled,
     /// The worker did not finish before the policy deadline.
     TimedOut,
 }
@@ -226,8 +224,8 @@ mod platform {
         OwnedProcess::from_shell(execute.hProcess)
     }
 
-    fn elevation_error(error: &windows::core::Error) -> PlatformError {
-        if error.code().0 == i32::try_from(ERROR_CANCELLED.0).expect("Win32 error code") {
+    pub(super) fn elevation_error(error: &windows::core::Error) -> PlatformError {
+        if error.code() == ERROR_CANCELLED.to_hresult() {
             PlatformError::ElevationCancelled
         } else {
             PlatformError::TrustFailure(format!("ShellExecuteExW failed: {error}"))
@@ -356,6 +354,23 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_declined_elevation_prompt_is_a_cancellation() {
+        use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_CANCELLED};
+        let error = |code: windows::Win32::Foundation::WIN32_ERROR| {
+            platform::elevation_error(&windows::core::Error::from_hresult(code.to_hresult()))
+        };
+        assert!(matches!(
+            error(ERROR_CANCELLED),
+            PlatformError::ElevationCancelled
+        ));
+        assert!(matches!(
+            error(ERROR_ACCESS_DENIED),
+            PlatformError::TrustFailure(_)
+        ));
     }
 
     #[test]

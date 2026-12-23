@@ -4,12 +4,13 @@
 Audit Windows DNS-over-HTTPS (DoH) client configuration.
 
 .DESCRIPTION
-Checks the Windows DNS client DoH settings in the registry, verifies that DoH
+Checks the DoH Group Policy, the DoH server templates and the DNS client settings in the registry, verifies that DoH
 server endpoints are configured, audits whether plaintext DNS fallback is permitted,
 and validates configured resolvers against a list of known DoH-capable servers.
 
 Findings:
-- FAIL if DoH is explicitly disabled and plaintext DNS fallback is unrestricted.
+- FAIL if DoH is explicitly disabled or prohibited by Group Policy.
+- WARN if Group Policy only allows DoH, or a DoH server template permits plaintext fallback.
 - WARN if DoH is not configured (EnableAutoDoh absent or 0).
 - WARN if a configured DoH name server is not a known DoH-capable resolver.
 - INFO when DoH is enabled and resolvers are recognized.
@@ -154,19 +155,99 @@ function Invoke-Capability52MainPhase01 {
   $RunState.dohBootstrapAddresses  = @()
   $RunState.unknownResolvers       = @()
 
-  # 1. Read EnableAutoDoh
+  # 1. Read EnableAutoDoh. Windows ignores a value that is not a DWORD.
+  $RunState.enableAutoDoh = Get-RegDwordOrNull -Path $script:DnsCacheParams -Name 'EnableAutoDoh'
+}
+function Set-DohPolicySource {
+  # The policy wins over the EnableAutoDoh registry switch. Numbers: 1 prohibit, 2 allow, 3 require.
+  param([hashtable]$RunState)
+  $policy = Get-RegDwordOrNull -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient' -Name 'DoHPolicy'
+  $RunState.dohPolicy = $policy
+  switch ($policy) {
+    1 {
+      $RunState.dohOverride = 'Prohibited by policy'
+      Add-Finding -FindingList $script:Findings -Code 'DOH-PolicyProhibited' -Severity 'High' `
+        -Message 'Group Policy prohibits DoH (DoHPolicy=1). All DNS queries use plaintext UDP/TCP.'
+    }
+    2 {
+      $RunState.dohOverride = 'Allowed by policy'
+      Add-Finding -FindingList $script:Findings -Code 'DOH-PolicyAllowed' -Severity 'Medium' `
+        -Message 'Group Policy allows DoH but does not require it (DoHPolicy=2). Plaintext DNS fallback is permitted.'
+    }
+    3 {
+      $RunState.dohOverride = 'Required by policy'
+      Add-Finding -FindingList $script:Findings -Code 'DOH-PolicyRequired' -Severity 'Info' `
+        -Message 'Group Policy requires DoH (DoHPolicy=3).'
+    }
+    default {
+      if ($null -ne $policy) {
+        Add-Finding -FindingList $script:Findings -Code 'DOH-PolicyUnknownValue' -Severity 'Medium' `
+          -Message ("DoHPolicy has an unexpected value: {0}." -f $policy)
+      }
+    }
+  }
+}
+function Get-DohServerState {
+  # One entry per configured DNS server, with the DoH template that Windows uses for it, if any.
+  param([bool]$Automatic)
+  # fec0:0:0:ffff::1 to ::3 are placeholders of Windows for an interface without IPv6 DNS servers.
+  $servers = @(Get-DnsClientServerAddress -ErrorAction Stop | ForEach-Object { $_.ServerAddresses } | Where-Object { $_ -and $_ -notlike 'fec0:0:0:ffff::*' } | Select-Object -Unique)
+  $templates = @(Get-DnsClientDohServerAddress -ErrorAction Stop | Where-Object { $_.AutoUpgrade -or $Automatic })
+  foreach ($server in $servers) {
+    [pscustomobject]@{ Server = $server; Template = ($templates | Where-Object { $_.ServerAddress -eq $server } | Select-Object -First 1) }
+  }
+}
+function Set-DohTemplateSource {
+  # Without a policy, Windows uses DoH only for a configured server whose template upgrades automatically, or for
+  # every server with a template when EnableAutoDoh is 2.
+  param([hashtable]$RunState)
+  if ($null -ne $RunState.dohPolicy -or $RunState.enableAutoDoh -notin $null, 2) { return }
+  if (-not (Get-Command -Name Get-DnsClientDohServerAddress -ErrorAction SilentlyContinue)) {
+    # EnableAutoDoh=2 needs the templates; without them nothing could be checked.
+    $severity = if ($RunState.enableAutoDoh -eq 2) { 'Medium' } else { 'Info' }
+    Add-Finding -FindingList $script:Findings -Code 'DOH-TemplatesUnavailable' -Severity $severity `
+      -Message 'This Windows version has no DoH server templates (Get-DnsClientDohServerAddress).'
+    return
+  }
   try {
-    $RunState.enableAutoDoh = Get-RegValue -Path $script:DnsCacheParams -Name 'EnableAutoDoh' -ErrorAction SilentlyContinue
+    $servers = @(Get-DohServerState -Automatic ($RunState.enableAutoDoh -eq 2))
   } catch {
-    $RunState.enableAutoDoh = $null
+    Add-Finding -FindingList $script:Findings -Code 'DOH-TemplateQueryFailed' -Severity 'Medium' `
+      -Message ("DoH server templates could not be checked: {0}" -f $_.Exception.Message)
+    return
+  }
+  Add-DohServerFinding -RunState $RunState -Servers $servers
+}
+function Add-DohServerFinding {
+  param([hashtable]$RunState, [AllowEmptyCollection()][object[]]$Servers)
+  $used = @($Servers | Where-Object { $_.Template })
+  if ($used.Count -eq 0 -and $null -eq $RunState.enableAutoDoh) { return }
+  foreach ($server in $used) { Add-DohTemplateFinding -Template $server.Template }
+  foreach ($server in @($Servers | Where-Object { -not $_.Template })) {
+    Add-Finding -FindingList $script:Findings -Code 'DOH-ServerPlaintext' -Severity 'Medium' `
+      -Message ("DNS server '{0}' has no DoH template that Windows uses. Queries to it stay plaintext." -f $server.Server)
+  }
+  if ($null -eq $RunState.enableAutoDoh) { $RunState.dohOverride = 'Enabled (Server templates)' }
+}
+function Add-DohTemplateFinding {
+  param($Template)
+  Add-Finding -FindingList $script:Findings -Code 'DOH-AutoUpgrade' -Severity 'Info' `
+    -Message ("DNS server '{0}' is upgraded to DoH automatically." -f $Template.ServerAddress)
+  if ($Template.AllowFallbackToUdp) {
+    Add-Finding -FindingList $script:Findings -Code 'DOH-FallbackAllowed' -Severity 'Medium' `
+      -Message ("DNS server '{0}' allows fallback to plaintext DNS." -f $Template.ServerAddress)
   }
 }
 function Invoke-Capability52MainPhase02 {
   param([hashtable]$RunState)
+  if ($RunState['dohOverride']) {
+    $RunState.dohModeLabel = $RunState['dohOverride']
+    return
+  }
   if ($null -eq $RunState.enableAutoDoh) {
     $RunState.dohModeLabel = 'NotConfigured'
     Add-Finding -FindingList $script:Findings -Code 'DOH-NotConfigured' -Severity 'Medium' `
-      -Message 'EnableAutoDoh registry value is absent. DoH is not explicitly configured; the DNS client may use plaintext DNS.'
+      -Message 'EnableAutoDoh is absent or not a DWORD. DoH is not explicitly configured; the DNS client may use plaintext DNS.'
   } else {
     $RunState.dohModeLabel = $script:DoHModeMap[[int]$RunState.enableAutoDoh]
     if (-not $RunState.dohModeLabel) { $RunState.dohModeLabel = "Unknown($($RunState.enableAutoDoh))" }
@@ -177,11 +258,11 @@ function Invoke-Capability52MainPhase02 {
           -Message 'DoH is explicitly disabled (EnableAutoDoh=0). All DNS queries use plaintext UDP/TCP.'
       }
       1 {
-        Add-Finding -FindingList $script:Findings -Code 'DOH-EnabledExplicit' -Severity 'Low' `
+        Add-Finding -FindingList $script:Findings -Code 'DOH-EnabledExplicit' -Severity 'Info' `
           -Message 'DoH is enabled with explicit server configuration (EnableAutoDoh=1).'
       }
       2 {
-        Add-Finding -FindingList $script:Findings -Code 'DOH-EnabledAutomatic' -Severity 'Low' `
+        Add-Finding -FindingList $script:Findings -Code 'DOH-EnabledAutomatic' -Severity 'Info' `
           -Message 'DoH is enabled automatically for supported resolvers (EnableAutoDoh=2).'
       }
       default {
@@ -205,12 +286,12 @@ function Invoke-Capability52MainPhase03 {
           Add-Finding -FindingList $script:Findings -Code 'DOH-UnknownResolver' -Severity 'Medium' `
             -Message ("DoH name server '{0}' is not in the list of known DoH-capable resolvers. Verify this is an authorized resolver." -f $server)
         } else {
-          Add-Finding -FindingList $script:Findings -Code 'DOH-KnownResolver' -Severity 'Low' `
+          Add-Finding -FindingList $script:Findings -Code 'DOH-KnownResolver' -Severity 'Info' `
             -Message ("DoH name server '{0}' is a known DoH-capable resolver." -f $server)
         }
       }
     } else {
-      if ($null -ne $RunState.enableAutoDoh -and [int]$RunState.enableAutoDoh -eq 1) {
+      if (-not $RunState['dohOverride'] -and [string]$RunState.enableAutoDoh -eq '1') {
         Add-Finding -FindingList $script:Findings -Code 'DOH-NoServersConfigured' -Severity 'High' `
           -Message 'DoH is set to explicit mode (EnableAutoDoh=1) but DohNameServers is not configured. DoH may not function.'
       }
@@ -237,12 +318,12 @@ function Invoke-Capability52MainPhase05 {
     $autoDohMode = if ($null -ne $RunState.enableAutoDoh) { [int]$RunState.enableAutoDoh } else { -1 }
     if ($autoDohMode -gt 0 -and $RunState.dohNameServers.Count -gt 0) {
       # DoH is configured; check whether fallback is restricted.
-      $blockFallback = Get-RegValue -Path $script:DnsCacheParams -Name 'BlockUntrustedDoh' -ErrorAction SilentlyContinue
-      if ($null -eq $blockFallback -or [int]$blockFallback -ne 1) {
+      $blockFallback = Get-RegDwordOrNull -Path $script:DnsCacheParams -Name 'BlockUntrustedDoh'
+      if ($blockFallback -ne 1) {
         Add-Finding -FindingList $script:Findings -Code 'DOH-FallbackAllowed' -Severity 'Medium' `
           -Message 'DoH is configured but BlockUntrustedDoh is not set to 1. Plaintext DNS fallback may be permitted.'
       } else {
-        Add-Finding -FindingList $script:Findings -Code 'DOH-FallbackBlocked' -Severity 'Low' `
+        Add-Finding -FindingList $script:Findings -Code 'DOH-FallbackBlocked' -Severity 'Info' `
           -Message 'BlockUntrustedDoh=1: plaintext DNS fallback is prohibited when DoH fails.'
       }
     }
@@ -252,6 +333,10 @@ function Invoke-Capability52MainPhase05 {
 }
 function Invoke-Capability52MainPhase06 {
   param([hashtable]$RunState)
+  if ($ConfigPath) {
+    Add-Finding -FindingList $script:Findings -Code 'DOH-ConfigPathIgnored' -Severity 'Medium' `
+      -Message 'This audit reads no configuration file; -ConfigPath was ignored.'
+  }
   $Findings = @($script:Findings.ToArray())
   $findingsCount = @($Findings).Count
 
@@ -274,8 +359,6 @@ function Invoke-Capability52MainPhase06 {
     Write-KeyValue -Key 'UnknownResolvers'  -Value ([string]$RunState.unknownResolvers.Count)
     Write-KeyValue -Key 'Findings'          -Value ([string]$findingsCount)
   }
-
-  $RunState.highFindings = @($Findings | Where-Object { $_.Severity -eq 'High' })
 }
 function Invoke-Capability52Main {
   param()
@@ -283,6 +366,8 @@ function Invoke-Capability52Main {
 
   }
   . Invoke-Capability52MainPhase01 -RunState $RunState
+  Set-DohPolicySource -RunState $RunState
+  Set-DohTemplateSource -RunState $RunState
   . Invoke-Capability52MainPhase02 -RunState $RunState
   . Invoke-Capability52MainPhase03 -RunState $RunState
   . Invoke-Capability52MainPhase04 -RunState $RunState
@@ -292,15 +377,7 @@ function Invoke-Capability52Main {
 }
 
 . Invoke-Capability52Main
-function Get-Capability52ResultToken {
-  param([hashtable]$RunState)
-  $resultToken  = if ($Strict -and $findingsCount -gt 0) { 'FAIL' }
-    elseif ($RunState.highFindings.Count -gt 0) { 'FAIL' }
-    elseif ($findingsCount -gt 0) { 'WARN' }
-    else { 'OK' }
-  return $resultToken
-}
-$resultToken = Get-Capability52ResultToken -RunState $RunState
+$resultToken = Get-OpenFindingResultToken -Findings $Findings -Strict:$Strict -Failed:([bool]($Findings | Where-Object { $_.Severity -eq 'High' }))
 $v2Result = Get-V2ResultObject -ScriptName '52-DoH-Audit.ps1' -Mode $Mode `
   -Result $resultToken -Findings $Findings -Summary $RunState.summary `
   -Metadata @{ UnknownResolvers = $RunState.unknownResolvers; DohNameServers = $RunState.dohNameServers }

@@ -48,6 +48,8 @@ pub struct WdagReadinessObservation {
     pub virtualization_firmware_enabled: Observation<bool>,
     /// Presence of the fixed `AppHVSI` policy key.
     pub policy_configured: Observation<bool>,
+    /// Number of values under that key.
+    pub policy_value_count: Observation<u32>,
 }
 
 /// Deterministic capability 47 output.
@@ -86,9 +88,35 @@ pub fn evaluate_wdag_readiness(
         &observation.policy_configured,
         &mut findings,
     );
+    evaluate_policy_values(
+        &observation.policy_configured,
+        &observation.policy_value_count,
+        &mut findings,
+    );
     WdagReadinessAudit {
         observation,
         findings,
+    }
+}
+
+/// A key without values configures nothing.
+fn evaluate_policy_values(
+    configured: &Observation<bool>,
+    values: &Observation<u32>,
+    findings: &mut Vec<PolicyFinding>,
+) {
+    if !matches!(configured, Observation::Present(true)) {
+        return;
+    }
+    match values {
+        Observation::Present(0) => findings.push(finding(
+            "WDAG-PolicyEmpty",
+            FindingStatus::Warning,
+            Severity::Medium,
+            "The AppHVSI policy key exists but holds no values.",
+        )),
+        Observation::Present(_) => {}
+        value => incomplete("WDAG-PolicyValues", value, findings),
     }
 }
 
@@ -219,6 +247,7 @@ mod tests {
             edition: Observation::Present(WindowsEdition::Other(4)),
             virtualization_firmware_enabled: Observation::Present(true),
             policy_configured: Observation::Present(true),
+            policy_value_count: Observation::Present(1),
         }
     }
 
@@ -234,6 +263,15 @@ mod tests {
                 .iter()
                 .any(|item| item.code == "WDAG-FeatureUnsupportedOnPro")
         );
+    }
+
+    #[test]
+    fn a_policy_key_without_values_is_a_finding() {
+        let mut observation = enabled();
+        observation.policy_value_count = Observation::Present(0);
+        let audit = evaluate_wdag_readiness(observation, &WdagReadinessPolicy::default());
+        assert_eq!(audit.findings.len(), 1);
+        assert_eq!(audit.findings[0].code, "WDAG-PolicyEmpty");
     }
 
     #[test]

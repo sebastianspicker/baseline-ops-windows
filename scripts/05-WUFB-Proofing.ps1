@@ -25,22 +25,22 @@
   Catalog loading behavior:
   - If -CatalogPath is provided, that file is used as the catalog.
   - Otherwise, -ConfigPath may be used to point to a configuration JSON that references a catalog path.
-  - If no valid JSON can be loaded, built-in defaults are used so the script remains functional.
+  - Without -CatalogPath and -ConfigPath, built-in defaults are used.
+  - A given catalog or config that cannot be used (missing, invalid, missing section, unknown value) gives FAIL
+    before anything is changed.
+  - AllowMU and ActiveHours are accepted in a catalog, but the script neither checks nor sets them.
 
 .PARAMETER CatalogPath
   Path to a baseline catalog JSON file describing the desired Windows Update policy intent.
-  If the file doesn't exist or cannot be parsed, the script falls back to built-in defaults.
+  A file that cannot be used gives FAIL.
 
 .PARAMETER ConfigPath
   Path to a configuration JSON file.
   The config may reference a catalog file path (for example: config.WUfB.CatalogPath).
-  If the config doesn't exist or cannot be parsed, the script falls back to built-in defaults unless -CatalogPath
-  was provided.
+  A config that cannot be used, or has no WUfB.CatalogPath, gives FAIL unless -CatalogPath is given.
 
 .PARAMETER Strict
-  Changes result handling when drift is detected.
-  - Without -Strict: drift is reported as DRIFT (useful for audit reporting without failing a pipeline).
-  - With -Strict: drift is treated as WARNING and the script exits with a non-zero status code to signal attention.
+  Without -Strict, drift gives WARN. With -Strict, any open finding that is not Info gives FAIL.
 
 .PARAMETER PassThru
   Emits one structured result object to the pipeline at the end of the run.
@@ -133,6 +133,8 @@ Import-Module (Join-Path $script:LibPath 'EventLog.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'Console.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'Registry.psm1') -Force -DisableNameChecking
 Import-Module (Join-Path $script:LibPath 'Results.psm1') -Force
+Import-Module (Join-Path $script:LibPath 'Validation.psm1') -Force
+Import-Module (Join-Path $script:LibPath 'JsonCatalog.psm1') -Force
 Import-Module (Join-Path $script:LibPath Serialization.psm1) -Force
 
 
@@ -141,7 +143,11 @@ Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'internal/05-WUFB-Proofing.runtime.ps1')
 $script:__V2Context = Initialize-V2Context -ScriptName '05-WUFB-Proofing.ps1' -BoundParameters $PSBoundParameters `
   -Values @{ Mode = $Mode; ConfigPath = $ConfigPath; OutputFormat = $OutputFormat; OutputPath = $OutputPath; PassThru = $PassThru; Strict = $Strict; Quiet = $Quiet; NoColor = $NoColor; DeriveRemediate = $true }
-$Remediate = Initialize-WufbEntry -V2Context $script:__V2Context
+$Remediate = [bool]$script:__V2Context.Remediate
+if ($script:__V2Context.Quiet) { $InformationPreference = 'SilentlyContinue'; $VerbosePreference = 'SilentlyContinue' }
+$script:NoColor = [bool]$script:__V2Context.NoColor
+# Set here: a preference set inside a function is gone when the function returns.
+$ErrorActionPreference = 'Stop'
 
 $isWindowsHost = ($env:OS -eq 'Windows_NT')
 if (-not $isWindowsHost) {
@@ -160,7 +166,7 @@ Write-WufbStart -Remediate ([bool]$Remediate)
 Invoke-WufbRun -RunState $runState -CatalogPath $CatalogPath -ConfigPath $ConfigPath -Remediate ([bool]$Remediate) -Strict ([bool]$Strict)
 
 # V2 output contract
-$resultToken = Get-WufbResultToken -RunState $runState
+$resultToken = Get-OpenFindingResultToken -Findings $script:Findings.ToArray() -Strict:$Strict -Failed:(-not $runState.Ok)
 $v2Result = Get-V2ResultObject -ScriptName '05-WUFB-Proofing.ps1' -Mode $Mode -Result $resultToken -Findings (ConvertTo-ObjectArray -InputObject $script:Findings) -Summary (New-WufbV2Summary -RunState $runState) -Metadata @{}
 Write-ResultObject -ResultObject $v2Result -OutputFormat $OutputFormat -OutputPath $OutputPath
 if ($PassThru) { $v2Result }

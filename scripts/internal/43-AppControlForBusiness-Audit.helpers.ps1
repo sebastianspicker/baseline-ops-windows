@@ -39,14 +39,32 @@ function Get-EfiBootPaths {
     $vols = Get-Volume -ErrorAction Stop
     foreach ($v in $vols) {
       if ($null -ne $v.DriveLetter -and $v.FileSystemType -eq 'FAT32') {
-        $paths.Add(("{0}:\Microsoft\Boot" -f $v.DriveLetter)) | Out-Null
+        $paths.Add(("{0}:\EFI\Microsoft\Boot" -f $v.DriveLetter)) | Out-Null
       }
     }
   } catch {
-    Add-Finding -FindingList $script:Findings -Code 'AC-EFIVolumeEnumFailed' -Severity 'Info' -Message ("EFI volumes could not be enumerated (best-effort): {0}" -f $_.Exception.Message)
+    Add-Finding -FindingList $script:Findings -Code 'AC-EFIVolumeEnumFailed' -Severity 'Low' -Message ("EFI volumes could not be checked: {0}" -f $_.Exception.Message)
   }
 
   return @($paths.ToArray())
+}
+
+function Add-AppControlScanFailure {
+  param([string]$Path, [string]$Reason)
+  if (@($script:Findings | Where-Object { $_.Code -eq 'AC-PolicyScanIncomplete' }).Count -gt 0) { return }
+  Add-Finding -FindingList $script:Findings -Code 'AC-PolicyScanIncomplete' -Severity 'Medium' `
+    -Message ("Policy folders could not be read completely (first: {0}): {1}" -f $Path, $Reason)
+}
+
+function Get-AppControlDirectoryFiles {
+  param([string]$Path)
+  try { return @(Get-ChildItem -LiteralPath $Path -File -ErrorAction Stop) }
+  catch { Add-AppControlScanFailure -Path $Path -Reason $_.Exception.Message; return @() }
+}
+function Get-AppControlChildDirectories {
+  param([string]$Path)
+  try { return @(Get-ChildItem -LiteralPath $Path -Directory -ErrorAction Stop) }
+  catch { Add-AppControlScanFailure -Path $Path -Reason $_.Exception.Message; return @() }
 }
 
 function Get-ChildItemDepthLimited {
@@ -57,11 +75,6 @@ function Get-ChildItemDepthLimited {
   )
 
   $results = New-Object 'System.Collections.Generic.List[object]'
-
-  if ($MaxDepth -le 0) {
-    foreach ($file in @(Get-AppControlDirectoryFiles -Path $Path)) { $results.Add($file) | Out-Null }
-    return @($results.ToArray())
-  }
 
   # BFS to implement depth limit (PS 5.1 has no -Depth on Get-ChildItem)
   $q = New-Object 'System.Collections.Generic.Queue[object]'
@@ -83,15 +96,20 @@ function Get-ChildItemDepthLimited {
 
   return @($results.ToArray())
 }
-function Get-AppControlDirectoryFiles {
-  param([string]$Path)
-  try { return @(Get-ChildItem -LiteralPath $Path -File -ErrorAction SilentlyContinue) }
-  catch { Write-Verbose ("App Control directory enumeration failed for '{0}': {1}" -f $Path,$_.Exception.Message); return @() }
-}
-function Get-AppControlChildDirectories {
-  param([string]$Path)
-  try { return @(Get-ChildItem -LiteralPath $Path -Directory -ErrorAction SilentlyContinue) }
-  catch { return @() }
+
+function New-AppControlPolicyRecord {
+  param($Item, [string]$Root)
+  $metadata = Get-AppControlPolicyMetadata -Item $Item
+  [pscustomobject]@{
+    Path          = $Item.FullName
+    Name          = $Item.Name
+    Extension     = $Item.Extension
+    Length        = [int64]$Item.Length
+    LastWriteTime = $Item.LastWriteTime
+    PolicyIdHint  = $metadata.PolicyId
+    KindHint      = $metadata.Kind
+    Root          = $Root
+  }
 }
 
 function Get-PolicyFilesFromRoots {
@@ -99,40 +117,24 @@ function Get-PolicyFilesFromRoots {
   param(
     [Parameter(Mandatory)][string[]]$Roots,
     [ValidateRange(0, 10)][int]$MaxDepth = 4,
-    [bool]$IncludeCip = $true,
-    [bool]$IncludeP7b = $true,
-    [bool]$IncludeXml = $true,
+    [string[]]$Extensions,
     [ValidateRange(1, 20000)][int]$MaxFiles = 5000
   )
 
-  $allowedExt = @(Get-AppControlPolicyExtensions -IncludeCip $IncludeCip -IncludeP7b $IncludeP7b -IncludeXml $IncludeXml)
-
   $out = New-Object 'System.Collections.Generic.List[object]'
+  # The roots overlap, so a file is counted once by its full path.
+  $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
 
   foreach ($root in ($Roots | Where-Object { $_ } | Sort-Object -Unique)) {
     if (-not (Test-Path -LiteralPath $root)) { continue }
 
-    $items = Get-ChildItemDepthLimited -Path $root -MaxDepth $MaxDepth
-
-    foreach ($i in $items) {
+    foreach ($i in @(Get-ChildItemDepthLimited -Path $root -MaxDepth $MaxDepth)) {
+      if (-not (Test-AppControlPolicyFile -Item $i -AllowedExtensions $Extensions) -or -not $seen.Add($i.FullName)) { continue }
       if ($out.Count -ge $MaxFiles) {
-        Add-Finding -FindingList $script:Findings -Code 'AC-PolicyScanTruncated' -Severity 'Warning' -Message ("Policy scan truncated at MaxPolicyFiles={0}." -f $MaxFiles)
+        Add-Finding -FindingList $script:Findings -Code 'AC-PolicyScanTruncated' -Severity 'Medium' -Message ("Policy scan truncated at MaxPolicyFiles={0}." -f $MaxFiles)
         return @($out.ToArray())
       }
-
-      if (Test-AppControlPolicyFile -Item $i -AllowedExtensions $allowedExt) {
-        $metadata = Get-AppControlPolicyMetadata -Item $i
-        $out.Add([pscustomobject]@{
-          Path          = $i.FullName
-          Name          = $i.Name
-          Extension     = $i.Extension
-          Length        = [int64]$i.Length
-          LastWriteTime = $i.LastWriteTime
-          PolicyIdHint  = $metadata.PolicyId
-          KindHint      = $metadata.Kind
-          Root          = $root
-        }) | Out-Null
-      }
+      $out.Add((New-AppControlPolicyRecord -Item $i -Root $root)) | Out-Null
     }
   }
 
@@ -160,86 +162,75 @@ function Get-AppControlPolicyMetadata {
   return [pscustomobject]@{ PolicyId = $policyId; Kind = $kind }
 }
 
-function Invoke-Capability43MainPhase01 {
-  param([hashtable]$RunState)
-  $configDefaults = @{
-    Enabled               = $true
-    AdditionalPolicyRoots = @()     # Caller-provided policy roots can be added here.
-    IncludeEfiScan        = $true
-    IncludeXmlFiles       = $true
-    IncludeP7bFiles       = $true
-    IncludeCipFiles       = $true
-    ExportDelimiter       = ','
-    PreferWriteInformation= $false  # if true: summary uses Write-Information additionally
-  }
+function Get-AppControlPolicyRoots {
+  # Fixed local folders only: a config file must not send an elevated run to another path or share.
+  param([bool]$IncludeEfiScan)
 
-  $sanitized = if ([string]::IsNullOrWhiteSpace($ConfigPath)) { $null } else { Sanitize-Path -Path $ConfigPath -MustExist }
-  $cfgResult = Read-ConfigWithDefaults -Path $sanitized -Defaults $configDefaults
-  $config = $cfgResult.Config
-
-  if (-not $cfgResult.Meta.Provided) {
-    Add-Finding -FindingList $script:Findings -Code 'AC-ConfigMissing' -Severity 'Info' -Message 'No config JSON provided; using defaults.'
-  } elseif (-not $cfgResult.Meta.Loaded) {
-    if ($cfgResult.Meta.Error -eq 'ConfigPath not found.') {
-      Add-Finding -FindingList $script:Findings -Code 'AC-ConfigNotFound' -Severity 'Warning' -Message 'Config JSON not found at [configured path]; using defaults.'
-    } elseif ($cfgResult.Meta.Error -eq 'Config file is empty.') {
-      Add-Finding -FindingList $script:Findings -Code 'AC-ConfigEmpty' -Severity 'Warning' -Message 'Config JSON is empty; using defaults.'
-    } else {
-      Add-Finding -FindingList $script:Findings -Code 'AC-ConfigInvalidJson' -Severity 'Warning' -Message ("Config JSON could not be parsed; using defaults. Error: {0}" -f $cfgResult.Meta.Error)
-    }
-  }
-
-  $RunState.b = ConvertTo-BooleanOrNull $config.Enabled
+  $windowsRoot = [Environment]::GetFolderPath([Environment+SpecialFolder]::Windows)
+  if ([string]::IsNullOrWhiteSpace($windowsRoot)) { throw 'Trusted Windows directory is unavailable.' }
+  $codeIntegrity = "{0}\System32\CodeIntegrity" -f $windowsRoot.TrimEnd('\')
+  "$codeIntegrity\CiPolicies\Active"
+  $codeIntegrity
+  "$codeIntegrity\CiPolicies"
+  if ($IncludeEfiScan) { Get-EfiBootPaths }
 }
 
-function Invoke-Capability43MainPhase02 {
-  param([hashtable]$RunState)
-  if ($null -ne $RunState.b) { $config.Enabled = $RunState.b } else { $config.Enabled = $configDefaults.Enabled }
+function Get-AppControlEvents {
+  param([string]$LogName, [object]$LogInfo)
 
-  $RunState.b = ConvertTo-BooleanOrNull $config.IncludeEfiScan
-  if ($null -ne $RunState.b) { $config.IncludeEfiScan = $RunState.b } else { $config.IncludeEfiScan = $configDefaults.IncludeEfiScan }
-
-  $RunState.b = ConvertTo-BooleanOrNull $config.IncludeXmlFiles
-  if ($null -ne $RunState.b) { $config.IncludeXmlFiles = $RunState.b } else { $config.IncludeXmlFiles = $configDefaults.IncludeXmlFiles }
-
-  $RunState.b = ConvertTo-BooleanOrNull $config.IncludeP7bFiles
-  if ($null -ne $RunState.b) { $config.IncludeP7bFiles = $RunState.b } else { $config.IncludeP7bFiles = $configDefaults.IncludeP7bFiles }
-
-  $RunState.b = ConvertTo-BooleanOrNull $config.IncludeCipFiles
-  if ($null -ne $RunState.b) { $config.IncludeCipFiles = $RunState.b } else { $config.IncludeCipFiles = $configDefaults.IncludeCipFiles }
-
-  $RunState.b = ConvertTo-BooleanOrNull $config.PreferWriteInformation
-}
-
-function Invoke-Capability43MainPhase03 {
-  param([hashtable]$RunState)
-  if ($null -ne $RunState.b) { $config.PreferWriteInformation = $RunState.b } else { $config.PreferWriteInformation = $configDefaults.PreferWriteInformation }
-
-  if ($null -ne $config.ExportDelimiter -and [string]$config.ExportDelimiter) {
-    $d = [string]$config.ExportDelimiter
-    if ($d.Length -eq 1) { $config.ExportDelimiter = $d }
-    else {
-      Add-Finding -FindingList $script:Findings -Code 'AC-ConfigBadDelimiter' -Severity 'Warning' -Message 'ExportDelimiter must be a single character; using default.'
-      $config.ExportDelimiter = $configDefaults.ExportDelimiter
-    }
+  if (-not $LogInfo) { return }
+  if (-not $LogInfo.IsEnabled) {
+    Add-Finding -FindingList $script:Findings -Code 'AC-CILogDisabled' -Severity 'Info' -Message 'CI Operational log is disabled.'
+    return
+  }
+  try {
+    $startTime = (Get-Date).AddHours(-1 * $HoursBack)
+    Get-WinEvent -FilterHashtable @{ LogName = $LogName; StartTime = $startTime } -MaxEvents $MaxEvents -ErrorAction Stop |
+      Select-Object TimeCreated, Id, LevelDisplayName, ProviderName, Message |
+      Sort-Object TimeCreated -Descending
+  } catch {
+    if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { return }
+    Add-Finding -FindingList $script:Findings -Code 'AC-CILogReadFailed' -Severity 'Medium' -Message ("CI events could not be read: {0}" -f $_.Exception.Message)
   }
 }
 
-function Invoke-Capability43MainPhase04 {
-  if ($null -ne $config.AdditionalPolicyRoots) {
-    $roots = @()
-    foreach ($r in @($config.AdditionalPolicyRoots)) {
-      $s = [string]$r
-      if (-not [string]::IsNullOrWhiteSpace($s)) { $roots += $s }
-    }
-    $config.AdditionalPolicyRoots = $roots
-  } else {
-    $config.AdditionalPolicyRoots = @()
+function Get-AppControlLogInfo {
+  param([string]$LogName)
+  try {
+    Get-WinEvent -ListLog $LogName -ErrorAction Stop
+  } catch {
+    Add-Finding -FindingList $script:Findings -Code 'AC-CILogNotFoundOrNoAccess' -Severity 'Medium' -Message ("CI Operational log not available or no access: {0}" -f $_.Exception.Message)
   }
 }
 
-function Invoke-Capability43MainPhase06 {
-  param([hashtable]$RunState)
+function Get-AppControlEnforcement {
+  # Policy files and CI events also exist on unmanaged Windows; only the status says that a policy applies.
+  try {
+    $guard = Get-CimInstance -ClassName Win32_DeviceGuard -Namespace 'root\Microsoft\Windows\DeviceGuard' -ErrorAction Stop
+    $userMode = Get-OptionalProperty -Object $guard -Name 'UsermodeCodeIntegrityPolicyEnforcementStatus'
+    if ($null -eq $userMode) { throw 'Win32_DeviceGuard holds no user mode enforcement status.' }
+    return [pscustomobject]@{ UserMode = [int]$userMode; KernelMode = (Get-OptionalProperty -Object $guard -Name 'CodeIntegrityPolicyEnforcementStatus') }
+  } catch {
+    Add-Finding -FindingList $script:Findings -Code 'AC-EnforcementStatusUnknown' -Severity 'Medium' `
+      -Message ("Whether an App Control policy applies could not be checked: {0}" -f $_.Exception.Message)
+    return $null
+  }
+}
+
+function Add-AppControlEnforcementFinding {
+  # UsermodeCodeIntegrityPolicyEnforcementStatus: 0 = off, 1 = audit, 2 = enforced.
+  param([AllowNull()]$Enforcement)
+  if ($null -eq $Enforcement) { return }
+  if ($Enforcement.UserMode -eq 0) {
+    Add-Finding -FindingList $script:Findings -Code 'AC-NotActive' -Severity 'Medium' -Message 'No App Control policy applies to programs. Every program can run.'
+  } elseif ($Enforcement.UserMode -eq 1) {
+    Add-Finding -FindingList $script:Findings -Code 'AC-AuditOnly' -Severity 'Medium' -Message 'The App Control policy only records programs (audit mode). It blocks nothing.'
+  }
+}
+
+function Invoke-Capability43Audit {
+  param([hashtable]$Config)
+
   $runningAsAdmin = Test-IsAdmin
   if (-not $runningAsAdmin) {
     Add-Finding -FindingList $script:Findings -Code 'AC-NotElevated' -Severity 'Info' -Message 'Not running elevated; log/file access may be incomplete.'
@@ -247,158 +238,38 @@ function Invoke-Capability43MainPhase06 {
 
   # 1) Code Integrity events
   $ciLog = 'Microsoft-Windows-CodeIntegrity/Operational'
-  $RunState.ciLogInfo = $null
-  try {
-    $RunState.ciLogInfo = Get-WinEvent -ListLog $ciLog -ErrorAction Stop
-  } catch {
-    Add-Finding -FindingList $script:Findings -Code 'AC-CILogNotFoundOrNoAccess' -Severity 'Warning' -Message ("CI Operational log not available or no access: {0}" -f $_.Exception.Message)
-  }
-
-  $RunState.events = @()
-}
-
-function Invoke-Capability43MainPhase07 {
-  param([hashtable]$RunState)
-  if ($RunState.ciLogInfo -and $RunState.ciLogInfo.IsEnabled) {
-    try {
-      $startTime = (Get-Date).AddHours(-1 * $HoursBack)
-      $RunState.events = Get-WinEvent -FilterHashtable @{ LogName = $ciLog; StartTime = $startTime } -MaxEvents $MaxEvents -ErrorAction Stop |
-        Select-Object TimeCreated, Id, LevelDisplayName, ProviderName, Message |
-        Sort-Object TimeCreated -Descending
-    } catch {
-      Add-Finding -FindingList $script:Findings -Code 'AC-CILogReadFailed' -Severity 'Warning' -Message ("CI events could not be read: {0}" -f $_.Exception.Message)
-    }
-  } elseif ($RunState.ciLogInfo -and -not $RunState.ciLogInfo.IsEnabled) {
-    Add-Finding -FindingList $script:Findings -Code 'AC-CILogDisabled' -Severity 'Info' -Message 'CI Operational log is disabled.'
-  }
+  $logInfo = Get-AppControlLogInfo -LogName $ciLog
+  $events = @(Get-AppControlEvents -LogName $ciLog -LogInfo $logInfo)
 
   # 2) Policy files
-  $RunState.windowsRoot = [Environment]::GetFolderPath([Environment+SpecialFolder]::Windows)
-}
+  $roots = @(Get-AppControlPolicyRoots -IncludeEfiScan $Config.IncludeEfiScan)
+  $extensions = @(Get-AppControlPolicyExtensions -IncludeCip $Config.IncludeCipFiles -IncludeP7b $Config.IncludeP7bFiles -IncludeXml $Config.IncludeXmlFiles)
+  $policyFiles = @(Get-PolicyFilesFromRoots -Roots $roots -MaxDepth $RecurseMaxDepth -Extensions $extensions -MaxFiles $MaxPolicyFiles)
+  Add-AppControlPolicyFinding -PolicyFiles $policyFiles
 
-function Invoke-Capability43MainPhase08 {
-  param([hashtable]$RunState)
-  if ([string]::IsNullOrWhiteSpace($RunState.windowsRoot)) { throw 'Trusted Windows directory is unavailable.' }
-  $osRoots = @(
-    ("{0}\System32\CodeIntegrity\CiPolicies\Active" -f $RunState.windowsRoot.TrimEnd('\')),
-    ("{0}\System32\CodeIntegrity" -f $RunState.windowsRoot.TrimEnd('\')),
-    ("{0}\System32\CodeIntegrity\CiPolicies" -f $RunState.windowsRoot.TrimEnd('\'))
-  )
-
-  $efiRoots = @()
-  if ($config.IncludeEfiScan) {
-    $efiRoots = Get-EfiBootPaths
-  }
-
-  $roots = @($osRoots + $efiRoots + @($config.AdditionalPolicyRoots)) | Where-Object { $_ }
-
-  $policyFiles = Get-PolicyFilesFromRoots -Roots $roots -MaxDepth $RecurseMaxDepth `
-    -IncludeCip $config.IncludeCipFiles -IncludeP7b $config.IncludeP7bFiles -IncludeXml $config.IncludeXmlFiles `
-    -MaxFiles $MaxPolicyFiles
-
-  $policyFiles = @($policyFiles)
-
-  if ($policyFiles.Count -eq 0) {
-    Add-Finding -FindingList $script:Findings -Code 'AC-NoPolicyFilesFound' -Severity 'Info' -Message 'No policy files found in scanned roots (deployment can still exist via other mechanisms).'
-  } else {
-      Add-Finding -FindingList $script:Findings -Code 'AC-PoliciesDetected' -Severity 'Low' -Message "Detected $($policyFiles.Count) App Control policy files." -Extra @{ Files = $policyFiles.Path }
-  }
-
-  # 3) Indicators + Summary
-  $eventsCount  = ($RunState.events | Measure-Object).Count
-  $likelyActive = ($policyFiles.Count -gt 0) -or ($eventsCount -gt 0)
-
-  $RunState.indicators = [pscustomobject]@{
+  # 3) Indicators
+  $enforcement = Get-AppControlEnforcement
+  Add-AppControlEnforcementFinding -Enforcement $enforcement
+  $indicators = [pscustomobject]@{
     CodeIntegrityLogName = $ciLog
     LookbackHours        = $HoursBack
     RunningAsAdmin       = $runningAsAdmin
-    CILogEnabled         = if ($RunState.ciLogInfo) { [bool]$RunState.ciLogInfo.IsEnabled } else { $null }
-    RecentCIEventsCount  = $eventsCount
+    CILogEnabled         = if ($logInfo) { [bool]$logInfo.IsEnabled } else { $null }
+    RecentCIEventsCount  = $events.Count
     PolicyFilesCount     = $policyFiles.Count
-    LikelyActive         = $likelyActive
+    LikelyActive         = if ($enforcement) { $enforcement.UserMode -gt 0 } else { $null }
+    UserModeEnforcementStatus   = if ($enforcement) { $enforcement.UserMode } else { $null }
+    KernelModeEnforcementStatus = if ($enforcement) { $enforcement.KernelMode } else { $null }
     ScannedRootsCount    = ($roots | Sort-Object -Unique | Measure-Object).Count
   }
+  [pscustomobject]@{ Indicators = $indicators; PolicyFiles = $policyFiles; Events = $events }
+}
 
-  $RunState.summary = [pscustomobject]@{
-    ComputerName  = $env:COMPUTERNAME
-    LikelyActive  = $likelyActive
-    FindingsCount = $script:Findings.Count
-    Timestamp     = Get-Date
+function Add-AppControlPolicyFinding {
+  param([object[]]$PolicyFiles)
+  if ($PolicyFiles.Count -eq 0) {
+    Add-Finding -FindingList $script:Findings -Code 'AC-NoPolicyFilesFound' -Severity 'Info' -Message 'No policy files found in scanned roots (deployment can still exist via other mechanisms).'
+  } else {
+    Add-Finding -FindingList $script:Findings -Code 'AC-PoliciesDetected' -Severity 'Info' -Message "Detected $($PolicyFiles.Count) App Control policy files." -Extra @{ Files = @($PolicyFiles | ForEach-Object { $_.Path }) }
   }
-}
-
-function Invoke-Capability43MainPhase09 {
-  param([hashtable]$RunState)
-  if ($ExportPath) {
-    $folder = Split-Path -Path $ExportPath -Parent
-    if (-not $folder) { $folder = (Get-Location).Path }
-    if (-not (Test-Path -LiteralPath $folder)) {
-      New-Item -Path $folder -ItemType Directory -Force | Out-Null
-    }
-
-    $base  = [IO.Path]::GetFileNameWithoutExtension($ExportPath)
-    $delim = $config.ExportDelimiter
-
-    $RunState.summary                 | Export-Csv -Path (Join-Path $folder ($base + "_summary.csv"))          -NoTypeInformation -Encoding UTF8 -Delimiter $delim
-    $RunState.indicators              | Export-Csv -Path (Join-Path $folder ($base + "_indicators.csv"))       -NoTypeInformation -Encoding UTF8 -Delimiter $delim
-    @($script:Findings.ToArray()) | Export-Csv -Path (Join-Path $folder ($base + "_findings.csv"))    -NoTypeInformation -Encoding UTF8 -Delimiter $delim
-    $policyFiles             | Export-Csv -Path (Join-Path $folder ($base + "_policyfiles.csv"))      -NoTypeInformation -Encoding UTF8 -Delimiter $delim
-    ($RunState.events | Select-Object -First $ExportEventsTop) | Export-Csv -Path (Join-Path $folder ($base + "_recent_ci_events.csv")) -NoTypeInformation -Encoding UTF8 -Delimiter $delim
-  }
-
-  # 5) Console summary
-  $RunState.findingsAL = ConvertTo-ArrayList -InputObject $script:Findings.ToArray()
-}
-
-function Invoke-Capability43MainPhase10 {
-  param([hashtable]$RunState)
-  if (-not $Quiet) {
-    Write-ConsoleSummary -Summary $RunState.summary -Findings $RunState.findingsAL `
-      -CustomFields ([ordered]@{
-        RunningAsAdmin   = $RunState.indicators.RunningAsAdmin
-        'CI Log Enabled' = $RunState.indicators.CILogEnabled
-        'CI Events'      = $RunState.indicators.RecentCIEventsCount
-        'Policies Found' = $RunState.indicators.PolicyFilesCount
-        LikelyActive     = $RunState.summary.LikelyActive
-      })
-    # Policy files by kind
-    if ($policyFiles.Count -gt 0) {
-      Write-UiLine ''
-      Write-UiLine 'Policy files by kind:' -ForegroundColor Cyan
-      $policyFiles | Group-Object KindHint | Sort-Object Name | ForEach-Object {
-        Write-UiLine ("- {0}: {1}" -f $_.Name, $_.Count)
-      }
-    }
-    # Latest CI event
-    $latestEvent = @($RunState.events) | Select-Object -First 1
-    if ($latestEvent) {
-      Write-UiLine ''
-      Write-UiLine ("Latest CI event    : {0} (Id {1}, {2})" -f $latestEvent.TimeCreated, $latestEvent.Id, $latestEvent.LevelDisplayName)
-    }
-    if ($config.PreferWriteInformation) {
-      Write-Information ("AppControl audit complete. LikelyActive={0}" -f $RunState.summary.LikelyActive) -InformationAction Continue
-    }
-  }
-
-  $RunState.findingsArr = @($RunState.findingsAL)
-}
-
-function Invoke-Capability43Main {
-  param([hashtable]$RunState)
-  . Invoke-Capability43MainPhase01 -RunState $RunState
-  . Invoke-Capability43MainPhase02 -RunState $RunState
-  . Invoke-Capability43MainPhase03 -RunState $RunState
-  . Invoke-Capability43MainPhase04
-  . Invoke-Capability43MainPhase05 -RunState $RunState
-  . Invoke-Capability43MainPhase06 -RunState $RunState
-  . Invoke-Capability43MainPhase07 -RunState $RunState
-  . Invoke-Capability43MainPhase08 -RunState $RunState
-  . Invoke-Capability43MainPhase09 -RunState $RunState
-  . Invoke-Capability43MainPhase10 -RunState $RunState
-}
-
-function Get-Capability43ResultToken {
-  param([hashtable]$RunState)
-  $resultToken = if ($RunState.strictModeEnabled -and $RunState.findingsArr.Count -gt 0) { 'FAIL' } elseif ($RunState.findingsArr.Count -gt 0) { 'WARN' } else { 'OK' }
-  return $resultToken
 }

@@ -195,4 +195,32 @@ function Get-OpenFindingResultToken {
   return 'WARN'
 }
 
-Export-ModuleMember -Function Get-FindingsList,Add-Finding,Get-OpenFindingResultToken
+<#
+.SYNOPSIS
+  Writes report files and records a failure as a finding.
+.DESCRIPTION
+  Reports are written after the changes. An exception here would lose the
+  result object, and with it the previous values of everything that changed.
+.PARAMETER FindingList
+  Findings of the run.
+.PARAMETER Export
+  Writes the files.
+.PARAMETER Summary
+  Summary object. Its FindingsCount, if it has one, follows the new finding.
+#>
+function Invoke-ReportExport {
+  [CmdletBinding()]
+  param(
+    [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.List[object]]$FindingList,
+    [Parameter(Mandatory)][scriptblock]$Export,
+    [AllowNull()]$Summary
+  )
+
+  try { $null = & $Export }
+  catch {
+    Add-Finding -FindingList $FindingList -Code 'EXPORT-Failed' -Severity 'Medium' -Message ("The report could not be written: {0}" -f $_.Exception.Message)
+    if ($null -ne $Summary -and $Summary.PSObject.Properties['FindingsCount']) { $Summary.FindingsCount = $FindingList.Count }
+  }
+}
+
+Export-ModuleMember -Function Get-FindingsList,Add-Finding,Get-OpenFindingResultToken,Invoke-ReportExport

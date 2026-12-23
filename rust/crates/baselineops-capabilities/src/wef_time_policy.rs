@@ -11,6 +11,11 @@ use serde_json::json;
 
 #[cfg(test)]
 mod helpers;
+mod parsers;
+
+pub use parsers::{
+    parse_w32tm_last_sync_error, parse_w32tm_leap_indicator, parse_w32tm_status, parse_wecutil_qc,
+};
 
 /// Bounded, source-independent service observation.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -118,6 +123,10 @@ pub struct TimeSyncObservation {
     pub ntp_client_enabled: Observation<u32>,
     /// Source parsed from `w32tm /query /source`.
     pub source: Observation<String>,
+    /// Leap indicator from `w32tm /query /status`; 3 means not synchronized.
+    pub leap_indicator: Observation<u32>,
+    /// Code of the last synchronization error; 0 means none.
+    pub last_sync_error: Observation<u32>,
     /// Root dispersion parsed from `w32tm /query /status /verbose`.
     pub root_dispersion_ms: Observation<u32>,
     /// Phase offset parsed from `w32tm /query /status /verbose`.
@@ -138,7 +147,8 @@ pub struct TimeSyncAudit {
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, rename_all = "snake_case", deny_unknown_fields)]
 pub struct WefReadinessPolicy {
-    /// Run the exact bounded token sequence `qc /q` through `wecutil.exe`.
+    /// Ask for the `wecutil qc` indicator. It is never run, because quick-config
+    /// reconfigures the collector service; a finding says so.
     pub include_wecutil_check: bool,
 }
 
@@ -150,7 +160,7 @@ pub struct WefReadinessObservation {
     pub winrm: Observation<ServiceObservation>,
     /// String values under the fixed `SubscriptionManager` policy key.
     pub subscription_managers: Observation<Vec<String>>,
-    /// Optional bounded `wecutil qc /q` indicator.
+    /// Optional `wecutil qc` indicator; native acquisition leaves it `NotRun`.
     pub wecutil_qc: Observation<WecutilQc>,
 }
 
@@ -189,6 +199,7 @@ pub fn evaluate_time_sync(
     );
     evaluate_ntp_client(&observation.ntp_client_enabled, &mut findings);
     evaluate_source(&mut findings, &observation.source);
+    evaluate_sync_state(&observation, &mut findings);
     evaluate_root_dispersion(
         &mut findings,
         &observation.root_dispersion_ms,
@@ -306,12 +317,12 @@ fn evaluate_phase_offset(
         "TIME-PhaseOffsetIncomplete",
         Severity::Medium,
         |value| {
-            (value.unsigned_abs() > warning).then(|| {
+            (value.unsigned_abs() >= warning).then(|| {
                 (
                     "TIME-PhaseOffsetHigh",
                     FindingStatus::Warning,
                     Severity::Medium,
-                    format!("Phase offset {value} ms exceeds the {warning} ms warning threshold."),
+                    format!("Phase offset {value} ms reaches the {warning} ms warning threshold."),
                 )
             })
         },
@@ -320,11 +331,14 @@ fn evaluate_phase_offset(
 
 /// Evaluate capability 45 without Windows I/O.
 #[must_use]
-pub fn evaluate_wef_readiness(observation: WefReadinessObservation) -> WefReadinessAudit {
+pub fn evaluate_wef_readiness(
+    observation: WefReadinessObservation,
+    policy: &WefReadinessPolicy,
+) -> WefReadinessAudit {
     let mut findings = Vec::new();
     evaluate_winrm(&observation.winrm, &mut findings);
     evaluate_subscription_managers(&observation.subscription_managers, &mut findings);
-    evaluate_wecutil(&observation.wecutil_qc, &mut findings);
+    evaluate_wecutil(&observation.wecutil_qc, policy, &mut findings);
     WefReadinessAudit {
         observation,
         findings,
@@ -374,8 +388,21 @@ fn evaluate_subscription_managers(
     );
 }
 
-fn evaluate_wecutil(qc: &Observation<WecutilQc>, findings: &mut Vec<PolicyFinding>) {
+fn evaluate_wecutil(
+    qc: &Observation<WecutilQc>,
+    policy: &WefReadinessPolicy,
+    findings: &mut Vec<PolicyFinding>,
+) {
     if matches!(qc, Observation::NotRun) {
+        if policy.include_wecutil_check {
+            finding(
+                findings,
+                "WEF-WecutilQcNotRun",
+                FindingStatus::Warning,
+                Severity::Low,
+                "wecutil qc was requested but is not run: it reconfigures the collector service, and an audit changes nothing.",
+            );
+        }
         return;
     }
     evaluate_observed(
@@ -407,14 +434,57 @@ fn evaluate_observed<T>(
 }
 
 fn evaluate_source(findings: &mut Vec<PolicyFinding>, observation: &Observation<String>) {
-    if !matches!(observation, Observation::Present(_)) {
-        incomplete(
-            findings,
-            "TIME-SourceIncomplete",
-            observation,
-            Severity::Medium,
-        );
-    }
+    evaluate_observed(
+        observation,
+        findings,
+        "TIME-SourceIncomplete",
+        Severity::Medium,
+        |source| {
+            source.contains("Free-running System Clock").then(|| {
+                (
+                    "TIME-FreeRunning",
+                    FindingStatus::Fail,
+                    Severity::High,
+                    format!("Time source is \"{source}\": the clock is not synchronized."),
+                )
+            })
+        },
+    );
+}
+
+fn evaluate_sync_state(observation: &TimeSyncObservation, findings: &mut Vec<PolicyFinding>) {
+    evaluate_observed(
+        &observation.leap_indicator,
+        findings,
+        "TIME-LeapIndicatorIncomplete",
+        Severity::Medium,
+        |indicator| {
+            (*indicator == 3).then(|| {
+                (
+                    "TIME-LeapUnsync",
+                    FindingStatus::Fail,
+                    Severity::High,
+                    "Leap Indicator = 3 (not synchronized).".into(),
+                )
+            })
+        },
+    );
+    evaluate_observed(
+        &observation.last_sync_error,
+        findings,
+        "TIME-LastSyncErrorIncomplete",
+        Severity::Medium,
+        |code| {
+            (*code != 0).then(|| {
+                (
+                    "TIME-LastSyncError",
+                    FindingStatus::Warning,
+                    Severity::Medium,
+                    format!("Last Sync Error is non-zero: {code}."),
+                )
+            })
+        },
+    );
 }
 
 fn evaluate_root_dispersion(
@@ -423,12 +493,12 @@ fn evaluate_root_dispersion(
     warning: u32,
 ) {
     match observation {
-        Observation::Present(value) if *value > warning => finding(
+        Observation::Present(value) if *value >= warning => finding(
             findings,
             "TIME-RootDispersionHigh",
             FindingStatus::Warning,
             Severity::Medium,
-            format!("Root dispersion {value} ms exceeds the {warning} ms warning threshold."),
+            format!("Root dispersion {value} ms reaches the {warning} ms warning threshold."),
         ),
         Observation::Present(_) => {}
         other => incomplete(
@@ -479,103 +549,4 @@ fn finding(
         message: message.into(),
         evidence: JsonMap::from([("code".into(), json!(code))]),
     });
-}
-
-/// Parse a localized `w32tm /query /source` fixture without assigning health.
-#[must_use]
-pub fn parse_w32tm_source(text: &str) -> Observation<String> {
-    parse_label(text, &["source", "quelle"]).map_or(Observation::Unparsed, Observation::Present)
-}
-
-/// Parse bounded localized `w32tm /query /status /verbose` measurements.
-#[must_use]
-pub fn parse_w32tm_status(text: &str) -> (Observation<u32>, Observation<i32>) {
-    let root = parse_seconds_ms(text, &["root dispersion", "stammdispersion"])
-        .map_or(Observation::Unparsed, Observation::Present);
-    let phase = parse_signed_seconds_ms(text, &["phase offset", "phasenoffset"])
-        .map_or(Observation::Unparsed, Observation::Present);
-    (root, phase)
-}
-
-/// Parse the indicator-only `wecutil qc /q` output without claiming readiness.
-#[must_use]
-pub fn parse_wecutil_qc(text: &str) -> WecutilQc {
-    let lower = text.to_ascii_lowercase();
-    WecutilQc {
-        has_output: !text.trim().is_empty(),
-        explicit_failure_marker: ["error", "failed", "fehler", "fehlgeschlagen"]
-            .iter()
-            .any(|marker| lower.contains(marker)),
-    }
-}
-
-fn parse_label(text: &str, labels: &[&str]) -> Option<String> {
-    text.lines().find_map(|line| {
-        let (label, value) = line.split_once(':')?;
-        labels
-            .iter()
-            .any(|expected| label.trim().eq_ignore_ascii_case(expected))
-            .then(|| value.trim())
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned)
-    })
-}
-
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn parse_seconds_ms(text: &str, labels: &[&str]) -> Option<u32> {
-    parse_label(text, labels)?
-        .trim_end_matches(['s', 'S'])
-        .trim()
-        .parse::<f64>()
-        .ok()
-        .filter(|value| value.is_finite() && *value >= 0.0 && *value <= 86_400.0)
-        .map(|value| (value * 1_000.0).round() as u32)
-}
-
-#[allow(clippy::cast_possible_truncation)]
-fn parse_signed_seconds_ms(text: &str, labels: &[&str]) -> Option<i32> {
-    parse_label(text, labels)?
-        .trim_end_matches(['s', 'S'])
-        .trim()
-        .parse::<f64>()
-        .ok()
-        .filter(|value| value.is_finite() && value.abs() <= 86_400.0)
-        .map(|value| (value * 1_000.0).round() as i32)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn localized_w32tm_fixtures_parse_but_unknown_output_is_incomplete() {
-        assert_eq!(
-            parse_w32tm_source("Quelle: time.example.test\r\n"),
-            Observation::Present("time.example.test".into())
-        );
-        assert_eq!(
-            parse_w32tm_status("Stammdispersion: 5.5s\nPhasenoffset: -0.125s\n"),
-            (Observation::Present(5_500), Observation::Present(-125))
-        );
-        assert_eq!(
-            parse_w32tm_source("irrelevant output"),
-            Observation::Unparsed
-        );
-    }
-
-    #[test]
-    fn strict_parameters_reject_mutation_and_unknown_switches() {
-        assert!(
-            serde_json::from_value::<TimeSyncPolicy>(
-                serde_json::json!({ "auto_start_service": true })
-            )
-            .is_err()
-        );
-        assert!(
-            serde_json::from_value::<WefReadinessPolicy>(
-                serde_json::json!({ "raw_command": "qc /q" })
-            )
-            .is_err()
-        );
-    }
 }

@@ -7,29 +7,20 @@ Coordinates capability-private trigger, archive, collection, and result behavior
 #>
 
 function SB_EnsureEventSource {
-  [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'High')]
+  [CmdletBinding()]
   param()
   if (-not (SB_IsWindowsPlatform)) {
     return (SB_NewRecord -Name 'EventSource' -Ok $true -ArtifactPath $null -Note 'Skipped on non-Windows test host' -Error $null)
   }
 
-  try {
-    if (-not [System.Diagnostics.EventLog]::SourceExists($EventSource)) {
-      if (-not $PSCmdlet.ShouldProcess($EventSource, 'Register SupportBundle event source')) {
-        return (SB_NewRecord -Name 'EventSource' -Ok $true -ArtifactPath $null -Note 'Skipped by ShouldProcess' -Error $null)
-      }
-      if (-not (Ensure-EventSource -LogName Application -Source $EventSource)) {
-        throw 'Event source registration failed.'
-      }
-    }
-    return (SB_NewRecord -Name 'EventSource' -Ok $true -ArtifactPath $null -Note 'Available' -Error $null)
-  } catch {
-    return (SB_NewRecord -Name 'EventSource' -Ok $false -ArtifactPath $null -Note $null -Error $_.Exception.Message)
-  }
+  $ready = Ensure-EventSource -Source $EventSource -LogName Application -Mode $Mode -WhatIf:$WhatIfPreference
+  $note = if ($ready) { 'Available' } else { 'Not registered. No health event is written.' }
+  return (SB_NewRecord -Name 'EventSource' -Ok $true -ArtifactPath $null -Note $note -Error $null)
 }
 
 function SB_ResetRegistryTrigger {
-  [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'High')]
+  # Bookkeeping: an unattended run must not stop at a confirmation prompt.
+  [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'Medium')]
   param(
     [Parameter(Mandatory)][string]$KeyPath,
     [Parameter(Mandatory)][string]$ZipPath
@@ -43,10 +34,12 @@ function SB_ResetRegistryTrigger {
     if (-not $PSCmdlet.ShouldProcess($KeyPath, 'Reset support bundle trigger registry values')) {
       return (SB_NewRecord -Name 'RegistryReset' -Ok $true -ArtifactPath $null -Note 'Skipped by ShouldProcess' -Error $null)
     }
-    New-Item -Path $KeyPath -Force | Out-Null
+    # New-Item -Force would replace an existing key, with all its values and permissions.
+    if (-not (Test-Path -Path $KeyPath)) { New-Item -Path $KeyPath -Force | Out-Null }
     New-ItemProperty -Path $KeyPath -Name 'Request'        -PropertyType DWord  -Value 0 -Force | Out-Null
     New-ItemProperty -Path $KeyPath -Name 'LastBundlePath' -PropertyType String -Value $ZipPath -Force | Out-Null
     New-ItemProperty -Path $KeyPath -Name 'LastBundleTime' -PropertyType String -Value ((Get-Date).ToString('s')) -Force | Out-Null
+    if ((Get-ItemPropertyValue -Path $KeyPath -Name 'Request' -ErrorAction Stop) -ne 0) { throw 'The Request value was not reset.' }
     return (SB_NewRecord -Name 'RegistryReset' -Ok $true -ArtifactPath $null -Note 'Registry updated' -Error $null)
   } catch {
     return (SB_NewRecord -Name 'RegistryReset' -Ok $false -ArtifactPath $null -Note $null -Error $_.Exception.Message)
@@ -130,9 +123,18 @@ function SB_NewRecordFinding {
   }
 }
 
+function SB_GetZeroDayFinding {
+  param([object[]]$Records)
+  foreach ($record in @($Records | Where-Object { $_.PSObject.Properties['MissingZeroDay'] })) {
+    [pscustomobject]@{ Code = 'SupportBundle-MissingZeroDayKB'; Severity = 'High'; Message = [string]$record.MissingZeroDay }
+  }
+}
+
 function New-SupportBundleInputs {
   param($BoundParameters)
   $configExplicit = $BoundParameters.ContainsKey('ConfigPath')
+  # Optional files beside the capability scripts, where the parser looks too.
+  $scriptDir = Split-Path -Parent $PSScriptRoot
   return @{
     Force = [bool]$Force
     Days = $Days
@@ -140,9 +142,9 @@ function New-SupportBundleInputs {
     IncludeDefenderSupport = [bool]$IncludeDefenderSupport
     Reason = $Reason
     ConfigPathExplicit = $configExplicit
-    ConfigPath = if ($configExplicit) { $ConfigPath } else { Join-Path $PSScriptRoot 'support-bundle.json' }
+    ConfigPath = if ($configExplicit) { $ConfigPath } else { Join-Path $scriptDir 'support-bundle.json' }
     ProofDir = SB_GetDefaultTrustedOutputRoot
-    KbFeedPath = Join-Path $PSScriptRoot 'kb-feed.json'
+    KbFeedPath = Join-Path $scriptDir 'kb-feed.json'
     FlagKey = 'HKLM:\SOFTWARE\BaselineOps\SupportBundle'
     BoundParameters = $BoundParameters
   }
@@ -161,6 +163,7 @@ function New-SupportBundleRunState {
     Summary = $summary
     CollectRequested = $true
     TriggerIdle = $false
+    Skipped = $false
   }
 }
 
@@ -176,8 +179,16 @@ function Add-SupportBundleTriggerFailure {
 function Set-SupportBundleTriggerValues {
   param([hashtable]$RunState, $Trigger)
   $bound = $RunState.Inputs.BoundParameters
-  if (-not $bound.ContainsKey('Days') -and $Trigger.Days) { $RunState.Inputs.Days = [int]$Trigger.Days }
+  if (-not $bound.ContainsKey('Days') -and $null -ne $Trigger.Days) { Set-SupportBundleTriggerDays -RunState $RunState -Value $Trigger.Days }
   if (-not $bound.ContainsKey('Reason') -and $Trigger.Reason) { $RunState.Inputs.Reason = [string]$Trigger.Reason }
+}
+
+function Set-SupportBundleTriggerDays {
+  param([hashtable]$RunState, $Value)
+  [int]$days = 0
+  if ([int]::TryParse([string]$Value, [ref]$days) -and $days -ge 1 -and $days -le 365) { $RunState.Inputs.Days = $days; return }
+  SB_AddRecord -Summary $RunState.Summary -Record (SB_NewRecord -Name 'Trigger:Days' -Ok $false -ArtifactPath $null `
+    -Note $null -Error "Days must be 1 to 365; $($RunState.Inputs.Days) days were collected.")
 }
 
 function Set-SupportBundleTriggerSwitches {
@@ -233,8 +244,8 @@ function Disable-UnavailableSecurityCollection {
   SB_WriteLog -Level WARN -Message $message
   $RunState.Inputs.IncludeSecurity = $false
   $RunState.Summary.IncludeSec = $false
-  SB_AddRecord -Summary $RunState.Summary -Record (SB_NewRecord -Name SecurityLog -Ok $true `
-    -ArtifactPath $null -Note 'Skipped (not elevated)' -Error $null)
+  SB_AddRecord -Summary $RunState.Summary -Record (SB_NewRecord -Name SecurityLog -Ok $false `
+    -ArtifactPath $null -Note $null -Error 'Security log not collected: not elevated.')
 }
 
 function Initialize-SupportBundleConfiguration {
@@ -278,11 +289,9 @@ function Add-SupportBundleConfigRecord {
 
 function Initialize-SupportBundleDirectories {
   param([hashtable]$RunState)
-  $RunState.BundleDir = SB_AssertTrustedChildDirectory -Path (Join-Path $RunState.ProofDir support) `
-    -TrustedRoot $RunState.ProofDir
+  $RunState.BundleDir = Initialize-ProtectedDirectory -Path (Join-Path $RunState.ProofDir support) -Base $RunState.ProofDir
   $RunState.RunId = '{0}-{1}' -f (Get-Date).ToString('yyyyMMdd-HHmmss'), [guid]::NewGuid().ToString('N')
-  $RunState.WorkDir = SB_AssertTrustedChildDirectory -Path (Join-Path $RunState.BundleDir $RunState.RunId) `
-    -TrustedRoot $RunState.ProofDir
+  $RunState.WorkDir = Initialize-ProtectedDirectory -Path (Join-Path $RunState.BundleDir $RunState.RunId) -Base $RunState.ProofDir
   $RunState.ZipPath = Join-Path $RunState.BundleDir ("SupportBundle-{0}-{1}.zip" -f $RunState.ComputerName, $RunState.RunId)
   $RunState.Summary.WorkDir = $RunState.WorkDir
   $RunState.Summary.ZipPath = $null
@@ -301,6 +310,7 @@ function Copy-SupportBundleProofs {
   foreach ($proof in $candidates) {
     $configuredPath = [string]$RunState.Config.ProofOutFiles.($proof.Name)
     if ([string]::IsNullOrWhiteSpace($configuredPath)) { continue }
+    $RunState.Summary.ExpectedProofs += $proof.Expected
     $trustedPath = SB_ResolveTrustedProofFile -ConfiguredPath $configuredPath -TrustedRoot $RunState.ProofDir `
       -ExpectedFileName $proof.Expected -PropertyName $proof.Name
     SB_AddRecord -Summary $RunState.Summary -Record (SB_CopyIfExists -Path $trustedPath -DestDir $destination)
@@ -321,7 +331,13 @@ function Export-SupportBundleEventLogs {
 
 function Export-SupportBundleEventLog {
   param([hashtable]$RunState, [string]$LogName, [string]$Directory)
-  if (-not (SB_TestEventLogExists -LogName $LogName)) {
+  try { $present = SB_TestEventLogExists -LogName $LogName }
+  catch {
+    SB_AddRecord -Summary $RunState.Summary -Record (SB_NewRecord -Name "EVTX:$LogName" -Ok $false `
+      -ArtifactPath $null -Note $null -Error $_.Exception.Message)
+    return
+  }
+  if (-not $present) {
     SB_AddRecord -Summary $RunState.Summary -Record (SB_NewRecord -Name "EVTX:$LogName" -Ok $true `
       -ArtifactPath $null -Note 'Event log not present (skip)' -Error $null)
     return
@@ -352,8 +368,31 @@ function Export-SupportBundleReports {
   }
 }
 
+function SB_MoveOversizedFile {
+  # The parser refuses an entry above 128 MB, so such a file stays beside the bundle instead of in it.
+  param([hashtable]$RunState, [long]$MaxBytes = 128MB)
+  $large = @(Get-ChildItem -LiteralPath $RunState.WorkDir -Recurse -File | Where-Object { $_.Length -gt $MaxBytes })
+  if ($large.Count -eq 0) { return }
+  $kept = Initialize-ProtectedDirectory -Path ($RunState.WorkDir + '-oversized') -Base $RunState.ProofDir
+  foreach ($file in $large) {
+    Move-Item -LiteralPath $file.FullName -Destination (Join-Path $kept $file.Name) -ErrorAction Stop
+    SB_AddRecord -Summary $RunState.Summary -Record (SB_NewRecord -Name "Bundle:Oversized:$($file.Name)" -Ok $false `
+      -ArtifactPath (Join-Path $kept $file.Name) -Note $null -Error 'Too large for the parser; kept outside the bundle.')
+  }
+}
+
+function SB_AddParserLimitRecord {
+  param([hashtable]$RunState, [long]$MaxArchiveBytes = 256MB, [long]$MaxTotalBytes = 512MB)
+  if (-not $RunState.Summary.ZipPath) { return }
+  $total = (Get-ChildItem -LiteralPath $RunState.WorkDir -Recurse -File | Measure-Object -Property Length -Sum).Sum
+  if ((Get-Item -LiteralPath $RunState.Summary.ZipPath).Length -le $MaxArchiveBytes -and $total -le $MaxTotalBytes) { return }
+  SB_AddRecord -Summary $RunState.Summary -Record (SB_NewRecord -Name 'Bundle:ParserLimit' -Ok $false `
+    -ArtifactPath $RunState.Summary.ZipPath -Note $null -Error 'The bundle is larger than the parser accepts.')
+}
+
 function New-SupportBundleArchive {
   param([hashtable]$RunState)
+  SB_MoveOversizedFile -RunState $RunState
   $summaryPath = Join-Path $RunState.WorkDir 'Summary.json'
   SB_SaveJsonFile -Path $summaryPath -Object $RunState.Summary
   SB_AddRecord -Summary $RunState.Summary -Record (SB_NewRecord -Name 'Bundle:SummaryJson' -Ok $true `
@@ -375,6 +414,7 @@ function New-SupportBundleArchive {
     $record = SB_NewRecord -Name 'Bundle:Zip' -Ok $false -ArtifactPath $null -Note $null -Error $_.Exception.Message
   }
   SB_AddRecord -Summary $RunState.Summary -Record $record
+  SB_AddParserLimitRecord -RunState $RunState
 }
 
 function Save-SupportBundleSidecar {
@@ -434,6 +474,14 @@ function Add-SupportBundleUnhandledError {
   }
 }
 
+function Skip-SupportBundleCollection {
+  param([hashtable]$RunState)
+  SB_AddRecord -Summary $RunState.Summary -Record (SB_NewRecord -Name Collection -Ok $true -ArtifactPath $null `
+    -Note 'Skipped (-WhatIf); the request stays pending' -Error $null)
+  $RunState.CollectRequested = $false
+  $RunState.Skipped = $true
+}
+
 function Invoke-SupportBundle {
   param([hashtable]$RunState)
   SB_WriteLog -Message ("SupportBundle starting (Days={0}, Force={1}, IncludeSecurity={2}, IncludeDefenderSupport={3})." -f `
@@ -441,6 +489,7 @@ function Invoke-SupportBundle {
   SB_AddRecord -Summary $RunState.Summary -Record (SB_EnsureEventSource)
   try {
     Read-SupportBundleTrigger -RunState $RunState
+    if ($RunState.CollectRequested -and $WhatIfPreference) { Skip-SupportBundleCollection -RunState $RunState }
     if ($RunState.CollectRequested) { Invoke-SupportBundleCollection -RunState $RunState }
   }
   catch { Add-SupportBundleUnhandledError -RunState $RunState -ErrorRecord $_ }
@@ -459,17 +508,6 @@ function Invoke-NewSupportBundleRun {
   return $runState
 }
 
-function Get-SupportBundleResultToken {
-  param([bool]$TriggerIdle, [bool]$ZipCreated, [int]$FailedCount)
-  if ($TriggerIdle) {
-    if ($FailedCount -gt 0) { return 'WARN' }
-    return 'OK'
-  }
-  if (-not $ZipCreated) { return 'FAIL' }
-  if ($FailedCount -gt 0) { return 'WARN' }
-  return 'OK'
-}
-
 function Complete-SupportBundleResult {
   param([hashtable]$RunState)
   $records = @($RunState.Summary.Records)
@@ -484,7 +522,7 @@ function Complete-SupportBundleResult {
   $RunState.Summary | Add-Member -NotePropertyName CollectionRequested `
     -NotePropertyValue (-not $RunState.TriggerIdle -and $RunState.CollectRequested) -Force
   $RunState.Summary | Add-Member -NotePropertyName TriggerIdle -NotePropertyValue $RunState.TriggerIdle -Force
-  $RunState.FailedRecords = $failedRecords
-  $RunState.ResultToken = Get-SupportBundleResultToken -TriggerIdle $RunState.TriggerIdle `
-    -ZipCreated $zipCreated -FailedCount $failedRecords.Count
+  $RunState.Findings = @($failedRecords | ForEach-Object { SB_NewRecordFinding -Record $_ }) + @(SB_GetZeroDayFinding -Records $records)
+  $RunState.ResultToken = Get-OpenFindingResultToken -Findings $RunState.Findings -Strict:$Strict `
+    -Failed:(-not ($RunState.TriggerIdle -or $RunState.Skipped -or $zipCreated))
 }

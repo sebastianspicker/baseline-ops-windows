@@ -15,6 +15,7 @@ Findings:
 - INFO if required features are not available on this OS edition.
 - WARN if features are available but not enabled.
 - WARN if WDAG policies are not configured.
+- WARN if a feature, the policy, or virtualization support could not be queried.
 
 Pipeline output: structured objects only.
 Console output: Write-UiLine / Write-Information only.
@@ -110,53 +111,79 @@ if (-not $isWindowsHost) {
 # Main
 # ----------------------------
 
+function Get-WdagFeature {
+  # Code is the finding prefix. A feature the edition does not have is information, a failed query is open.
+  param([string]$FeatureName, [string]$Label, [string]$Code)
+  $result = [pscustomobject]@{ Available = $false; Missing = $false; State = $null }
+  $feature = $null
+  try {
+    $feature = Get-WindowsOptionalFeature -Online -FeatureName $FeatureName -ErrorAction Stop
+  } catch {
+    # 0x800f080c: the feature name is unknown to this Windows image.
+    if ($_.Exception.HResult -ne 0x800f080c) {
+      Add-Finding -FindingList $script:Findings -Code "${Code}QueryFailed" -Severity 'Medium' `
+        -Message ("{0} feature could not be checked: {1}" -f $Label, $_.Exception.Message)
+      return $result
+    }
+  }
+  if ($null -eq $feature) {
+    $result.Missing = $true
+    Add-Finding -FindingList $script:Findings -Code "${Code}NotAvailable" -Severity 'Info' `
+      -Message ("{0} feature does not exist on this Windows edition." -f $Label)
+    return $result
+  }
+  $result.Available = $true
+  $result.State = $feature.State
+  if ($feature.State -ne 'Enabled') {
+    Add-Finding -FindingList $script:Findings -Code "${Code}NotEnabled" -Severity 'Medium' `
+      -Message ("{0} feature is available but not enabled (State={1})." -f $Label, $feature.State)
+  } else {
+    Add-Finding -FindingList $script:Findings -Code "${Code}Enabled" -Severity 'Info' `
+      -Message ("{0} feature is enabled." -f $Label)
+  }
+  return $result
+}
+
+function Get-WdagVirtualization {
+  # Returns $null when the state could not be read.
+  try {
+    $cpu = Get-CimInstance -ClassName Win32_Processor -ErrorAction Stop | Select-Object -First 1
+    if (-not $cpu) { throw 'Win32_Processor returned nothing.' }
+    $enabled = [bool]$cpu.VirtualizationFirmwareEnabled
+    # Windows reports the firmware flag as false while a hypervisor is running.
+    if (-not $enabled) {
+      $system = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop
+      $enabled = [bool](Get-OptionalProperty -Object $system -Name 'HypervisorPresent' -Default $false)
+    }
+  } catch {
+    Add-Finding -FindingList $script:Findings -Code 'WDAG-VirtQueryFailed' -Severity 'Medium' `
+      -Message ("Could not query virtualization support: {0}" -f $_.Exception.Message)
+    return $null
+  }
+  if ($enabled) {
+    Add-Finding -FindingList $script:Findings -Code 'WDAG-VirtEnabled' -Severity 'Info' `
+      -Message 'Hardware virtualization is enabled.'
+  } else {
+    Add-Finding -FindingList $script:Findings -Code 'WDAG-VirtDisabled' -Severity 'Medium' `
+      -Message 'Hardware virtualization is not enabled in firmware and no hypervisor is running.'
+  }
+  return $enabled
+}
+
 function Invoke-Capability47MainPhase01 {
   param([hashtable]$RunState)
   $script:Findings = Get-FindingsList
-
-  $hyperVState      = $null
-  $wdagState        = $null
-  $RunState.hyperVAvailable  = $false
-  $RunState.wdagAvailable    = $false
-  $RunState.virtualizationOk = $false
-
-  # 1. Check Hyper-V feature
-  try {
-    $hyperVFeature = Get-WindowsOptionalFeature -Online -FeatureName 'Microsoft-Hyper-V-All' -ErrorAction Stop
-    $hyperVState   = $hyperVFeature.State
-    $RunState.hyperVAvailable = $true
-
-    if ($hyperVState -ne 'Enabled') {
-      Add-Finding -FindingList $script:Findings -Code 'WDAG-HyperVNotEnabled' -Severity 'Medium' `
-        -Message ("Hyper-V feature is available but not enabled (State={0})." -f $hyperVState)
-    } else {
-      Add-Finding -FindingList $script:Findings -Code 'WDAG-HyperVEnabled' -Severity 'Low' `
-        -Message 'Hyper-V feature is enabled.'
-    }
-  } catch {
-    Add-Finding -FindingList $script:Findings -Code 'WDAG-HyperVNotAvailable' -Severity 'Low' `
-      -Message ("Hyper-V feature query failed (may not be available on this edition): {0}" -f $_.Exception.Message)
+  if ($ConfigPath) {
+    Add-Finding -FindingList $script:Findings -Code 'WDAG-ConfigPathIgnored' -Severity 'Medium' `
+      -Message 'This audit reads no configuration file; -ConfigPath was ignored.'
   }
 
-  # 2. Check WDAG feature
-  try {
-    $wdagFeature = Get-WindowsOptionalFeature -Online -FeatureName 'Windows-Defender-ApplicationGuard' -ErrorAction Stop
-    $wdagState   = $wdagFeature.State
-    $RunState.wdagAvailable = $true
+  # 1. Hyper-V and WDAG features
+  $RunState.hyperV = Get-WdagFeature -FeatureName 'Microsoft-Hyper-V-All' -Label 'Hyper-V' -Code 'WDAG-HyperV'
+  $RunState.wdag = Get-WdagFeature -FeatureName 'Windows-Defender-ApplicationGuard' `
+    -Label 'Windows Defender Application Guard' -Code 'WDAG-Feature'
 
-    if ($wdagState -ne 'Enabled') {
-      Add-Finding -FindingList $script:Findings -Code 'WDAG-FeatureNotEnabled' -Severity 'Medium' `
-        -Message ("WDAG feature is available but not enabled (State={0})." -f $wdagState)
-    } else {
-      Add-Finding -FindingList $script:Findings -Code 'WDAG-FeatureEnabled' -Severity 'Low' `
-        -Message 'Windows Defender Application Guard feature is enabled.'
-    }
-  } catch {
-    Add-Finding -FindingList $script:Findings -Code 'WDAG-FeatureNotAvailable' -Severity 'Low' `
-      -Message ("WDAG feature query failed (may not be available on this edition): {0}" -f $_.Exception.Message)
-  }
-
-  # 3. Check WDAG policy settings
+  # 2. Check WDAG policy settings
   $RunState.wdagPolicyPath = 'HKLM:\SOFTWARE\Policies\Microsoft\AppHVSI'
   $RunState.wdagPolicies   = @{}
 }
@@ -175,11 +202,13 @@ function Invoke-Capability47MainPhase02 {
         Add-Finding -FindingList $script:Findings -Code 'WDAG-PolicyEmpty' -Severity 'Medium' `
           -Message 'WDAG policy registry key exists but contains no configured values.'
       } else {
-        Add-Finding -FindingList $script:Findings -Code 'WDAG-PolicyConfigured' -Severity 'Low' `
+        Add-Finding -FindingList $script:Findings -Code 'WDAG-PolicyConfigured' -Severity 'Info' `
           -Message ("WDAG policy key has {0} configured value(s)." -f $RunState.wdagPolicies.Count)
       }
     } else {
-      Add-Finding -FindingList $script:Findings -Code 'WDAG-PolicyMissing' -Severity 'Medium' `
+      # Without the feature, a policy would do nothing.
+      $severity = if ($RunState.wdag.Missing) { 'Info' } else { 'Medium' }
+      Add-Finding -FindingList $script:Findings -Code 'WDAG-PolicyMissing' -Severity $severity `
         -Message 'WDAG policy registry key (AppHVSI) not found. WDAG policies are not configured via GPO/MDM.'
     }
   } catch {
@@ -189,22 +218,7 @@ function Invoke-Capability47MainPhase02 {
 }
 function Invoke-Capability47MainPhase03 {
   param([hashtable]$RunState)
-  try {
-    $cpu = Get-CimInstance -ClassName Win32_Processor -ErrorAction Stop | Select-Object -First 1
-    if ($cpu) {
-      $RunState.virtualizationOk = [bool]$cpu.VirtualizationFirmwareEnabled
-      if (-not $RunState.virtualizationOk) {
-        Add-Finding -FindingList $script:Findings -Code 'WDAG-VirtDisabled' -Severity 'Medium' `
-          -Message 'Hardware virtualization is not enabled in firmware (VirtualizationFirmwareEnabled=false).'
-      } else {
-        Add-Finding -FindingList $script:Findings -Code 'WDAG-VirtEnabled' -Severity 'Low' `
-          -Message 'Hardware virtualization is enabled in firmware.'
-      }
-    }
-  } catch {
-    Add-Finding -FindingList $script:Findings -Code 'WDAG-VirtQueryFailed' -Severity 'Low' `
-      -Message ("Could not query virtualization support: {0}" -f $_.Exception.Message)
-  }
+  $RunState.virtualizationOk = Get-WdagVirtualization
 
   # ----------------------------
   # Build summary & result
@@ -216,10 +230,10 @@ function Invoke-Capability47MainPhase03 {
   $RunState.summary = [pscustomobject]@{
     ComputerName          = $env:COMPUTERNAME
     Timestamp             = Get-Date
-    HyperVAvailable       = $RunState.hyperVAvailable
-    HyperVState           = $hyperVState
-    WDAGAvailable         = $RunState.wdagAvailable
-    WDAGState             = $wdagState
+    HyperVAvailable       = $RunState.hyperV.Available
+    HyperVState           = $RunState.hyperV.State
+    WDAGAvailable         = $RunState.wdag.Available
+    WDAGState             = $RunState.wdag.State
     WDAGPolicyConfigured  = ($RunState.wdagPolicies.Count -gt 0)
     VirtualizationEnabled = $RunState.virtualizationOk
     FindingsCount         = $findingsCount
@@ -227,8 +241,8 @@ function Invoke-Capability47MainPhase03 {
 
   if (-not $Quiet -and $OutputFormat -eq 'Console') {
     Write-Section -Title 'WDAG Readiness Audit'
-    Write-KeyValue -Key 'HyperV'          -Value ([string]$hyperVState)
-    Write-KeyValue -Key 'WDAG'            -Value ([string]$wdagState)
+    Write-KeyValue -Key 'HyperV'          -Value ([string]$RunState.hyperV.State)
+    Write-KeyValue -Key 'WDAG'            -Value ([string]$RunState.wdag.State)
     Write-KeyValue -Key 'Virtualization'  -Value ([string]$RunState.virtualizationOk)
     Write-KeyValue -Key 'Findings'        -Value ([string]$findingsCount)
   }
@@ -246,14 +260,7 @@ function Invoke-Capability47Main {
 
 . Invoke-Capability47Main
 
-function Get-Capability47ResultToken {
-  $resultToken = if ($Strict -and $findingsCount -gt 0) { 'FAIL' }
-    elseif (@($Findings | Where-Object { $_.Severity -eq 'High' }).Count -gt 0) { 'FAIL' }
-    elseif (@($Findings | Where-Object { $_.Severity -eq 'Medium' }).Count -gt 0) { 'WARN' }
-    else { 'OK' }
-  return $resultToken
-}
-$resultToken = Get-Capability47ResultToken
+$resultToken = Get-OpenFindingResultToken -Findings $Findings -Strict:$Strict -Failed:([bool]($Findings | Where-Object { $_.Severity -eq 'High' }))
 $v2Result = Get-V2ResultObject -ScriptName '47-WDAG-Readiness-Audit.ps1' -Mode $Mode `
   -Result $resultToken -Findings $Findings -Summary $RunState.summary `
   -Metadata @{ WDAGPolicies = $RunState.wdagPolicies }

@@ -31,7 +31,8 @@ pub enum AppLockerCollection {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub struct AppLockerCollectionObservation {
-    /// `EnforcementMode`: 0 not configured, 1 enforced, 2 audit only.
+    /// `EnforcementMode`: 0 audit only, 1 enforce; absent with rules means enforced.
+    /// Microsoft does not document these numbers.
     pub enforcement_mode: Observation<u32>,
     /// Number of immediate rule subkeys, capped by acquisition.
     pub rule_count: Observation<u32>,
@@ -141,8 +142,7 @@ fn evaluate_collection(
             0
         }
     };
-    let (enforced, audit_only) =
-        evaluate_enforcement(collection, &value.enforcement_mode, findings);
+    let (enforced, audit_only) = evaluate_enforcement(collection, value, findings);
     CollectionSummary {
         total_rules,
         enforced,
@@ -152,12 +152,17 @@ fn evaluate_collection(
 
 fn evaluate_enforcement(
     collection: AppLockerCollection,
-    mode: &Observation<u32>,
+    value: &AppLockerCollectionObservation,
     findings: &mut Vec<PolicyFinding>,
 ) -> (u8, u8) {
-    match mode {
+    match &value.enforcement_mode {
+        // Without a rule, every file of the type may run, whatever the setting says.
+        Observation::Present(1) if matches!(value.rule_count, Observation::Present(0)) => {
+            not_configured(collection, findings);
+            (0, 0)
+        }
         Observation::Present(1) => (1, 0),
-        Observation::Present(2) => {
+        Observation::Present(0) => {
             findings.push(finding(
                 "APPLOCK-CollectionAuditOnly",
                 FindingStatus::Warning,
@@ -166,10 +171,16 @@ fn evaluate_enforcement(
             ));
             (0, 1)
         }
-        Observation::Present(0) | Observation::Missing => {
-            not_configured(collection, findings);
+        Observation::Present(_) => {
+            findings.push(finding(
+                "APPLOCK-EnforcementModeUnknown",
+                FindingStatus::Warning,
+                Severity::Medium,
+                "An AppLocker collection has an unknown enforcement mode.",
+            ));
             (0, 0)
         }
+        Observation::Missing => unset_mode(collection, &value.rule_count, findings),
         incomplete_value => {
             incomplete(
                 "APPLOCK-EnforcementModeIncomplete",
@@ -178,6 +189,31 @@ fn evaluate_enforcement(
             );
             (0, 0)
         }
+    }
+}
+
+/// Without a mode value `AppLocker` enforces whatever rules the collection has.
+fn unset_mode(
+    collection: AppLockerCollection,
+    rules: &Observation<u32>,
+    findings: &mut Vec<PolicyFinding>,
+) -> (u8, u8) {
+    match rules {
+        Observation::Present(0) => {
+            not_configured(collection, findings);
+            (0, 0)
+        }
+        Observation::Present(_) => {
+            findings.push(finding(
+                "APPLOCK-CollectionEnforcedByDefault",
+                FindingStatus::Info,
+                Severity::Info,
+                "An AppLocker collection has rules and no mode value, so it is enforced by default.",
+            ));
+            (1, 0)
+        }
+        // The unread rule count is already reported.
+        _ => (0, 0),
     }
 }
 
@@ -280,7 +316,7 @@ mod tests {
 
     #[test]
     fn audit_only_and_stopped_service_are_findings() {
-        let mut input = observation(2);
+        let mut input = observation(0);
         if let Observation::Present(service) = &mut input.application_identity {
             service.state = ServiceState::Stopped;
         }
@@ -297,5 +333,52 @@ mod tests {
                 .iter()
                 .any(|finding| finding.code == "APPLOCK-AppIDSvcStopped")
         );
+    }
+
+    #[test]
+    fn each_enforcement_value_has_its_own_meaning() {
+        for (mode, rules, expected) in [
+            (Observation::Present(1), 1, None),
+            (
+                Observation::Present(1),
+                0,
+                Some("APPLOCK-CollectionNotConfigured"),
+            ),
+            (
+                Observation::Present(2),
+                1,
+                Some("APPLOCK-EnforcementModeUnknown"),
+            ),
+            (
+                Observation::Present(0),
+                1,
+                Some("APPLOCK-CollectionAuditOnly"),
+            ),
+            (
+                Observation::Missing,
+                1,
+                Some("APPLOCK-CollectionEnforcedByDefault"),
+            ),
+            (
+                Observation::Missing,
+                0,
+                Some("APPLOCK-CollectionNotConfigured"),
+            ),
+        ] {
+            let mut input = observation(1);
+            input.collections.insert(
+                AppLockerCollection::Msi,
+                AppLockerCollectionObservation {
+                    enforcement_mode: mode.clone(),
+                    rule_count: Observation::Present(rules),
+                },
+            );
+            let findings = evaluate_applocker(input, &AppLockerPolicy {}).findings;
+            assert_eq!(
+                findings.first().map(|finding| finding.code),
+                expected,
+                "{mode:?}"
+            );
+        }
     }
 }

@@ -1,7 +1,10 @@
 use super::{WorkerExchange, WorkerProposal};
+use crate::error::{CliError, after_approval};
 use crate::protocol::ApprovalSend;
 use anyhow::{Result, anyhow, bail};
-use baselineops_domain::{ExitCode, PlanV3, Sha256Digest, WorkerResultV3, canonical_json_digest};
+use baselineops_domain::{
+    ExitCode, PlanV3, Sha256Digest, WorkerResultV3, canonical_json_digest, worker_session_end,
+};
 use baselineops_windows::console_cancellation::ConsoleCancellation;
 use baselineops_windows::ipc::{ApprovalControl, ProgressPhase, WorkerProgress};
 use baselineops_windows::{BrokerBinding, BrokerMessage, FrameCodec, PROTOCOL_VERSION};
@@ -9,7 +12,6 @@ use std::io::Write as _;
 use std::time::{Duration, Instant};
 
 const CONTROL_POLL: Duration = Duration::from_millis(50);
-const CONTROL_LIFETIME: Duration = Duration::from_mins(2);
 
 pub(super) fn propose(
     exchange: &mut WorkerExchange,
@@ -32,7 +34,9 @@ pub(super) fn approval_request(
     operator_digest: &str,
 ) -> Result<BrokerMessage> {
     if operator_digest != response.digest {
-        bail!("--approve-digest does not match the worker proposal");
+        return Err(CliError::rejected(
+            "--approve-digest does not match the worker proposal",
+        ));
     }
     Ok(BrokerMessage {
         version: PROTOCOL_VERSION,
@@ -53,6 +57,11 @@ pub(super) fn finish(
     response: &WorkerProposal,
     approval: &BrokerMessage,
 ) -> Result<ExitCode> {
+    if worker_session_end(exchange.started, Instant::now()).is_none() {
+        return Err(CliError::rejected(
+            "the approval came too late for this worker; nothing was changed. Run apply again",
+        ));
+    }
     let (mut control, cancellation, deadline) = start_control(approval)?;
     let cancellation_sent = authorize_control(
         &mut exchange.client,
@@ -61,17 +70,23 @@ pub(super) fn finish(
         &cancellation,
         deadline,
     )?;
-    let result = receive_result(
-        &mut exchange,
-        response,
-        &mut control,
-        &cancellation,
-        cancellation_sent,
-        deadline,
-    )?;
+    after_approval(|| {
+        let result = receive_result(
+            &mut exchange,
+            response,
+            &mut control,
+            &cancellation,
+            cancellation_sent,
+            deadline,
+        )?;
+        report_result(exchange, &result)
+    })
+}
+
+fn report_result(exchange: WorkerExchange, result: &WorkerResultV3) -> Result<ExitCode> {
     let exit = exchange.worker_exit()?;
-    crate::protocol::reconcile_worker_exit(&result, exit)?;
-    super::super::print_json(&result)?;
+    crate::protocol::reconcile_worker_exit(result, exit)?;
+    super::super::print_json(result)?;
     Ok(exit)
 }
 
@@ -97,10 +112,9 @@ fn authorize_control(
 fn start_control(
     approval: &BrokerMessage,
 ) -> Result<(ApprovalControl, ConsoleCancellation, Instant)> {
-    let started = Instant::now();
-    let control = ApprovalControl::new(approval, started)?;
+    let (control, deadline) = crate::protocol::result_control(approval, Instant::now())?;
     let cancellation = ConsoleCancellation::install()?;
-    Ok((control, cancellation, started + CONTROL_LIFETIME))
+    Ok((control, cancellation, deadline))
 }
 
 pub(super) fn proposal_payload(plan: &PlanV3, profile_source: &str) -> serde_json::Value {

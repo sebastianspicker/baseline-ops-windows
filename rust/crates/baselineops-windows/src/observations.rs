@@ -25,7 +25,7 @@ pub enum DomainRole {
 pub struct IdentityObservation {
     /// Physical DNS host name.
     pub hostname: String,
-    /// Domain or workgroup reported by `NetAPI`.
+    /// DNS domain of a joined computer, otherwise the workgroup reported by `NetAPI`.
     pub join_name: String,
     /// Whether Windows reports domain membership.
     pub domain_joined: bool,
@@ -114,6 +114,9 @@ pub fn audit_defender_health() -> Result<DefenderHealthObservation, PlatformErro
     platform::audit_defender_health()
 }
 
+#[cfg(any(windows, test))]
+mod identity;
+
 #[cfg(not(windows))]
 mod platform {
     use super::{DefenderHealthObservation, IdentityObservation, PlatformError};
@@ -131,12 +134,13 @@ mod platform {
 mod platform {
     #![allow(unsafe_code, unsafe_op_in_unsafe_fn)]
 
+    use super::identity::{join_name, role_from_server_type};
     use super::{DefenderHealthObservation, DomainRole, IdentityObservation, PlatformError};
+    use baselineops_capabilities::Observation;
     use std::mem::{MaybeUninit, size_of};
     use windows::Win32::NetworkManagement::NetManagement::{
         NERR_Success, NETSETUP_JOIN_STATUS, NetApiBufferFree, NetGetJoinInformation,
         NetServerGetInfo, NetSetupDomainName, NetSetupWorkgroupName, SERVER_INFO_101,
-        SV_TYPE_DOMAIN_BAKCTRL, SV_TYPE_DOMAIN_CTRL, SV_TYPE_SERVER,
     };
     use windows::Win32::System::Com::{
         CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
@@ -147,9 +151,8 @@ mod platform {
         CloseServiceHandle, OpenSCManagerW, OpenServiceW, QueryServiceStatusEx, SC_MANAGER_CONNECT,
         SC_STATUS_PROCESS_INFO, SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_STATUS_PROCESS,
     };
-    use windows::Win32::System::Variant::{
-        VARIANT, VARIANT_0_0, VT_BOOL, VT_I2, VT_I4, VT_UI2, VT_UI4, VariantClear,
-    };
+    use windows::Win32::System::SystemInformation::{ComputerNameDnsDomain, GetComputerNameExW};
+    use windows::Win32::System::Variant::{VARIANT, VARIANT_0_0, VT_BOOL, VariantClear};
     use windows::Win32::System::Wmi::{
         IEnumWbemClassObject, IWbemClassObject, IWbemLocator, WBEM_E_NOT_FOUND,
         WBEM_FLAG_FORWARD_ONLY, WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_INFINITE, WbemLocator,
@@ -197,18 +200,20 @@ mod platform {
     pub fn audit_identity() -> Result<IdentityObservation, PlatformError> {
         unsafe {
             let host = crate::collect_host_identity()?;
-            let mut join_name = PWSTR::null();
+            let mut netapi_buffer = PWSTR::null();
             let mut status = NETSETUP_JOIN_STATUS::default();
-            let result = NetGetJoinInformation(PCWSTR::null(), &raw mut join_name, &raw mut status);
+            let result =
+                NetGetJoinInformation(PCWSTR::null(), &raw mut netapi_buffer, &raw mut status);
             if result != NERR_Success {
                 return Err(os_error(result));
             }
-            let join_result = join_name
+            let join_result = netapi_buffer
                 .to_string()
                 .map_err(|error| PlatformError::TrustFailure(error.to_string()));
-            let _ = NetApiBufferFree(Some(join_name.0.cast()));
-            let join_name = join_result?;
+            let _ = NetApiBufferFree(Some(netapi_buffer.0.cast()));
+            let netapi_name = join_result?;
             let domain_joined = status == NetSetupDomainName;
+            let join_name = join_name(domain_joined, netapi_name, dns_domain());
             let (os_name, os_version, os_build, windows_edition) =
                 parse_os_version(&host.os_version)?;
             Ok(IdentityObservation {
@@ -226,6 +231,21 @@ mod platform {
                 time_zone: time_zone_key()?,
             })
         }
+    }
+
+    unsafe fn dns_domain() -> Option<String> {
+        let mut buffer = [0_u16; 256];
+        let mut length = u32::try_from(buffer.len()).expect("DNS name buffer fits u32");
+        // SAFETY: `length` is the size of `buffer`, which outlives the call.
+        GetComputerNameExW(
+            ComputerNameDnsDomain,
+            Some(PWSTR(buffer.as_mut_ptr())),
+            &raw mut length,
+        )
+        .ok()?;
+        String::from_utf16(buffer.get(..usize::try_from(length).ok()?)?)
+            .ok()
+            .filter(|name| !name.is_empty())
     }
 
     pub fn audit_defender_health() -> Result<DefenderHealthObservation, PlatformError> {
@@ -451,16 +471,10 @@ mod platform {
             )));
         }
         let body = variant_body(&value);
-        let result = if body.vt == VT_UI4 {
-            Some(body.Anonymous.ulVal)
-        } else if body.vt == VT_I4 {
-            u32::try_from(body.Anonymous.lVal).ok()
-        } else if body.vt == VT_UI2 {
-            Some(u32::from(body.Anonymous.uiVal))
-        } else if body.vt == VT_I2 {
-            u32::try_from(i32::from(body.Anonymous.iVal)).ok()
-        } else {
-            None
+        // `u32::MAX` (never scanned) arrives as VT_I4 -1.
+        let result = match crate::wmi_value::unsigned(body.vt.0, body.Anonymous.ulVal) {
+            Observation::Present(age) => Some(age),
+            _ => None,
         };
         let _ = VariantClear(&raw mut value);
         Ok(result)
@@ -489,21 +503,6 @@ mod platform {
         let server_type = info.sv101_type.0;
         let _ = NetApiBufferFree(Some(buffer.cast_const().cast()));
         Ok(role_from_server_type(server_type, domain_joined))
-    }
-
-    fn role_from_server_type(server_type: u32, domain_joined: bool) -> DomainRole {
-        if server_type & SV_TYPE_DOMAIN_CTRL.0 != 0 {
-            return DomainRole::PrimaryDomainController;
-        }
-        if server_type & SV_TYPE_DOMAIN_BAKCTRL.0 != 0 {
-            return DomainRole::BackupDomainController;
-        }
-        match (server_type & SV_TYPE_SERVER.0 != 0, domain_joined) {
-            (true, true) => DomainRole::MemberServer,
-            (true, false) => DomainRole::StandaloneServer,
-            (false, true) => DomainRole::MemberWorkstation,
-            (false, false) => DomainRole::StandaloneWorkstation,
-        }
     }
 
     unsafe fn time_zone_key() -> Result<String, PlatformError> {

@@ -5,6 +5,9 @@ use baselineops_domain::{FindingStatus, JsonMap, Severity};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+/// Newest LAPS Operational records read by the native query.
+pub const MAX_LAPS_OPERATIONAL_EVENTS: u16 = 32;
+
 /// The largest supported early-rotation offset.
 pub const MAX_EARLY_ROTATION_DAYS: u16 = 365;
 
@@ -141,12 +144,7 @@ pub fn evaluate_laps_hygiene(
         }
     };
     if !observation.operational_events_complete {
-        findings.push(finding(
-            "LAPS-OperationalEventsIncomplete",
-            FindingStatus::Warning,
-            Severity::Medium,
-            "LAPS Operational event enumeration did not complete within its fixed bound.",
-        ));
+        findings.push(incomplete_events(&observation.operational_events));
     }
     if !matches!(observation.operational_events, Observation::Present(_)) {
         incomplete(
@@ -160,6 +158,33 @@ pub fn evaluate_laps_hygiene(
         rotation_eligibility,
         findings,
     }
+}
+
+/// A full query is normal on a machine with history: the newest records are there.
+fn incomplete_events(events: &Observation<Vec<LapsOperationalEvent>>) -> PolicyFinding {
+    let full = matches!(
+        events,
+        Observation::Present(events) if events.len() >= usize::from(MAX_LAPS_OPERATIONAL_EVENTS)
+    );
+    let (status, severity, message) = if full {
+        (
+            FindingStatus::Info,
+            Severity::Info,
+            "Only the newest LAPS Operational events were read.",
+        )
+    } else {
+        (
+            FindingStatus::Warning,
+            Severity::Medium,
+            "LAPS Operational event enumeration did not complete.",
+        )
+    };
+    finding(
+        "LAPS-OperationalEventsIncomplete",
+        status,
+        severity,
+        message,
+    )
 }
 
 fn evaluate_policy(
@@ -315,5 +340,35 @@ mod tests {
                 .iter()
                 .any(|finding| finding.code == "LAPS-OperationalEventsIncomplete")
         );
+    }
+
+    #[test]
+    fn a_full_event_query_is_information_only() {
+        let event = LapsOperationalEvent {
+            event_id: 10_004,
+            time_created: "2026-08-10T00:00:00Z".into(),
+            record_id: 1,
+        };
+        for (count, status) in [
+            (MAX_LAPS_OPERATIONAL_EVENTS, FindingStatus::Info),
+            (1, FindingStatus::Warning),
+        ] {
+            let audit = evaluate_laps_hygiene(
+                LapsHygieneObservation {
+                    policy: Observation::Present(evidence()),
+                    operational_events: Observation::Present(vec![
+                        event.clone();
+                        usize::from(count)
+                    ]),
+                    operational_events_complete: false,
+                },
+                &LapsHygieneParameters {
+                    early_rotation_days: 5,
+                    request_rotation: false,
+                },
+            );
+            assert_eq!(audit.findings.len(), 1);
+            assert_eq!(audit.findings[0].status, status);
+        }
     }
 }

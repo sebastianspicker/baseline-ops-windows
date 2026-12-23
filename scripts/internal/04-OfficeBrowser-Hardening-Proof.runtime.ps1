@@ -6,32 +6,44 @@
   Preserves capability-local policy, confirmation, error, and proof semantics for the public entry point.
 #>
 
+function Add-OfficeBrowserError {
+  param($RunState, [string]$Message)
+  $RunState.failed = $true
+  $RunState.overallOk = $false
+  $RunState.globalNotes.Add($Message) | Out-Null
+  Add-Finding -FindingList $script:Findings -Code 'OB-Error' -Severity 'High' -Message $Message
+}
+
 function Initialize-OfficeBrowserProofRun {
   param($RunState)
-  if (-not (Ensure-EventSource -Source $RunState.EventSource -Log $RunState.EventLog)) {
-    Write-Warning "EventSource could not be registered. EventLog tracing will be unavailable."
-  }
-
   $RunState.isAdmin = Test-IsAdmin
   $RunState.globalNotes = New-Object System.Collections.Generic.List[string]
   $RunState.proofPath = $RunState.DefaultProofPath
   $RunState.overallOk = $true
-
-  $RunState.catalogInfo = Load-Catalog -CatalogPath $RunState.CatalogPath -ConfigPath $RunState.ConfigPath -DefaultCatalogJson $RunState.DefaultCatalogJson
-  foreach ($n in $RunState.catalogInfo.Notes) {
-    $RunState.globalNotes.Add($n) | Out-Null
-  }
+  $RunState.failed = $false
+  $RunState.allItems = New-Object System.Collections.Generic.List[object]
+  $RunState.catalogInfo = [pscustomobject]@{ Catalog = $null; LoadedFrom = 'None'; Notes = @() }
 
   if (-not $RunState.isAdmin) {
     $RunState.globalNotes.Add("Not elevated: HKLM (Edge) and Program Files (Firefox) writes may fail.") | Out-Null
   }
 
+  try {
+    $RunState.catalogInfo = Load-Catalog -CatalogPath $RunState.CatalogPath -ConfigPath $RunState.ConfigPath -DefaultCatalogJson $RunState.DefaultCatalogJson
+  }
+  catch {
+    Add-OfficeBrowserError -RunState $RunState -Message "Nothing was checked or changed: $($_.Exception.Message)"
+    return
+  }
+  foreach ($n in $RunState.catalogInfo.Notes) {
+    $RunState.globalNotes.Add($n) | Out-Null
+  }
   $RunState.cat = $RunState.catalogInfo.Catalog
+  $null = Ensure-EventSource -Source $RunState.EventSource -Log $RunState.EventLog -Mode $Mode -WhatIf:$WhatIfPreference
+
   $proofOverride = Get-TextOrNull $RunState.cat.Proof.OutFile
   $RunState.proofPath = Resolve-OperatorControlledOutputPath -DefaultPath $RunState.DefaultProofPath `
     -ConfiguredPath $proofOverride -SettingName 'Proof.OutFile' -InputKind catalog
-
-  $RunState.allItems = New-Object System.Collections.Generic.List[object]
 
 }
 
@@ -42,6 +54,10 @@ function Complete-OfficeBrowserProof {
   $RunState.nonCompliant = @($RunState.allSafe | Where-Object { (Bool-Prop $_ 'Compliant' $true) -eq $false })
   if ($RunState.nonCompliant.Count -gt 0) {
     $RunState.overallOk = $false
+  }
+
+  if (@($RunState.nonCompliant | Where-Object { $_.Message -match '^(Write failed|Set attempted)' }).Count -gt 0) {
+    $RunState.failed = $true
   }
 
   $RunState.changedCount = @($RunState.allSafe | Where-Object { (Bool-Prop $_ 'Changed' $false) -eq $true }).Count
@@ -70,8 +86,7 @@ function Save-OfficeBrowserProof {
     Save-Json -InputObject $RunState.proof -Path $RunState.proofPath -NoBom
   }
   catch {
-    $RunState.overallOk = $false
-    $RunState.globalNotes.Add("Failed to write proof JSON: $($_.Exception.Message)") | Out-Null
+    Add-OfficeBrowserError -RunState $RunState -Message "Failed to write proof JSON: $($_.Exception.Message)"
   }
 
 }
@@ -81,7 +96,7 @@ function Write-OfficeBrowserHealthEvent {
   try {
     $eventId = 4940
     $level = 'Information'
-    if (-not $RunState.overallOk -or $RunState.Strict) {
+    if (-not $RunState.overallOk) {
       $eventId = 4950
       $level = 'Warning'
     }
@@ -103,30 +118,10 @@ function Write-OfficeBrowserHealthEvent {
 function Add-OfficeBrowserFindings {
   param($RunState)
   foreach ($nc in @($RunState.nonCompliant)) {
-    $prod = if ($nc.PSObject.Properties['Product']) {
-      $nc.Product
-    }
-    else {
-      'Unknown'
-    }
-    $area = if ($nc.PSObject.Properties['Area']) {
-      $nc.Area
-    }
-    else {
-      ''
-    }
-    $name = if ($nc.PSObject.Properties['Name']) {
-      $nc.Name
-    }
-    else {
-      ''
-    }
-    $msg = if ($nc.PSObject.Properties['Message']) {
-      $nc.Message
-    }
-    else {
-      ("{0}/{1}/{2} not compliant" -f $prod, $area, $name)
-    }
+    $prod = Get-OptionalProperty -Object $nc -Name 'Product' -Default 'Unknown'
+    $area = Get-OptionalProperty -Object $nc -Name 'Area' -Default ''
+    $name = Get-OptionalProperty -Object $nc -Name 'Name' -Default ''
+    $msg = Get-OptionalProperty -Object $nc -Name 'Message' -Default ("{0}/{1}/{2} not compliant" -f $prod, $area, $name)
     $code = "OB-{0}" -f ($prod -replace '\s', '')
     Add-Finding -FindingList $script:Findings -Code $code -Severity 'Medium' -Message $msg `
       -Extra @{ Product = $prod
@@ -134,12 +129,15 @@ function Add-OfficeBrowserFindings {
       Name = $name
     }
   }
+  # A Group Policy that sets a replaced value restores it, so the old value is shown.
+  foreach ($item in @($RunState.allSafe | Where-Object { $_.Changed -and $_.Message -match '\(was |old file kept' })) {
+    Add-Finding -FindingList $script:Findings -Code 'OB-ValueReplaced' -Severity 'Info' -Message "$($item.Target) $($item.Name): $($item.Message)"
+  }
 
 }
 
-function Invoke-OfficeBrowserProof {
+function Invoke-OfficeBrowserHardeners {
   param($RunState)
-  Initialize-OfficeBrowserProofRun -RunState $RunState
   try {
     foreach ($i in (Ensure-Office  -OfficeCfg  $RunState.cat.Office  -Remediate:$RunState.Remediate)) {
       $RunState.allItems.Add($i) | Out-Null
@@ -147,13 +145,20 @@ function Invoke-OfficeBrowserProof {
     foreach ($i in (Ensure-Edge    -EdgeCfg    $RunState.cat.Edge    -Remediate:$RunState.Remediate)) {
       $RunState.allItems.Add($i) | Out-Null
     }
-    foreach ($i in (Ensure-Firefox -FirefoxCfg $RunState.cat.Firefox -Remediate:$RunState.Remediate)) {
+    foreach ($i in (Ensure-Firefox -FirefoxCfg $RunState.cat.Firefox -Remediate:$RunState.Remediate -DecisionContext $RunState.DecisionContext)) {
       $RunState.allItems.Add($i) | Out-Null
     }
   }
   catch {
-    $RunState.overallOk = $false
-    $RunState.globalNotes.Add("Unhandled error during evaluation: $($_.Exception.Message)") | Out-Null
+    Add-OfficeBrowserError -RunState $RunState -Message "Unhandled error during evaluation: $($_.Exception.Message)"
+  }
+}
+
+function Invoke-OfficeBrowserProof {
+  param($RunState)
+  Initialize-OfficeBrowserProofRun -RunState $RunState
+  if ($RunState.cat) {
+    Invoke-OfficeBrowserHardeners -RunState $RunState
   }
 
   Complete-OfficeBrowserProof -RunState $RunState
@@ -180,6 +185,8 @@ function New-OfficeBrowserRunState {
     overallOk = $null
     catalogInfo = $null
     cat = $null
+    failed = $null
+    DecisionContext = $null
     allItems = $null
     allSafe = $null
     nonCompliant = $null

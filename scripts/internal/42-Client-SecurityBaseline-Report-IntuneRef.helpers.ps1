@@ -59,3 +59,35 @@ function Add-Row {
 
   throw ("Add-Row: Unsupported list type: {0}" -f $List.GetType().FullName)
 }
+
+function Resolve-VbsStatusText {
+  [CmdletBinding()]
+  param([object]$Value)
+
+  switch ($Value) {
+    0 { 'VBS not enabled' }
+    1 { 'VBS enabled, not running' }
+    2 { 'VBS enabled and running' }
+    default { if ($null -eq $Value) { 'Unknown' } else { "Unknown ($Value)" } }
+  }
+}
+
+function Resolve-CredentialGuardRunningText {
+  [CmdletBinding()]
+  param([object]$SecurityServicesRunning)
+
+  $csv = ConvertTo-ScalarString $SecurityServicesRunning
+  if ([string]::IsNullOrWhiteSpace($csv)) { return 'Unknown' }
+  # Several services run at once; 1 is Credential Guard.
+  if (($csv -split ',') -contains '1') { return 'Running' }
+  return 'Not running'
+}
+
+function Get-LevelForMatch {
+  [CmdletBinding()]
+  param([object]$MatchValue)
+
+  if ($null -eq $MatchValue) { return 'Dim' }
+  if ($MatchValue -eq $true) { return 'Good' }
+  'Bad'
+}

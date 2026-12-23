@@ -8,11 +8,10 @@
 
 
 function Try-CollectNetworkNetCmdlets {
-  param([string]$outDir, [ref]$counts, [ref]$note)
+  param([string]$outDir, [ref]$counts, $res)
 
-  $note.Value = $null
   try {
-    $tcp = Get-NetTCPConnection | Select-Object LocalAddress, LocalPort, RemoteAddress, RemotePort, State, OwningProcess
+    $tcp = Get-NetTCPConnection -ErrorAction Stop | Select-Object LocalAddress, LocalPort, RemoteAddress, RemotePort, State, OwningProcess
     $tcp | Export-Csv -NoTypeInformation -Encoding UTF8 -Path (Join-Path $outDir 'net_tcp.csv')
 
     $listen = $tcp | Where-Object { $_.State -eq 'Listen' }
@@ -22,39 +21,39 @@ function Try-CollectNetworkNetCmdlets {
     $counts.Value.Listeners = @($listen).Count
 
     try {
-      $udp = Get-NetUDPEndpoint | Select-Object LocalAddress, LocalPort, OwningProcess
+      $udp = Get-NetUDPEndpoint -ErrorAction Stop | Select-Object LocalAddress, LocalPort, OwningProcess
       $udp | Export-Csv -NoTypeInformation -Encoding UTF8 -Path (Join-Path $outDir 'net_udp.csv')
       $counts.Value.Udp = @($udp).Count
     }
     catch {
       $counts.Value.Udp = 0
-      $note.Value = "UDP cmdlet unavailable: " + $_.Exception.Message
+      Add-Unreadable $res ("UDP endpoints: " + $_.Exception.Message)
     }
 
     try {
-      Get-NetIPConfiguration | Export-Csv -NoTypeInformation -Encoding UTF8 -Path (Join-Path $outDir 'net_ipconfig.csv')
+      Get-NetIPConfiguration -ErrorAction Stop | Export-Csv -NoTypeInformation -Encoding UTF8 -Path (Join-Path $outDir 'net_ipconfig.csv')
     }
     catch {
-      $note.Value = "IP configuration export unavailable: " + $_.Exception.Message
+      Add-Unreadable $res ("IP configuration: " + $_.Exception.Message)
     }
     try {
-      Get-NetRoute | Select-Object ifIndex, DestinationPrefix, NextHop, RouteMetric, PolicyStore |
+      Get-NetRoute -ErrorAction Stop | Select-Object ifIndex, DestinationPrefix, NextHop, RouteMetric, PolicyStore |
         Export-Csv -NoTypeInformation -Encoding UTF8 -Path (Join-Path $outDir 'net_routes.csv')
     }
     catch {
-      $note.Value = "Route export unavailable: " + $_.Exception.Message
+      Add-Unreadable $res ("routes: " + $_.Exception.Message)
     }
     try {
-      Get-DnsClientCache | Export-Csv -NoTypeInformation -Encoding UTF8 -Path (Join-Path $outDir 'dns_cache.csv')
+      Get-DnsClientCache -ErrorAction Stop | Export-Csv -NoTypeInformation -Encoding UTF8 -Path (Join-Path $outDir 'dns_cache.csv')
     }
     catch {
-      $note.Value = "DNS cache export unavailable: " + $_.Exception.Message
+      Add-Unreadable $res ("DNS cache: " + $_.Exception.Message)
     }
 
     return $true
   }
   catch {
-    $note.Value = "NetTCPConnection unavailable: " + $_.Exception.Message
+    Add-Unreadable $res ("routes, IP configuration and DNS cache (netstat fallback): " + $_.Exception.Message)
     return $false
   }
 }
@@ -161,7 +160,7 @@ function Collect-Network {
       })
     $note = [ref]$null
 
-    $okNet = Try-CollectNetworkNetCmdlets -outDir $outDir -counts $counts -note $note
+    $okNet = Try-CollectNetworkNetCmdlets -outDir $outDir -counts $counts -res $res
     if (-not $okNet) {
       $okNet = Collect-NetworkNetstatFallback -outDir $outDir -counts $counts -note $note
     }

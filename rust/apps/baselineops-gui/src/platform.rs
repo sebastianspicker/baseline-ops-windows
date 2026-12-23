@@ -39,8 +39,8 @@ use crate::{
         WorkerUpdate,
     },
     view::{
-        self, AUDIT_BUTTON, AUDIT_PROFILE_BUTTON, CANCEL_BUTTON, CAPABILITY_LIST,
-        OPEN_ARTIFACT_BUTTON, REVIEW_PROFILE_BUTTON, VALIDATE_PROFILE_BUTTON,
+        self, AUDIT_BUTTON, AUDIT_PROFILE_BUTTON, CAPABILITY_LIST, OPEN_ARTIFACT_BUTTON,
+        REVIEW_PROFILE_BUTTON, VALIDATE_PROFILE_BUTTON,
     },
 };
 
@@ -218,6 +218,7 @@ unsafe fn command(window: HWND, wparam: WPARAM) -> LRESULT {
                 {
                     app.selected = selected;
                     let _ = view::set_selection(app.controls, &controller::selection_summary(item));
+                    unsafe { clear_result(app) };
                 }
             });
             LRESULT(0)
@@ -238,7 +239,7 @@ unsafe fn command(window: HWND, wparam: WPARAM) -> LRESULT {
             with_app(window, |app| unsafe { start_profile_audit(app) });
             LRESULT(0)
         }
-        CANCEL_BUTTON => {
+        id if controller::is_cancel_command(id) => {
             request_cancellation(window);
             LRESULT(0)
         }
@@ -248,6 +249,13 @@ unsafe fn command(window: HWND, wparam: WPARAM) -> LRESULT {
         }
         _ => DefWindowProcW(window, WM_COMMAND, wparam, LPARAM(0)),
     }
+}
+
+/// The shown result belongs to the previous selection.
+unsafe fn clear_result(app: &mut App) {
+    app.artifact = None;
+    view::set_artifact_visible(app.controls, false);
+    let _ = view::set_report(app.controls, &AuditReport::ready());
 }
 
 unsafe fn keyboard(window: HWND, wparam: WPARAM) -> LRESULT {

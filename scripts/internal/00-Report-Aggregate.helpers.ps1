@@ -45,7 +45,7 @@ function Get-CanonicalResultFilePath {
   )
 
   if ($null -eq $DirectoryNameCache) { $DirectoryNameCache = New-ReportAggregateDirectoryNameCache }
-  $fullPath = [System.IO.Path]::GetFullPath($Path)
+  $fullPath = [System.IO.Path]::GetFullPath((Resolve-FileSystemProviderPath -Path $Path))
   $rootPath = [System.IO.Path]::GetPathRoot($fullPath)
   $currentPath = (Get-Item -LiteralPath $rootPath -Force -ErrorAction Stop).FullName
   $segments = $fullPath.Substring($rootPath.Length).Split([char[]]@([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar), [System.StringSplitOptions]::RemoveEmptyEntries)
@@ -70,6 +70,8 @@ function Get-ReportAggregateOutputPath {
   if ($null -eq $DirectoryNameCache) { $DirectoryNameCache = New-ReportAggregateDirectoryNameCache }
   if (Test-Path -LiteralPath $OutputPath -PathType Leaf) { return Get-CanonicalResultFilePath -Path $OutputPath -DirectoryNameCache $DirectoryNameCache }
   $outputFullPath = Resolve-FileSystemProviderPath -Path $OutputPath
+  # A new folder cannot contain an input file, and the writer creates it.
+  if (-not (Test-Path -LiteralPath (Split-Path -Path $outputFullPath -Parent) -PathType Container)) { return $outputFullPath }
   $outputParent = Get-CanonicalResultFilePath -Path (Split-Path -Path $outputFullPath -Parent) -DirectoryNameCache $DirectoryNameCache
   return Join-Path -Path $outputParent -ChildPath (Split-Path -Path $outputFullPath -Leaf)
 }
@@ -117,10 +119,14 @@ function Get-ReportAggregateMissingInputFindings {
 
   $findings = New-Object System.Collections.ArrayList
   foreach ($path in $InputPath) {
-    if (Test-Path -LiteralPath $path) { continue }
-    $message = "Input path not found: '$path'."
+    $code = 'Aggregate-MissingInput'; $message = "Input path not found: '$path'."
+    if (Test-Path -LiteralPath $path) {
+      if (Test-Path -LiteralPath $path -PathType Leaf) { continue }
+      if (@(Get-ChildItem -LiteralPath $path -Filter '*.json' -File | Select-Object -First 1).Count -gt 0) { continue }
+      $code = 'Aggregate-EmptyInput'; $message = "Input folder contains no JSON result files: '$path'."
+    }
     Write-Warning $message
-    [void]$findings.Add([pscustomobject]@{ Code = 'Aggregate-MissingInput'; Severity = 'High'; Message = $message; File = $path })
+    [void]$findings.Add([pscustomobject]@{ Code = $code; Severity = 'High'; Message = $message; File = $path })
   }
   return @($findings)
 }
@@ -130,7 +136,7 @@ function Test-ReportAggregateResult {
   [OutputType([bool])]
   param([AllowNull()]$Result)
 
-  $properties = if ($null -ne $Result) { @($Result.PSObject.Properties.Name) } else { @() }
+  $properties = if ($null -ne $Result) { @($Result.PSObject.Properties | ForEach-Object { $_.Name }) } else { @() }
   $shapeValid = $properties -contains 'ScriptName' -and $properties -contains 'Result' -and $properties -contains 'Mode'
   return $shapeValid -and -not [string]::IsNullOrWhiteSpace([string]$Result.ScriptName) -and @('OK', 'WARN', 'FAIL') -contains [string]$Result.Result -and @('Audit', 'Remediate') -contains [string]$Result.Mode
 }
@@ -146,7 +152,7 @@ function Read-ReportAggregateItems {
     try {
       $result = Get-BoundedUtf8FileContent -Path $file -MaximumBytes 16777216 | ConvertFrom-Json -ErrorAction Stop
       if (-not (Test-ReportAggregateResult -Result $result)) { throw [System.FormatException]::new('invalid v2 result shape or values (ScriptName, Result, Mode).') }
-      [void]$items.Add([pscustomobject]@{ File = $file; Result = [string]$result.Result; Script = [string]$result.ScriptName; Mode = [string]$result.Mode })
+      [void]$items.Add([pscustomobject]@{ File = $file; Result = [string]$result.Result; Script = [string]$result.ScriptName; Mode = [string]$result.Mode; Findings = @(Get-OptionalProperty -Object $result -Name 'Findings'); Summary = (Get-OptionalProperty -Object $result -Name 'Summary') })
     } catch {
       $isShapeFailure = $_.Exception -is [System.FormatException]
       $message = if ($isShapeFailure) { "Skipping '$file': $($_.Exception.Message)." } else { "Skipping '$file': failed to parse JSON - $($_.Exception.Message)" }
@@ -161,7 +167,7 @@ function Read-ReportAggregateItems {
 function Get-ReportAggregateBaseToken {
   [CmdletBinding()]
   [OutputType([string])]
-  param([Parameter(Mandatory)][object[]]$Items, [Parameter(Mandatory)][int]$RejectedFiles)
+  param([Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Items, [Parameter(Mandatory)][int]$RejectedFiles)
 
   $failed = @($Items | Where-Object { $_.Result -eq 'FAIL' }).Count
   $warned = @($Items | Where-Object { $_.Result -eq 'WARN' }).Count
@@ -174,7 +180,7 @@ function Get-ReportAggregateBaseToken {
 function Get-ReportAggregateToken {
   [CmdletBinding()]
   [OutputType([string])]
-  param([Parameter(Mandatory)][object[]]$Items, [Parameter(Mandatory)][int]$RejectedFiles, [switch]$Strict)
+  param([Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Items, [Parameter(Mandatory)][int]$RejectedFiles, [switch]$Strict)
 
   $token = Get-ReportAggregateBaseToken -Items $Items -RejectedFiles $RejectedFiles
   if ($Strict -and $token -eq 'WARN') { return 'FAIL' }

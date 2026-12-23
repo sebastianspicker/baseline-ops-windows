@@ -319,7 +319,7 @@ function Write-ResultObject {
       return
     }
     'Csv' {
-      if ($ResultObject.PSObject.Properties.Name -contains 'Findings') {
+      if ($null -ne $ResultObject.PSObject.Properties['Findings']) {
         Save-Csv -InputObject @($ResultObject.Findings) -Path $OutputPath
       } else {
         Save-Csv -InputObject @($ResultObject) -Path $OutputPath
@@ -329,10 +329,37 @@ function Write-ResultObject {
   }
 }
 
+<#
+.SYNOPSIS
+  Exports several named tables to CSV files next to each other.
+.DESCRIPTION
+  C:\Out\report.csv with the tables summary and findings gives
+  report_summary.csv and report_findings.csv in C:\Out.
+.PARAMETER Path
+  Path of the report. Its folder and its name without extension are used.
+.PARAMETER Table
+  Table name to rows.
+#>
+function Save-CsvSet {
+  [CmdletBinding()]
+  param(
+    [Parameter(Mandatory)][string]$Path,
+    [Parameter(Mandatory)][System.Collections.IDictionary]$Table
+  )
+
+  $folder = Split-Path -Path $Path -Parent
+  if (-not $folder) { $folder = (Get-Location).Path }
+  $base = [System.IO.Path]::GetFileNameWithoutExtension($Path)
+  foreach ($name in $Table.Keys) {
+    Save-Csv -InputObject @($Table[$name]) -Path (Join-Path $folder ('{0}_{1}.csv' -f $base, $name))
+  }
+}
+
 Export-ModuleMember -Function `
   ConvertTo-ObjectArray, `
   Save-Json, `
   Save-Csv, `
+  Save-CsvSet, `
   Get-V2ResultObject, `
   Get-V2ExitCode, `
   Get-V2OutputConfigurationError, `

@@ -14,7 +14,8 @@ Checks driver signing and code integrity settings:
 Findings:
 - HIGH if TESTSIGNING is enabled (allows unsigned drivers).
 - HIGH if NOINTEGRITYCHECKS is enabled (disables driver signature verification).
-- WARN if HVCI / Memory Integrity is not enabled.
+- WARN if HVCI / Memory Integrity is not enabled or not running.
+- WARN if bcdedit or the DeviceGuard status could not be queried.
 
 Pipeline output: structured objects only.
 Console output: Write-UiLine / Write-Information only.
@@ -114,6 +115,10 @@ if (-not $isWindowsHost) {
 function Invoke-Capability49MainPhase01 {
   param([hashtable]$RunState)
   $script:Findings = Get-FindingsList
+  if ($ConfigPath) {
+    Add-Finding -FindingList $script:Findings -Code 'DS-ConfigPathIgnored' -Severity 'Medium' `
+      -Message 'This audit reads no configuration file; -ConfigPath was ignored.'
+  }
 
   $RunState.testSigning       = $null
   $RunState.noIntegrityChecks = $null
@@ -121,107 +126,100 @@ function Invoke-Capability49MainPhase01 {
   $RunState.hvciRunning       = $null
   $RunState.bcdeditRaw        = $null
 }
-function Invoke-Capability49MainPhase02Step01 {
-  param([hashtable]$RunState)
-$bcdedit = Invoke-NativeCommand -Command 'bcdedit.exe' -Arguments @('/enum','{current}') -CaptureOutput -Quiet -TimeoutSeconds 30 -MaxOutputBytes 262144
-    if ($null -eq $bcdedit -or -not $bcdedit.Success -or $bcdedit.TimedOut -or $bcdedit.OutputTruncated -or $bcdedit.StderrTruncated) { throw 'bcdedit query timed out, failed, or produced truncated output.' }
-    $bcdeditOutput = $bcdedit.Output.Trim()
-    $RunState.bcdeditRaw = $bcdeditOutput
+function Add-BcdFlagFinding {
+  # Returns Yes or No; $null when bcdedit shows a value in another language.
+  param([string]$BcdOutput, [hashtable]$Flag)
+
+  $match = [regex]::Match($BcdOutput, "(?mi)^\s*$($Flag.Element)\s+(\S+)\s*$")
+  if (-not $match.Success) {
+    Add-Finding -FindingList $script:Findings -Code $Flag.DefaultCode -Severity 'Info' `
+      -Message ("{0} not explicitly set in BCD (defaults to No)." -f $Flag.Element.ToUpperInvariant())
+    return 'No'
+  }
+  switch ($match.Groups[1].Value) {
+    'Yes' {
+      Add-Finding -FindingList $script:Findings -Code $Flag.OnCode -Severity 'High' -Message $Flag.OnMessage
+      return 'Yes'
+    }
+    'No' {
+      Add-Finding -FindingList $script:Findings -Code $Flag.OffCode -Severity 'Info' `
+        -Message ("{0} is disabled (expected baseline)." -f $Flag.Element.ToUpperInvariant())
+      return 'No'
+    }
+  }
+  Add-Finding -FindingList $script:Findings -Code 'DS-BcdValueUnreadable' -Severity 'Medium' `
+    -Message ("{0} is set in BCD to '{1}', which is neither Yes nor No; check it manually." -f $Flag.Element.ToUpperInvariant(), $match.Groups[1].Value)
+  return $null
 }
 
-function Invoke-Capability49MainPhase02Step02 {
-  param([hashtable]$RunState)
-if ($bcdeditOutput -match '(?mi)^\s*testsigning\s+(Yes|No)\s*$') {
-      $RunState.testSigning = $Matches[1]
-      if ($RunState.testSigning -eq 'Yes') {
-        Add-Finding -FindingList $script:Findings -Code 'DS-TestSigningEnabled' -Severity 'High' `
-          -Message 'TESTSIGNING is enabled. Unsigned or test-signed drivers can load, which conflicts with a hardened driver-signing baseline.'
-      } else {
-        Add-Finding -FindingList $script:Findings -Code 'DS-TestSigningOff' -Severity 'Low' `
-          -Message 'TESTSIGNING is disabled (expected baseline).'
-      }
-    } else {
-      # If testsigning is not listed, it defaults to No
-      $RunState.testSigning = 'No'
-      Add-Finding -FindingList $script:Findings -Code 'DS-TestSigningDefault' -Severity 'Low' `
-        -Message 'TESTSIGNING not explicitly set in BCD (defaults to No/disabled).'
-    }
-
-    # Parse nointegritychecks
-    if ($bcdeditOutput -match '(?mi)^\s*nointegritychecks\s+(Yes|No)\s*$') {
-      $RunState.noIntegrityChecks = $Matches[1]
-      if ($RunState.noIntegrityChecks -eq 'Yes') {
-        Add-Finding -FindingList $script:Findings -Code 'DS-NoIntegrityChecks' -Severity 'High' `
-          -Message 'NOINTEGRITYCHECKS is enabled. Driver signature verification is disabled. Critical security risk.'
-      } else {
-        Add-Finding -FindingList $script:Findings -Code 'DS-IntegrityChecksOn' -Severity 'Low' `
-          -Message 'NOINTEGRITYCHECKS is disabled (integrity checks active).'
-      }
-    } else {
-      # If not listed, defaults to No (integrity checks on)
-      $RunState.noIntegrityChecks = 'No'
-      Add-Finding -FindingList $script:Findings -Code 'DS-IntegrityChecksDefault' -Severity 'Low' `
-        -Message 'NOINTEGRITYCHECKS not explicitly set in BCD (defaults to No/enabled).'
-    }
+function Get-BcdCurrentEntry {
+  $bcdedit = Invoke-NativeCommand -Command 'bcdedit.exe' -Arguments @('/enum','{current}') -CaptureOutput -Quiet -TimeoutSeconds 30 -MaxOutputBytes 262144
+  if ($null -eq $bcdedit -or -not $bcdedit.Success -or $bcdedit.TimedOut -or $bcdedit.OutputTruncated -or $bcdedit.StderrTruncated) { throw 'bcdedit query timed out, failed, or produced truncated output.' }
+  $text = ([string]$bcdedit.Stdout).Trim()
+  if (-not $text) { throw 'bcdedit returned no output.' }
+  return $text
 }
 
 function Invoke-Capability49MainPhase02 {
   param([hashtable]$RunState)
   try {
-    . Invoke-Capability49MainPhase02Step01 -RunState $RunState
-. Invoke-Capability49MainPhase02Step02 -RunState $RunState
+    $RunState.bcdeditRaw = Get-BcdCurrentEntry
   } catch {
     Add-Finding -FindingList $script:Findings -Code 'DS-BcdeditFailed' -Severity 'Medium' `
       -Message ("bcdedit query failed (may require elevation): {0}" -f $_.Exception.Message)
+    return
+  }
+  $RunState.testSigning = Add-BcdFlagFinding -BcdOutput $RunState.bcdeditRaw -Flag @{
+    Element = 'testsigning'; OnCode = 'DS-TestSigningEnabled'; OffCode = 'DS-TestSigningOff'; DefaultCode = 'DS-TestSigningDefault'
+    OnMessage = 'TESTSIGNING is enabled. Unsigned or test-signed drivers can load, which conflicts with a hardened driver-signing baseline.'
+  }
+  $RunState.noIntegrityChecks = Add-BcdFlagFinding -BcdOutput $RunState.bcdeditRaw -Flag @{
+    Element = 'nointegritychecks'; OnCode = 'DS-NoIntegrityChecks'; OffCode = 'DS-IntegrityChecksOn'; DefaultCode = 'DS-IntegrityChecksDefault'
+    OnMessage = 'NOINTEGRITYCHECKS is enabled. Driver signature verification is disabled. Critical security risk.'
   }
 }
 function Invoke-Capability49MainPhase03 {
   param([hashtable]$RunState)
   $hvciRegPath = 'HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity'
-  try {
-    $hvciValue = Get-RegValue -Path $hvciRegPath -Name 'Enabled'
-    if ($null -ne $hvciValue) {
-      $RunState.hvciEnabled = ([int]$hvciValue -eq 1)
-      if ($RunState.hvciEnabled) {
-        Add-Finding -FindingList $script:Findings -Code 'DS-HVCIEnabled' -Severity 'Low' `
-          -Message 'Memory integrity (HVCI) is enabled via registry.'
-      } else {
-        Add-Finding -FindingList $script:Findings -Code 'DS-HVCIDisabled' -Severity 'Medium' `
-          -Message ("Memory integrity (HVCI) is not enabled (Enabled={0})." -f $hvciValue)
-      }
-    } else {
-      Add-Finding -FindingList $script:Findings -Code 'DS-HVCINotConfigured' -Severity 'Medium' `
-        -Message 'HVCI registry key exists but Enabled value not found. Memory integrity may not be configured.'
-    }
-  } catch {
-    Add-Finding -FindingList $script:Findings -Code 'DS-HVCIRegMissing' -Severity 'Medium' `
-      -Message 'HVCI registry path not found. Memory integrity (Core Isolation) is not configured on this system.'
+  # Windows ignores a value of another type, so only a DWORD counts.
+  $hvciValue = Get-RegDwordOrNull -Path $hvciRegPath -Name 'Enabled'
+  if ($null -eq $hvciValue) {
+    # Group Policy can switch it on without this value.
+    $severity = if ($RunState.hvciRunning) { 'Info' } else { 'Medium' }
+    Add-Finding -FindingList $script:Findings -Code 'DS-HVCINotConfigured' -Severity $severity `
+      -Message 'HVCI Enabled value is not set as a DWORD or could not be read. Memory integrity may not be configured.'
+    return
+  }
+  $RunState.hvciEnabled = ($hvciValue -eq 1)
+  if ($RunState.hvciEnabled) {
+    Add-Finding -FindingList $script:Findings -Code 'DS-HVCIEnabled' -Severity 'Info' `
+      -Message 'Memory integrity (HVCI) is enabled via registry.'
+  } else {
+    Add-Finding -FindingList $script:Findings -Code 'DS-HVCIDisabled' -Severity 'Medium' `
+      -Message ("Memory integrity (HVCI) is not enabled (Enabled={0})." -f $hvciValue)
   }
 }
 function Invoke-Capability49MainPhase04 {
   param([hashtable]$RunState)
   try {
     $dgStatus = Get-CimInstance -ClassName Win32_DeviceGuard -Namespace 'root\Microsoft\Windows\DeviceGuard' -ErrorAction Stop
-    if ($null -ne $dgStatus) {
-      $runningServices = @()
-      if ($null -ne $dgStatus.SecurityServicesRunning) {
-        $runningServices = @($dgStatus.SecurityServicesRunning)
-      }
-      # SecurityServicesRunning: 1 = Credential Guard, 2 = HVCI
-      $RunState.hvciRunning = ($runningServices -contains 2)
-      if ($RunState.hvciRunning) {
-        Add-Finding -FindingList $script:Findings -Code 'DS-HVCIRunning' -Severity 'Low' `
-          -Message 'HVCI is actively running (confirmed via DeviceGuard WMI).'
-      } else {
-        Add-Finding -FindingList $script:Findings -Code 'DS-HVCINotRunning' -Severity 'Medium' `
-          -Message 'HVCI is not in the running security services list.'
-      }
+    if ($null -eq $dgStatus) { throw 'Win32_DeviceGuard returned nothing.' }
+    # SecurityServicesRunning: 1 = Credential Guard, 2 = HVCI
+    $RunState.hvciRunning = (@($dgStatus.SecurityServicesRunning) -contains 2)
+    if ($RunState.hvciRunning) {
+      Add-Finding -FindingList $script:Findings -Code 'DS-HVCIRunning' -Severity 'Info' `
+        -Message 'HVCI is actively running (confirmed via DeviceGuard WMI).'
+    } else {
+      Add-Finding -FindingList $script:Findings -Code 'DS-HVCINotRunning' -Severity 'Medium' `
+        -Message 'HVCI is not in the running security services list.'
     }
   } catch {
-    Add-Finding -FindingList $script:Findings -Code 'DS-DeviceGuardQueryFailed' -Severity 'Low' `
-      -Message ("DeviceGuard WMI query failed: {0}" -f $_.Exception.Message)
+    Add-Finding -FindingList $script:Findings -Code 'DS-DeviceGuardQueryFailed' -Severity 'Medium' `
+      -Message ("DeviceGuard WMI query failed; whether HVCI runs is unknown: {0}" -f $_.Exception.Message)
   }
-
+}
+function Invoke-Capability49MainPhase05 {
+  param([hashtable]$RunState)
   # ----------------------------
   # Build summary & result
   # ----------------------------
@@ -238,9 +236,7 @@ function Invoke-Capability49MainPhase04 {
     HVCIRunning        = $RunState.hvciRunning
     FindingsCount      = $findingsCount
   }
-}
-function Invoke-Capability49MainPhase05 {
-  param([hashtable]$RunState)
+
   if (-not $Quiet -and $OutputFormat -eq 'Console') {
     Write-Section -Title 'Driver Signing / Integrity Audit'
     Write-KeyValue -Key 'TestSigning'       -Value ([string]$RunState.testSigning)
@@ -257,22 +253,15 @@ function Invoke-Capability49Main {
   }
   . Invoke-Capability49MainPhase01 -RunState $RunState
   . Invoke-Capability49MainPhase02 -RunState $RunState
-  . Invoke-Capability49MainPhase03 -RunState $RunState
   . Invoke-Capability49MainPhase04 -RunState $RunState
+  . Invoke-Capability49MainPhase03 -RunState $RunState
   . Invoke-Capability49MainPhase05 -RunState $RunState
   $script:RunState = $RunState
 }
 
 . Invoke-Capability49Main
 
-function Get-Capability49ResultToken {
-  $resultToken = if ($Strict -and $findingsCount -gt 0) { 'FAIL' }
-    elseif (@($Findings | Where-Object { $_.Severity -eq 'High' }).Count -gt 0) { 'FAIL' }
-    elseif (@($Findings | Where-Object { $_.Severity -eq 'Medium' }).Count -gt 0) { 'WARN' }
-    else { 'OK' }
-  return $resultToken
-}
-$resultToken = Get-Capability49ResultToken
+$resultToken = Get-OpenFindingResultToken -Findings $Findings -Strict:$Strict -Failed:([bool]($Findings | Where-Object { $_.Severity -eq 'High' }))
 $v2Result = Get-V2ResultObject -ScriptName '49-DriverSigning-Integrity-Audit.ps1' -Mode $Mode `
   -Result $resultToken -Findings $Findings -Summary $RunState.summary `
   -Metadata @{ BcdeditRaw = $RunState.bcdeditRaw }

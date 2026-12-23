@@ -459,12 +459,21 @@ function ConvertFrom-LauncherArgumentString {
   if ([string]::IsNullOrWhiteSpace($Text)) { return @() }
 
   function Add-LauncherArgumentToken {
-    param([Parameter(Mandatory)]$Tokens, [Parameter(Mandatory)]$Current)
+    param([Parameter(Mandatory)][AllowEmptyCollection()]$Tokens, [Parameter(Mandatory)]$Current, [bool]$Quoted)
 
-    if ($Current.Length -gt 0) {
+    # An empty value in quotes is a value; two spaces are not.
+    if ($Current.Length -gt 0 -or $Quoted) {
       [void]$Tokens.Add($Current.ToString())
       [void]$Current.Clear()
     }
+  }
+
+  function Add-LauncherQuotedCharacter {
+    param([Parameter(Mandatory)]$Current, [Parameter(Mandatory)][char]$Character)
+
+    # The quotes are gone when the script receives the value, so it would be taken as a parameter.
+    if ($Current.Length -eq 0 -and $Character -eq '-') { throw "A value in quotes cannot start with '-'. Write it as -Name:value." }
+    [void]$Current.Append($Character)
   }
 
   function Test-LauncherArgumentCharacter {
@@ -476,7 +485,7 @@ function ConvertFrom-LauncherArgumentString {
   }
 
   function Assert-LauncherArgumentTokens {
-    param([Parameter(Mandatory)][object[]]$Tokens, [char]$Quote)
+    param([Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Tokens, [char]$Quote)
 
     if ($Quote -ne [char]0) { throw 'Advanced arguments contain an unmatched quote.' }
     foreach ($token in $Tokens) {
@@ -489,6 +498,7 @@ function ConvertFrom-LauncherArgumentString {
   $tokens = New-Object System.Collections.ArrayList
   $current = New-Object System.Text.StringBuilder
   $quote = [char]0
+  $quoted = $false
   $chars = $Text.ToCharArray()
 
   for ($i = 0; $i -lt $chars.Length; $i++) {
@@ -498,18 +508,20 @@ function ConvertFrom-LauncherArgumentString {
       if ($c -eq $quote) {
         $quote = [char]0
       } else {
-        [void]$current.Append($c)
+        Add-LauncherQuotedCharacter -Current $current -Character $c
       }
       continue
     }
 
     if ($c -in @([char]39, [char]34)) {
       $quote = $c
+      $quoted = $true
       continue
     }
 
     if ([char]::IsWhiteSpace($c)) {
-      Add-LauncherArgumentToken -Tokens $tokens -Current $current
+      Add-LauncherArgumentToken -Tokens $tokens -Current $current -Quoted $quoted
+      $quoted = $false
       continue
     }
 
@@ -518,7 +530,7 @@ function ConvertFrom-LauncherArgumentString {
     [void]$current.Append($c)
   }
 
-  Add-LauncherArgumentToken -Tokens $tokens -Current $current
+  Add-LauncherArgumentToken -Tokens $tokens -Current $current -Quoted $quoted
   Assert-LauncherArgumentTokens -Tokens @($tokens) -Quote $quote
 
   return @($tokens)
@@ -532,7 +544,7 @@ function ConvertFrom-LauncherArgumentString {
 #>
 function Get-LauncherArgumentName {
   [CmdletBinding()]
-  param([Parameter(Mandatory)][string]$Token)
+  param([Parameter(Mandatory)][AllowEmptyString()][string]$Token)
 
   if ($Token -notmatch '^--?([^:=]+)(?:(?::|=).*)?$') { return $null }
   return [string]$Matches[1]
@@ -666,6 +678,7 @@ function Enter-LauncherTrustedClosure {
     [string[]]$AdditionalPaths = @(),
     [ValidateSet('validate-profile', 'run-script', 'run-profile')][string]$Operation,
     [string]$SelectedExecutionPath,
+    [AllowEmptyCollection()][AllowEmptyString()][string[]]$ArgumentTokens = @(),
     [switch]$EnforceTrustedWindowsAcl
   )
 
@@ -676,12 +689,22 @@ function Enter-LauncherTrustedClosure {
     if ($enforceAcl) { Assert-LauncherClosureAcl -Root $root -Operation $Operation -SelectedExecutionPath $SelectedExecutionPath }
     Open-LauncherClosureItems -Root $root -Streams $streams -EnforceAcl:$enforceAcl
     Open-LauncherClosureAdditionalPaths -Paths $AdditionalPaths -Streams $streams -EnforceAcl:$enforceAcl
+    # Without elevation the operator reads these files with the same rights as anybody who changed them.
+    if ($enforceAcl) { Open-LauncherClosureAdditionalPaths -Paths @(Get-LauncherArgumentFile -ArgumentTokens $ArgumentTokens) -Streams $streams -EnforceAcl }
     return [pscustomobject]@{ Root = $root.FullName; Streams = $streams }
   } catch { Close-LauncherClosureStreams -Streams $streams; throw }
 }
 
+# On a network drive another computer decides who may write and what each read returns.
+function Assert-LauncherLocalPath {
+  param([AllowEmptyString()][string[]]$Path)
+  $remote = @($Path | Where-Object { $_ -and -not (Test-LocalDrivePath -Path $_) })
+  if ($remote.Count -gt 0) { throw "An elevated launcher runs only from a local drive: $($remote[0])" }
+}
+
 function Assert-LauncherClosureAcl {
   param($Root, [string]$Operation, [string]$SelectedExecutionPath)
+  Assert-LauncherLocalPath -Path @($Root.FullName, $SelectedExecutionPath)
   if (-not [string]::IsNullOrWhiteSpace($Operation) -and [string]::IsNullOrWhiteSpace($SelectedExecutionPath)) { throw "Selected execution path is required for elevated launcher operation '$Operation'." }
   Assert-TrustedWindowsPathAcl -Path $Root.FullName -CheckAncestors | Out-Null
   $scripts = Join-Path $Root.FullName 'scripts'; $lib = Join-Path $Root.FullName 'lib'
@@ -728,6 +751,30 @@ function Open-LauncherClosureAdditionalPaths {
   }
 }
 
+# Parameters that name a place to write to; a read lock would block the script.
+$script:LauncherOutputParameters = @('AuditPath', 'ExportCsvBasePath', 'ExportPath', 'ExtractRoot', 'LogFileName', 'LogPath', 'ProofPath', 'StatePath', 'TranscriptOutputDirectory')
+
+# Files that the arguments name as input, also as positional or inline value.
+function Get-LauncherArgumentFile {
+  param([AllowEmptyCollection()][AllowEmptyString()][string[]]$ArgumentTokens = @())
+  $parameter = ''
+  foreach ($token in $ArgumentTokens) {
+    $value = $token
+    if ($token -match '^--?([A-Za-z]\w*)(?:[:=](.*))?$') { $parameter = $Matches[1]; $value = [string]$Matches[2] }
+    if ([string]::IsNullOrWhiteSpace($value)) { continue }
+    if ($script:LauncherOutputParameters -notcontains $parameter) { @($value) + @($value -split ',') | Select-Object -Unique | ForEach-Object { Resolve-LauncherArgumentFile -Value $_ } }
+    $parameter = ''
+  }
+}
+
+function Resolve-LauncherArgumentFile {
+  param([AllowEmptyString()][string]$Value)
+  if ([string]::IsNullOrWhiteSpace($Value)) { return }
+  if (Test-Path -LiteralPath $Value -PathType Leaf) { return (Resolve-Path -LiteralPath $Value).ProviderPath }
+  # Somebody else could create the file between this check and the script.
+  if ($Value -match '^([A-Za-z]:[\\/]|[\\/]{2})' -and $Value -notmatch ',' -and -not (Test-Path -LiteralPath $Value)) { throw "Advanced arguments name a file that does not exist: $Value" }
+}
+
 function Close-LauncherClosureStreams {
   param($Streams)
   foreach ($stream in $Streams) { try { $stream.Dispose() } catch { Write-Verbose 'Launcher closure cleanup failed.' } }
@@ -744,7 +791,7 @@ function Exit-LauncherTrustedClosure {
   param([AllowNull()][object]$Closure)
 
   if ($null -eq $Closure) { return }
-  foreach ($stream in @($Closure.Streams)) { try { $stream.Dispose() } catch { Write-Verbose 'Launcher closure cleanup failed.' } }
+  Close-LauncherClosureStreams -Streams $Closure.Streams
 }
 
 <#
@@ -788,13 +835,13 @@ function Get-LauncherProfileSummary {
 function Assert-LauncherProfileFields {
   param($Document)
   foreach ($required in @('ProfileName', 'Version', 'Defaults', 'Steps', 'Integrity')) {
-    if ($Document.PSObject.Properties.Name -notcontains $required) { throw "Profile is missing required field '$required'." }
+    if ($null -eq $Document.PSObject.Properties[$required]) { throw "Profile is missing required field '$required'." }
   }
 }
 
 function Get-LauncherProfileValue {
   param($Object, [string]$Name, $Default)
-  if ($Object.PSObject.Properties.Name -notcontains $Name) { return $Default }
+  if ($null -eq $Object.PSObject.Properties[$Name]) { return $Default }
   return $Object.$Name
 }
 
@@ -863,6 +910,21 @@ function ConvertTo-LauncherManifest {
 
 <#
 .SYNOPSIS
+  Reads the manifest text without changing its values.
+.DESCRIPTION
+  PowerShell 7 turns text that looks like a timestamp into a date, so an argument would no longer be text.
+#>
+function ConvertFrom-LauncherManifestJson {
+  [CmdletBinding()]
+  param([Parameter(Mandatory)][string]$Json)
+
+  $options = @{}
+  if ((Get-Command -Name ConvertFrom-Json).Parameters.ContainsKey('DateKind')) { $options.DateKind = 'String' }
+  return ($Json | ConvertFrom-Json -ErrorAction Stop @options)
+}
+
+<#
+.SYNOPSIS
   Validates a launcher worker manifest.
 .DESCRIPTION
   Enforces operation, path, argument, and remediation safety constraints.
@@ -883,7 +945,7 @@ function Assert-LauncherManifestObject {
   param($Manifest)
   if ($null -eq $Manifest) { throw 'Launcher manifest root must be an object.' }
   foreach ($type in @([string], [System.ValueType], [System.Collections.IEnumerable])) { if ($Manifest -is $type) { throw 'Launcher manifest root must be an object.' } }
-  return @($Manifest.PSObject.Properties.Name)
+  return @($Manifest.PSObject.Properties | ForEach-Object { $_.Name })
 }
 
 function Assert-LauncherManifestNames {
@@ -1075,7 +1137,7 @@ function Stop-LauncherPortableProcess {
 Export-ModuleMember -Function @(
   'ConvertFrom-LauncherArgumentString', 'Assert-LauncherArgumentsAllowed',
   'Test-LauncherKitRoot', 'Get-LauncherProfileSummary',
-  'ConvertTo-LauncherManifest', 'Assert-LauncherManifest', 'Get-LauncherTerminalState',
+  'ConvertTo-LauncherManifest', 'ConvertFrom-LauncherManifestJson', 'Assert-LauncherManifest', 'Get-LauncherTerminalState',
   'Add-LauncherPendingLine', 'New-LauncherProcessJob', 'Add-LauncherProcessToJob',
   'Stop-LauncherProcessTree', 'Enter-LauncherTrustedClosure', 'Exit-LauncherTrustedClosure'
 )

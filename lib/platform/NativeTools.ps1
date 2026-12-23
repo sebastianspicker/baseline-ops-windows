@@ -151,6 +151,7 @@ function ConvertTo-GitWorkingTreeFilePath {
     throw 'git returned a path outside the requested root.'
   }
   if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+  Write-Warning "Git lists a file that does not exist, so it is not checked: $RelativePath"
   return $null
 }
 
@@ -174,7 +175,7 @@ function Get-GitWorkingTreeFiles {
     -Arguments @('-C', $root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard') `
     -CaptureOutput -Quiet -TimeoutSeconds 30 -MaxOutputBytes 1048576
   if (-not (Test-GitResultComplete -Result $filesResult)) { return $null }
-  $files = foreach ($relative in $filesResult.Stdout.Split([char]0, [System.StringSplitOptions]::RemoveEmptyEntries)) {
+  $files = foreach ($relative in $filesResult.Stdout.Split([char[]]@([char]0), [System.StringSplitOptions]::RemoveEmptyEntries)) {
     ConvertTo-GitWorkingTreeFilePath -RelativePath $relative -RootPath $root
   }
   # Case-sensitive: on a case-sensitive file system Key.json and key.json are two files to scan.

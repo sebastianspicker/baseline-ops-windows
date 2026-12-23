@@ -13,14 +13,15 @@ Features:
 - Optionally reads reliability counters (controller/stack dependent).
 - Generates findings (health not healthy, operational not OK, counter issues).
 - Optional CSV export.
-- Optional JSON-driven thresholds; safe defaults if JSON is missing/invalid.
+- Optional JSON-driven thresholds. A file that is given but cannot be used fails the run.
 - A colorized console summary at the end.
 
 .PARAMETER ExportPath
 Optional: Base path/filename for CSV export (suffixes: _summary/_findings/_disks/_reliability).
 
 .PARAMETER ConfigJsonPath
-Optional: JSON config path supplied with $ConfigJsonPath.
+Optional: JSON config path supplied with $ConfigJsonPath. Without a path the defaults apply.
+WearWarnPercentRemaining is compared with the used share that the drive reports as Wear (100 = worn out).
 
 .PARAMETER PassThru
 If set, writes a single structured result object to the pipeline.
@@ -32,10 +33,10 @@ If set, suppresses console summary output.
 Windows PowerShell 5.1 compatible (no ternary operator; avoid List+@() binder edge cases).
 
 .PARAMETER Mode
-  Execution mode. 'Audit' reports only; 'Remediate' applies changes.
+  This script only audits. 'Remediate' changes nothing and adds a finding.
 
 .PARAMETER ConfigPath
-  Path to JSON configuration file.
+  Same file as -ConfigJsonPath. Two different files fail the run.
 
 .PARAMETER OutputFormat
   Output format: Console, Json, Csv, or None.
@@ -67,9 +68,7 @@ param(
   [string]$ExportPath,
   [string]$ConfigJsonPath,
   [switch]$PassThru,
-  [switch]$NoConsole
-
-,
+  [switch]$NoConsole,
   [ValidateSet('Audit','Remediate')][string]$Mode = 'Audit',
   [string]$ConfigPath,
   [ValidateSet('Console','Json','Csv','None')][string]$OutputFormat = 'Console',
@@ -84,7 +83,9 @@ Import-Module (Join-Path $script:LibPath 'Output.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'Common.psm1') -Force -DisableNameChecking
 Import-Module (Join-Path $script:LibPath 'Console.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'Results.psm1') -Force
-Import-Module (Join-Path $script:LibPath Serialization.psm1) -Force
+Import-Module (Join-Path $script:LibPath 'JsonCatalog.psm1') -Force
+Import-Module (Join-Path $script:LibPath 'Validation.psm1') -Force
+Import-Module (Join-Path $script:LibPath 'Serialization.psm1') -Force
 
 Set-StrictMode -Version Latest
 $script:__V2Context = Initialize-V2Context -ScriptName '35-Storage-Reliability-Audit.ps1' -BoundParameters $PSBoundParameters `
@@ -93,8 +94,7 @@ if ($script:__V2Context.Quiet) { $InformationPreference = 'SilentlyContinue'; $V
 $script:NoColor = [bool]$script:__V2Context.NoColor
 $ErrorActionPreference = 'Stop'
 
-$isWindowsHost = ($env:OS -eq 'Windows_NT')
-if (-not $isWindowsHost) {
+if ($env:OS -ne 'Windows_NT') {
   $summary = [pscustomobject]@{
     ComputerName = $env:COMPUTERNAME
     Timestamp    = Get-Date
@@ -109,12 +109,7 @@ if (-not $isWindowsHost) {
   exit (Get-V2ExitCode -Result $unsupportedResult)
 }
 
-# region Helpers
-
-function Test-CmdletAvailable {
-  param([Parameter(Mandatory)][string]$Name)
-  return [bool](Get-Command -Name $Name -ErrorAction SilentlyContinue)
-}
+# region Configuration
 
 function Get-DefaultConfig {
   # Conservative defaults to reduce false positives.
@@ -135,6 +130,47 @@ function Get-DefaultConfig {
   }
 }
 
+function Get-StorageSetting {
+  param($Source, [string]$Name, $Default)
+  $value = Get-OptionalProperty -Object $Source -Name $Name -Default $Default
+  $valid = if ($Default -is [bool]) { $value -is [bool] } else { ($value -is [int] -or $value -is [long]) -and $value -ge 1 }
+  if (-not $valid) { throw "Configuration file cannot be used: $Name has an unusable value." }
+  return $value
+}
+
+function Merge-StorageConfig {
+  param($Defaults, $Config)
+  foreach ($section in 'Thresholds', 'Output') {
+    $source = Get-OptionalProperty -Object $Config -Name $section
+    if ($null -ne $source -and $source -isnot [System.Management.Automation.PSCustomObject]) { throw "Configuration file cannot be used: $section must be a JSON object." }
+    foreach ($name in @($Defaults.$section.PSObject.Properties | ForEach-Object { $_.Name })) {
+      $Defaults.$section.$name = Get-StorageSetting -Source $source -Name $name -Default $Defaults.$section.$name
+    }
+  }
+  if ($Defaults.Thresholds.WearWarnPercentRemaining -gt 100) { throw 'Configuration file cannot be used: WearWarnPercentRemaining must be 1 to 100.' }
+  if ($Defaults.Thresholds.TemperatureHighC -lt $Defaults.Thresholds.TemperatureWarnC) { $Defaults.Thresholds.TemperatureHighC = $Defaults.Thresholds.TemperatureWarnC + 10 }
+}
+
+function Get-StorageConfig {
+  param($Findings, [string]$JsonPath, [string]$CommonPath)
+  try {
+    if ($JsonPath -and $CommonPath -and $JsonPath -ne $CommonPath) { throw '-ConfigPath and -ConfigJsonPath name different files.' }
+    $path = if ($JsonPath) { $JsonPath } else { $CommonPath }
+    $config = Get-DefaultConfig
+    $user = Read-RequiredJsonFile -Path $path
+    if ($null -eq $user) {
+      Add-Finding -FindingList $Findings -Code 'CFG-NotFound' -Severity 'Info' -Message 'No config JSON given; using defaults.' -TypeName 'StorageAudit.Finding'
+    } else {
+      Merge-StorageConfig -Defaults $config -Config $user
+    }
+    return $config
+  } catch {
+    Add-Finding -FindingList $Findings -Code 'CFG-InvalidJson' -Severity 'High' -Message ("Nothing was checked. {0}" -f $_.Exception.Message) -TypeName 'StorageAudit.Finding'
+    return $null
+  }
+}
+
+# region Disks
 
 function Get-DiskKey {
   param([Parameter(Mandatory)]$Disk)
@@ -145,310 +181,178 @@ function Get-DiskKey {
   return "Name:$($Disk.FriendlyName)"
 }
 
-function Load-Config {
-  param([string]$Path)
-
-  $cfg = Get-DefaultConfig
-
-  $pathDisplay = $Path
-  if ([string]::IsNullOrWhiteSpace($pathDisplay)) { $pathDisplay = "<empty>" }
-
-  if (([string]::IsNullOrWhiteSpace($Path)) -or (-not (Test-Path -Path $Path -PathType Leaf))) {
-    Add-Finding -FindingList $Findings -Code 'CFG-NotFound' -Severity 'Info' -Message ("Config JSON not found; using defaults. Path='{0}'." -f $pathDisplay) -TypeName 'StorageAudit.Finding'
-    return $cfg
-  }
-
+function Get-PhysicalDiskList {
+  param($Findings)
   try {
-    # ConvertFrom-Json can throw terminating errors; always use try/catch in PS 5.1.
-    $raw = Get-BoundedUtf8FileContent -Path $Path -MaximumBytes 1048576
-    $userCfg = $raw | ConvertFrom-Json
-
-    Merge-StorageConfigSection -Target $cfg.Thresholds -Source $userCfg.Thresholds -Names @('TemperatureWarnC','TemperatureHighC','WearWarnPercentRemaining','UncorrectableErrorsHigh','ReadErrorsWarn','WriteErrorsWarn')
-    Merge-StorageConfigSection -Target $cfg.Output -Source $userCfg.Output -Names @('ConsoleSummaryTopFindings','ShowDiskTable','UseWriteInformation')
-
-    return $cfg
+    $disks = @(Get-PhysicalDisk -ErrorAction Stop)
+  } catch {
+    Add-Finding -FindingList $Findings -Code 'STO-DiskQueryFailed' -Severity 'High' -Message ("Physical disks could not be checked: {0}" -f $_.Exception.Message) -TypeName 'StorageAudit.Finding'
+    return @()
   }
-  catch {
-    Add-Finding -FindingList $Findings -Code 'CFG-InvalidJson' -Severity 'Info' -Message ("Config JSON invalid/unreadable; using defaults. Path='{0}'. Error='{1}'." -f $Path, $_.Exception.Message) -TypeName 'StorageAudit.Finding'
-    return $cfg
+  if ($disks.Count -eq 0) {
+    Add-Finding -FindingList $Findings -Code 'STO-NoPhysicalDisks' -Severity 'Medium' -Message 'No physical disk was returned; disk health could not be checked.' -TypeName 'StorageAudit.Finding'
+  }
+  return $disks
+}
+
+function Test-DiskState {
+  param($Findings, $Disk, [string]$DiskKey)
+  $extra = @{ DiskKey = $DiskKey }
+  if ($null -ne $Disk.HealthStatus -and $Disk.HealthStatus -ne 'Healthy') {
+    Add-Finding -FindingList $Findings -Code 'STO-HealthNotHealthy' -Severity 'High' -Message ("Disk HealthStatus={0}." -f $Disk.HealthStatus) -TypeName 'StorageAudit.Finding' -Extra $extra
+  }
+  $op = @($Disk.OperationalStatus)
+  if ($op.Count -gt 0 -and ($op -notcontains 'OK')) {
+    Add-Finding -FindingList $Findings -Code 'STO-OperationalNotOK' -Severity 'High' -Message ("Disk OperationalStatus={0}." -f ($op -join ',')) -TypeName 'StorageAudit.Finding' -Extra $extra
+  }
+  if ([string]::IsNullOrWhiteSpace([string]$Disk.SerialNumber)) {
+    Add-Finding -FindingList $Findings -Code 'STO-SerialMissing' -Severity 'Info' -Message 'Disk SerialNumber is empty (provider/controller dependent).' -TypeName 'StorageAudit.Finding' -Extra $extra
   }
 }
-function Merge-StorageConfigSection {
-  param($Target, [AllowNull()]$Source, [string[]]$Names)
-  if ($null -eq $Source) { return }
-  foreach ($name in $Names) {
-    $property = $Source.PSObject.Properties[$name]
-    if ($null -ne $property) { $Target.$name = $property.Value }
+
+# A counter that the drive does not deliver stays null; it is never 0.
+function Get-ReliabilityRow {
+  param($Disk, $Counter)
+  $row = [ordered]@{ FriendlyName = $Disk.FriendlyName; SerialNumber = $Disk.SerialNumber; UniqueId = $Disk.UniqueId; DeviceId = $Disk.DeviceId }
+  foreach ($name in 'Wear', 'Temperature', 'ReadErrorsTotal', 'WriteErrorsTotal', 'ReadErrorsUncorrected', 'WriteErrorsUncorrected', 'PowerOnHours', 'StartStopCycleCount') {
+    $row[$name] = Get-OptionalProperty -Object $Counter -Name $name
+  }
+  $uncorrected = @($row.ReadErrorsUncorrected, $row.WriteErrorsUncorrected | Where-Object { $null -ne $_ })
+  $row.UncorrectableErrors = if ($uncorrected.Count -gt 0) { [uint64]($uncorrected | Measure-Object -Sum).Sum } else { $null }
+  $result = [pscustomobject]$row
+  $result.PSObject.TypeNames.Insert(0, 'StorageAudit.Reliability')
+  return $result
+}
+
+function Test-DiskTemperature {
+  param($Findings, $Row, $Thresholds, [string]$DiskKey)
+  if ($null -eq $Row.Temperature) { return }
+  if ($Row.Temperature -ge $Thresholds.TemperatureHighC) {
+    Add-Finding -FindingList $Findings -Code 'STO-TempHigh' -Severity 'High' -Message ("Temperature={0}C (>= {1}C)." -f $Row.Temperature, $Thresholds.TemperatureHighC) -TypeName 'StorageAudit.Finding' -Extra @{ DiskKey = $DiskKey }
+  } elseif ($Row.Temperature -ge $Thresholds.TemperatureWarnC) {
+    Add-Finding -FindingList $Findings -Code 'STO-TempWarn' -Severity 'Medium' -Message ("Temperature={0}C (>= {1}C)." -f $Row.Temperature, $Thresholds.TemperatureWarnC) -TypeName 'StorageAudit.Finding' -Extra @{ DiskKey = $DiskKey }
   }
 }
 
-function Resolve-PhysicalDisk {
-  param([Parameter(Mandatory)][pscustomobject]$DiskRow)
-
-  # DiskRow is projected; resolve to MSFT_PhysicalDisk for cmdlet parameter binding.
-  $disk = Find-PhysicalDiskByUniqueId -DiskRow $DiskRow
-  if ($disk) { return $disk }
-  $disk = Find-PhysicalDiskByDeviceId -DiskRow $DiskRow
-  if ($disk) { return $disk }
-  $disk = Find-PhysicalDiskByFriendlyName -DiskRow $DiskRow
-  if ($disk) { return $disk }
-  throw "Unable to resolve PhysicalDisk object for '$($DiskRow.FriendlyName)'."
-}
-function Find-PhysicalDiskByUniqueId {
-  param($DiskRow)
-  if ([string]::IsNullOrWhiteSpace([string]$DiskRow.UniqueId)) { return $null }
-  try { return Get-PhysicalDisk -UniqueId $DiskRow.UniqueId -ErrorAction Stop }
-  catch { Write-Verbose ("Physical disk UniqueId resolution failed for '{0}': {1}" -f $DiskRow.UniqueId,$_.Exception.Message); return $null }
-}
-function Find-PhysicalDiskByDeviceId {
-  param($DiskRow)
-  if ($null -eq $DiskRow.DeviceId -or "$($DiskRow.DeviceId)" -eq '') { return $null }
-  try { return Get-PhysicalDisk | Where-Object { $_.DeviceId -eq $DiskRow.DeviceId } | Select-Object -First 1 }
-  catch { Write-Verbose ("Physical disk DeviceId resolution failed for '{0}': {1}" -f $DiskRow.DeviceId,$_.Exception.Message); return $null }
-}
-function Find-PhysicalDiskByFriendlyName {
-  param($DiskRow)
-  if ([string]::IsNullOrWhiteSpace([string]$DiskRow.FriendlyName)) { return $null }
-  try { return Get-PhysicalDisk -FriendlyName $DiskRow.FriendlyName -ErrorAction Stop | Select-Object -First 1 }
-  catch { Write-Verbose ("Physical disk FriendlyName resolution failed for '{0}': {1}" -f $DiskRow.FriendlyName,$_.Exception.Message); return $null }
+function Test-DiskCounter {
+  param($Findings, $Value, $Threshold, [string]$Code, [string]$Severity, [string]$Name, [string]$DiskKey)
+  if ($null -eq $Value -or $Value -lt $Threshold) { return }
+  Add-Finding -FindingList $Findings -Code $Code -Severity $Severity -Message ("{0}={1} (>= {2})." -f $Name, $Value, $Threshold) -TypeName 'StorageAudit.Finding' -Extra @{ DiskKey = $DiskKey }
 }
 
-# endregion Helpers
+function Test-ReliabilityRow {
+  param($Findings, $Row, $Thresholds, [string]$DiskKey)
+  Test-DiskTemperature -Findings $Findings -Row $Row -Thresholds $Thresholds -DiskKey $DiskKey
+  Test-DiskCounter -Findings $Findings -Value $Row.UncorrectableErrors -Threshold $Thresholds.UncorrectableErrorsHigh -Code 'STO-UncorrectableErrors' -Severity 'High' -Name 'UncorrectableErrors' -DiskKey $DiskKey
+  Test-DiskCounter -Findings $Findings -Value $Row.ReadErrorsTotal -Threshold $Thresholds.ReadErrorsWarn -Code 'STO-ReadErrors' -Severity 'Medium' -Name 'ReadErrorsTotal' -DiskKey $DiskKey
+  Test-DiskCounter -Findings $Findings -Value $Row.WriteErrorsTotal -Threshold $Thresholds.WriteErrorsWarn -Code 'STO-WriteErrors' -Severity 'Medium' -Name 'WriteErrorsTotal' -DiskKey $DiskKey
+  # Wear is the used share of the drive's life: 100 means the estimated limit is reached.
+  Test-DiskCounter -Findings $Findings -Value $Row.Wear -Threshold (100 - $Thresholds.WearWarnPercentRemaining) -Code 'STO-WearWarn' -Severity 'Medium' -Name 'Wear (percent used)' -DiskKey $DiskKey
+  $missing = @('Temperature', 'Wear', 'ReadErrorsUncorrected', 'WriteErrorsUncorrected' | Where-Object { $null -eq $Row.$_ })
+  if ($missing.Count -gt 0) {
+    Add-Finding -FindingList $Findings -Code 'STO-CounterNotReported' -Severity 'Info' -Message ("Not reported by the drive: {0}." -f ($missing -join ', ')) -TypeName 'StorageAudit.Finding' -Extra @{ DiskKey = $DiskKey }
+  }
+}
+
+function Get-DiskReliability {
+  param($Findings, $Disk, $Thresholds, [string]$DiskKey)
+  try {
+    $counter = $Disk | Get-StorageReliabilityCounter -ErrorAction Stop
+    if ($null -eq $counter) { throw 'No reliability counter was returned.' }
+  } catch {
+    Add-Finding -FindingList $Findings -Code 'STO-ReliabilityUnavailable' -Severity 'Medium' -Message ("Reliability counters could not be checked: {0}" -f $_.Exception.Message) -TypeName 'StorageAudit.Finding' -Extra @{ DiskKey = $DiskKey }
+    return
+  }
+  $row = Get-ReliabilityRow -Disk $Disk -Counter $counter
+  Test-ReliabilityRow -Findings $Findings -Row $row -Thresholds $Thresholds -DiskKey $DiskKey
+  $row
+}
 
 # region Main
 
-function Invoke-Capability35MainPhase01 {
-  param([hashtable]$RunState)
-  $Findings = Get-FindingsList
-
-  if (-not (Test-CmdletAvailable -Name 'Get-PhysicalDisk')) {
-    Add-Finding -FindingList $Findings -Code 'STO-CmdletMissing' -Severity 'Critical' -Message 'Required cmdlet missing: Get-PhysicalDisk (Storage module/OS).' -TypeName 'StorageAudit.Finding'
-    $v2Result = Get-V2ResultObject -ScriptName '35-Storage-Reliability-Audit.ps1' -Mode $Mode -Result 'FAIL' -Findings (ConvertTo-ObjectArray -InputObject $Findings.ToArray()) -Summary @{} -Metadata @{}
-    Write-ResultObject -ResultObject $v2Result -OutputFormat $OutputFormat -OutputPath $OutputPath
-    if ($PassThru) { $v2Result }
-    exit (Get-V2ExitCode -Result 'FAIL')
-  }
-
-  $hasReliability = Test-CmdletAvailable -Name 'Get-StorageReliabilityCounter'
+function Invoke-StorageDiskAudit {
+  param($Findings, $Thresholds)
+  $disks = @(Get-PhysicalDiskList -Findings $Findings)
+  $hasReliability = [bool](Get-Command -Name 'Get-StorageReliabilityCounter' -ErrorAction SilentlyContinue)
   if (-not $hasReliability) {
-    Add-Finding -FindingList $Findings -Code 'STO-ReliabilityCmdletMissing' -Severity 'Info' -Message 'Get-StorageReliabilityCounter is not available (OS/stack dependent).' -TypeName 'StorageAudit.Finding'
+    Add-Finding -FindingList $Findings -Code 'STO-ReliabilityCmdletMissing' -Severity 'Medium' -Message 'Reliability counters could not be checked: Get-StorageReliabilityCounter is not available.' -TypeName 'StorageAudit.Finding'
   }
-
-  $Config = Load-Config -Path $ConfigJsonPath
-
-  $script:UseWriteInformation = $false
-  try { $script:UseWriteInformation = [bool]$Config.Output.UseWriteInformation } catch {
-    Write-Verbose ("Storage output config read failed: {0}" -f $_.Exception.Message)
-    $script:UseWriteInformation = $false
-  }
-
-  $RunState.disks = Get-PhysicalDisk | Select-Object `
-    FriendlyName, SerialNumber, UniqueId, DeviceId, MediaType, Size, HealthStatus, OperationalStatus, BusType
-}
-function Invoke-Capability35MainPhase02 {
-  param([hashtable]$RunState)
-  foreach ($d in $RunState.disks) {
-    $RunState.diskKey = Get-DiskKey -Disk $d
-
-    if ($null -ne $d.HealthStatus -and $d.HealthStatus -ne 'Healthy') {
-      Add-Finding -FindingList $Findings -Code 'STO-HealthNotHealthy' -Severity 'High' -Message ("Disk HealthStatus={0}." -f $d.HealthStatus) -TypeName 'StorageAudit.Finding' -Extra @{ DiskKey = $RunState.diskKey }
-    }
-
-    $op = @($d.OperationalStatus)
-    if ($op.Count -gt 0 -and ($op -notcontains 'OK')) {
-      Add-Finding -FindingList $Findings -Code 'STO-OperationalNotOK' -Severity 'High' -Message ("Disk OperationalStatus={0}." -f ($op -join ',')) -TypeName 'StorageAudit.Finding' -Extra @{ DiskKey = $RunState.diskKey }
-    }
-
-    if ([string]::IsNullOrWhiteSpace([string]$d.SerialNumber)) {
-      Add-Finding -FindingList $Findings -Code 'STO-SerialMissing' -Severity 'Low' -Message 'Disk SerialNumber is empty (provider/controller dependent).' -TypeName 'StorageAudit.Finding' -Extra @{ DiskKey = $RunState.diskKey }
-    }
+  $reliability = @(foreach ($disk in $disks) {
+      $key = Get-DiskKey -Disk $disk
+      Test-DiskState -Findings $Findings -Disk $disk -DiskKey $key
+      if ($hasReliability) { Get-DiskReliability -Findings $Findings -Disk $disk -Thresholds $Thresholds -DiskKey $key }
+    })
+  [pscustomobject]@{
+    Disks       = @($disks | Select-Object FriendlyName, SerialNumber, UniqueId, DeviceId, MediaType, Size, HealthStatus, OperationalStatus, BusType)
+    Reliability = $reliability
   }
 }
-function Invoke-Capability35MainPhase03 {
-  param([hashtable]$RunState)
-  $RunState.rel = @()
-}
-function Invoke-Capability35MainPhase04Step01 {
-  param([hashtable]$RunState)
-$RunState.diskKey = Get-DiskKey -Disk $d
-}
 
-function Invoke-Capability35MainPhase04Step02Stage01 {
-  param([hashtable]$RunState)
-$pd = Resolve-PhysicalDisk -DiskRow $d
-        $r = $pd | Get-StorageReliabilityCounter -ErrorAction Stop
-
-        $RunState.rel += ($r | Select-Object `
-          @{ n = 'PSTypeName'   ; e = { 'StorageAudit.Reliability' } }, `
-          @{ n = 'FriendlyName' ; e = { $d.FriendlyName } }, `
-          @{ n = 'SerialNumber' ; e = { $d.SerialNumber } }, `
-          @{ n = 'UniqueId'     ; e = { $d.UniqueId } }, `
-          @{ n = 'DeviceId'     ; e = { $d.DeviceId } }, `
-          Wear, Temperature, ReadErrorsTotal, WriteErrorsTotal, UncorrectableErrors, PowerOnHours, StartStopCount)
-
-        # Thresholds (defensive parsing)
-        $tWarn = 55; $tHigh = 65
-        try { $tWarn = [int]$Config.Thresholds.TemperatureWarnC } catch {
-          Write-Verbose ("TemperatureWarnC threshold cast failed: {0}" -f $_.Exception.Message)
-        }
-        try { $tHigh = [int]$Config.Thresholds.TemperatureHighC } catch {
-          Write-Verbose ("TemperatureHighC threshold cast failed: {0}" -f $_.Exception.Message)
-        }
-        if ($tHigh -lt $tWarn) { $tHigh = $tWarn + 10 }
-
-        $RunState.thrUnc = 1; $RunState.thrRead = 1; $RunState.thrWrite = 1; $RunState.wearWarn = 20
-        try { $RunState.thrUnc   = [int]$Config.Thresholds.UncorrectableErrorsHigh } catch { <# best-effort: config threshold cast #> $RunState.thrUnc = 1 }
-        try { $RunState.thrRead  = [int]$Config.Thresholds.ReadErrorsWarn } catch { <# best-effort: config threshold cast #> $RunState.thrRead = 1 }
+function Export-StorageReport {
+  param([string]$ExportPath, $Summary, [object[]]$Findings, $Data)
+  $prefix = $ExportPath -replace '\.[^\\/.]*$', ''
+  $files = [ordered]@{ summary = @($Summary); findings = $Findings; disks = @($Data.Disks); reliability = @($Data.Reliability) }
+  foreach ($name in $files.Keys) { Save-Csv -InputObject $files[$name] -Path ('{0}_{1}.csv' -f $prefix, $name) }
 }
 
-function Invoke-Capability35MainPhase04Step02Stage02 {
-  param([hashtable]$RunState)
-try { $RunState.thrWrite = [int]$Config.Thresholds.WriteErrorsWarn } catch { <# best-effort: config threshold cast #> $RunState.thrWrite = 1 }
-        try { $RunState.wearWarn = [int]$Config.Thresholds.WearWarnPercentRemaining } catch { <# best-effort: config threshold cast #> $RunState.wearWarn = 20 }
-
-        if ($RunState.thrUnc -lt 1)   { $RunState.thrUnc = 1 }
-        if ($RunState.thrRead -lt 1)  { $RunState.thrRead = 1 }
-        if ($RunState.thrWrite -lt 1) { $RunState.thrWrite = 1 }
-}
-
-function Invoke-Capability35MainPhase04Step02Stage03 {
-  param([hashtable]$RunState)
-if ($RunState.wearWarn -lt 1) { $RunState.wearWarn = 20 }
-
-        if ($null -ne $r.Temperature) {
-          if ($r.Temperature -ge $tHigh) {
-            Add-Finding -FindingList $Findings -Code 'STO-TempHigh' -Severity 'High' -Message ("Temperature={0}C (>= {1}C)." -f $r.Temperature, $tHigh) -TypeName 'StorageAudit.Finding' -Extra @{ DiskKey = $RunState.diskKey }
-          }
-          elseif ($r.Temperature -ge $tWarn) {
-            Add-Finding -FindingList $Findings -Code 'STO-TempWarn' -Severity 'Medium' -Message ("Temperature={0}C (>= {1}C)." -f $r.Temperature, $tWarn) -TypeName 'StorageAudit.Finding' -Extra @{ DiskKey = $RunState.diskKey }
-          }
-        }
-
-        if (($null -ne $r.UncorrectableErrors) -and ($r.UncorrectableErrors -ge $RunState.thrUnc)) {
-          Add-Finding -FindingList $Findings -Code 'STO-UncorrectableErrors' -Severity 'High' -Message ("UncorrectableErrors={0} (>= {1})." -f $r.UncorrectableErrors, $RunState.thrUnc) -TypeName 'StorageAudit.Finding' -Extra @{ DiskKey = $RunState.diskKey }
-        }
-}
-
-function Invoke-Capability35MainPhase04Step02Stage04 {
-  param([hashtable]$RunState)
-if (($null -ne $r.ReadErrorsTotal) -and ($r.ReadErrorsTotal -ge $RunState.thrRead)) {
-          Add-Finding -FindingList $Findings -Code 'STO-ReadErrors' -Severity 'Medium' -Message ("ReadErrorsTotal={0} (>= {1})." -f $r.ReadErrorsTotal, $RunState.thrRead) -TypeName 'StorageAudit.Finding' -Extra @{ DiskKey = $RunState.diskKey }
-        }
-
-        if (($null -ne $r.WriteErrorsTotal) -and ($r.WriteErrorsTotal -ge $RunState.thrWrite)) {
-          Add-Finding -FindingList $Findings -Code 'STO-WriteErrors' -Severity 'Medium' -Message ("WriteErrorsTotal={0} (>= {1})." -f $r.WriteErrorsTotal, $RunState.thrWrite) -TypeName 'StorageAudit.Finding' -Extra @{ DiskKey = $RunState.diskKey }
-        }
-
-        if (($null -ne $r.Wear) -and ($r.Wear -le $RunState.wearWarn)) {
-          Add-Finding -FindingList $Findings -Code 'STO-WearWarn' -Severity 'Medium' -Message ("Wear={0} (<= {1}; provider-dependent semantics)." -f $r.Wear, $RunState.wearWarn) -TypeName 'StorageAudit.Finding' -Extra @{ DiskKey = $RunState.diskKey }
-        }
-}
-
-function Invoke-Capability35MainPhase04Step02 {
-  param([hashtable]$RunState)
-try {
-        . Invoke-Capability35MainPhase04Step02Stage01 -RunState $RunState
-. Invoke-Capability35MainPhase04Step02Stage02 -RunState $RunState
-. Invoke-Capability35MainPhase04Step02Stage03 -RunState $RunState
-. Invoke-Capability35MainPhase04Step02Stage04 -RunState $RunState
-      }
-      catch {
-        Add-Finding -FindingList $Findings -Code 'STO-ReliabilityUnavailable' -Severity 'Info' -Message ("ReliabilityCounter unavailable: {0}" -f $_.Exception.Message) -TypeName 'StorageAudit.Finding' -Extra @{ DiskKey = $RunState.diskKey }
-      }
-}
-
-function Invoke-Capability35MainPhase04 {
-  param([hashtable]$RunState)
-  if ($hasReliability) {
-    foreach ($d in $RunState.disks) {
-      . Invoke-Capability35MainPhase04Step01 -RunState $RunState
-. Invoke-Capability35MainPhase04Step02 -RunState $RunState
-    }
+function Write-StorageSummary {
+  param($Summary, [object[]]$Findings, $Data, [bool]$ShowDiskTable)
+  Write-ConsoleSummary -Summary $Summary -Findings (ConvertTo-ArrayList -InputObject $Findings) `
+    -CustomFields ([ordered]@{
+      PhysicalDisks   = $Summary.PhysicalDisks
+      ReliabilityRead = $Summary.ReliabilityRead
+    })
+  if ($ShowDiskTable -and $Data.Disks.Count -gt 0) {
+    Write-DecorativeRule -Title "Physical disks" -Color 'Gray'
+    Write-UiLine -Text ((($Data.Disks | Select-Object FriendlyName, MediaType, BusType, HealthStatus, OperationalStatus, Size) |
+        Format-Table -AutoSize | Out-String).TrimEnd()) -Color 'Gray'
+  }
+  if ($Data.Reliability.Count -gt 0) {
+    Write-DecorativeRule -Title "Reliability counters (sample fields)" -Color 'Gray'
+    Write-UiLine -Text ((($Data.Reliability | Select-Object FriendlyName, Temperature, Wear, UncorrectableErrors, ReadErrorsTotal, WriteErrorsTotal, PowerOnHours |
+        Format-Table -AutoSize | Out-String).TrimEnd())) -Color 'Gray'
   }
 }
-function Invoke-Capability35MainPhase05 {
-  param([hashtable]$RunState)
+
+function Invoke-StorageAudit {
+  param([string]$JsonPath, [string]$CommonPath, [string]$Mode)
+  $findings = Get-FindingsList
+  $hasDisks = [bool](Get-Command -Name 'Get-PhysicalDisk' -ErrorAction SilentlyContinue)
+  if (-not $hasDisks) {
+    Add-Finding -FindingList $findings -Code 'STO-CmdletMissing' -Severity 'Critical' -Message 'Required cmdlet missing: Get-PhysicalDisk (Storage module/OS).' -TypeName 'StorageAudit.Finding'
+  }
+  $config = Get-StorageConfig -Findings $findings -JsonPath $JsonPath -CommonPath $CommonPath
+  if ($Mode -eq 'Remediate') {
+    Add-Finding -FindingList $findings -Code 'STO-ModeDowngradeToAudit' -Severity 'Medium' -Message 'Remediate mode is not supported by this script; running in audit behavior.' -TypeName 'StorageAudit.Finding'
+  }
+  # Without a usable cmdlet or configuration there is nothing to check.
+  $blocked = (-not $hasDisks) -or ($null -eq $config)
+  $data = [pscustomobject]@{ Disks = @(); Reliability = @() }
+  if (-not $blocked) { $data = Invoke-StorageDiskAudit -Findings $findings -Thresholds $config.Thresholds }
   $summary = [pscustomobject]@{
     PSTypeName      = 'StorageAudit.Summary'
     ComputerName    = $env:COMPUTERNAME
-    PhysicalDisks   = ($RunState.disks | Measure-Object).Count
-    ReliabilityRead = ($RunState.rel   | Measure-Object).Count
-    FindingsCount   = $Findings.Count
+    PhysicalDisks   = $data.Disks.Count
+    ReliabilityRead = $data.Reliability.Count
+    FindingsCount   = $findings.Count
     Timestamp       = Get-Date
   }
-
-  if ($ExportPath) {
-    $folder = Split-Path -Path $ExportPath -Parent
-    if (-not $folder) { $folder = (Get-Location).Path }
-    [void](Ensure-Directory -Path $folder)
-
-    $base = [IO.Path]::GetFileNameWithoutExtension($ExportPath)
-
-    $summary            | Export-Csv -Path (Join-Path $folder ($base + "_summary.csv"))     -NoTypeInformation -Encoding UTF8
-    $Findings.ToArray() | Export-Csv -Path (Join-Path $folder ($base + "_findings.csv"))    -NoTypeInformation -Encoding UTF8
-    $RunState.disks              | Export-Csv -Path (Join-Path $folder ($base + "_disks.csv"))       -NoTypeInformation -Encoding UTF8
-    $RunState.rel                | Export-Csv -Path (Join-Path $folder ($base + "_reliability.csv")) -NoTypeInformation -Encoding UTF8
-  }
-}
-function Invoke-Capability35MainPhase06Step01 {
-  param([hashtable]$RunState)
-$findingsAL = ConvertTo-ArrayList -InputObject $Findings.ToArray()
-    Write-ConsoleSummary -Summary $summary -Findings $findingsAL `
-      -CustomFields ([ordered]@{
-        PhysicalDisks   = $summary.PhysicalDisks
-        ReliabilityRead = $summary.ReliabilityRead
-      })
-    # Disk table
-    $showDiskTable = $true
-    try { $showDiskTable = [bool]$Config.Output.ShowDiskTable } catch { <# best-effort: config property cast #> $showDiskTable = $true }
-    if ($showDiskTable -and $RunState.disks -and @($RunState.disks).Count -gt 0) {
-      Write-DecorativeRule -Title "Physical disks" -Color 'Gray'
-      Write-UiLine -Text (((@($RunState.disks) | Select-Object FriendlyName, MediaType, BusType, HealthStatus, OperationalStatus, Size) |
-          Format-Table -AutoSize | Out-String).TrimEnd()) -Color 'Gray'
-    }
+  [pscustomobject]@{ Findings = $findings; Summary = $summary; Data = $data; Config = $config; Blocked = $blocked }
 }
 
-function Invoke-Capability35MainPhase06Step02 {
-  param([hashtable]$RunState)
-if ($RunState.rel -and @($RunState.rel).Count -gt 0) {
-      Write-DecorativeRule -Title "Reliability counters (sample fields)" -Color 'Gray'
-      Write-UiLine -Text (((@($RunState.rel) | Select-Object FriendlyName, Temperature, Wear, UncorrectableErrors, ReadErrorsTotal, WriteErrorsTotal, PowerOnHours |
-          Format-Table -AutoSize | Out-String).TrimEnd())) -Color 'Gray'
-    }
+function Publish-StorageAudit {
+  param($Audit, [string]$ExportPath, [bool]$NoSummary, [bool]$Quiet)
+  if ($ExportPath) { Invoke-ReportExport -FindingList $Audit.Findings -Summary $Audit.Summary -Export { Export-StorageReport -ExportPath $ExportPath -Summary $Audit.Summary -Findings $Audit.Findings -Data $Audit.Data } }
+  if ($NoSummary -or $Quiet) { return }
+  Write-StorageSummary -Summary $Audit.Summary -Findings $Audit.Findings -Data $Audit.Data -ShowDiskTable ($null -eq $Audit.Config -or $Audit.Config.Output.ShowDiskTable)
 }
 
-function Invoke-Capability35MainPhase06 {
-  param([hashtable]$RunState)
-  if (-not $NoConsole) {
-    . Invoke-Capability35MainPhase06Step01 -RunState $RunState
-. Invoke-Capability35MainPhase06Step02 -RunState $RunState
-  }
-}
-function Invoke-Capability35Main {
-  param()
-  $RunState = @{
-
-  }
-  . Invoke-Capability35MainPhase01 -RunState $RunState
-  . Invoke-Capability35MainPhase02 -RunState $RunState
-  . Invoke-Capability35MainPhase03 -RunState $RunState
-  . Invoke-Capability35MainPhase04 -RunState $RunState
-  . Invoke-Capability35MainPhase05 -RunState $RunState
-  . Invoke-Capability35MainPhase06 -RunState $RunState
-  $script:RunState = $RunState
-}
-
-. Invoke-Capability35Main
+$audit = Invoke-StorageAudit -JsonPath $ConfigJsonPath -CommonPath $ConfigPath -Mode $Mode
+Publish-StorageAudit -Audit $audit -ExportPath $ExportPath -NoSummary ([bool]$NoConsole) -Quiet ([bool]$Quiet)
 
 # V2 output contract
-function Get-Capability35ResultToken {
-  $resultToken = if ($Strict -and $Findings.Count -gt 0) { 'FAIL' } elseif ($Findings.Count -gt 0) { 'WARN' } else { 'OK' }
-  return $resultToken
-}
-$resultToken = Get-Capability35ResultToken
-$v2Result = Get-V2ResultObject -ScriptName '35-Storage-Reliability-Audit.ps1' -Mode $Mode -Result $resultToken -Findings (ConvertTo-ObjectArray -InputObject $Findings.ToArray()) -Summary $summary -Metadata @{ Disks = @($RunState.disks); Reliability = @($RunState.rel); Config = $Config }
+$resultToken = Get-OpenFindingResultToken -Findings $audit.Findings -Strict:$Strict -Failed:$audit.Blocked
+$v2Result = Get-V2ResultObject -ScriptName '35-Storage-Reliability-Audit.ps1' -Mode $Mode -Result $resultToken -Findings $audit.Findings -Summary $audit.Summary -Metadata @{ Disks = $audit.Data.Disks; Reliability = $audit.Data.Reliability; Config = $audit.Config }
 Write-ResultObject -ResultObject $v2Result -OutputFormat $OutputFormat -OutputPath $OutputPath
 if ($PassThru) { $v2Result }
-
-# endregion Main
 exit (Get-V2ExitCode -Result $resultToken)

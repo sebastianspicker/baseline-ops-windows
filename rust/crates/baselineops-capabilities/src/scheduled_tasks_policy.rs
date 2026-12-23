@@ -123,7 +123,7 @@ pub struct ScheduledTasksReadOnlyPlan {
 /// Evaluate fixed task evidence without Windows I/O.
 #[must_use]
 pub fn evaluate_scheduled_tasks(observation: ScheduledTasksObservation) -> ScheduledTasksAudit {
-    let mut findings = Vec::new();
+    let mut findings = vec![risky_tasks_not_evaluated()];
     for task in FIXED_SCHEDULED_TASKS {
         match observation.tasks.get(&task) {
             Some(Observation::Present(snapshot)) => {
@@ -152,6 +152,16 @@ pub fn build_scheduled_tasks_read_only_plan(
     ScheduledTasksReadOnlyPlan {
         audit: evaluate_scheduled_tasks(observation),
         mutation_count: 0,
+    }
+}
+
+fn risky_tasks_not_evaluated() -> PolicyFinding {
+    PolicyFinding {
+        code: "TASK-RiskyTasksNotEvaluated",
+        status: FindingStatus::Warning,
+        severity: Severity::Low,
+        message: "Other scheduled tasks are not searched for risky actions.".into(),
+        evidence: JsonMap::from([("read_only".into(), json!(true))]),
     }
 }
 
@@ -283,8 +293,8 @@ mod tests {
             }),
         );
         let audit = evaluate_scheduled_tasks(observation);
-        assert_eq!(audit.findings[0].code, "TASK-Disabled");
-        assert_eq!(audit.findings[0].status, FindingStatus::Fail);
+        assert_eq!(audit.findings[1].code, "TASK-Disabled");
+        assert_eq!(audit.findings[1].status, FindingStatus::Fail);
     }
 
     #[test]
@@ -296,7 +306,7 @@ mod tests {
         observation.tasks.insert(unparsed, Observation::Unparsed);
         observation.tasks.insert(truncated, Observation::Truncated);
         let audit = evaluate_scheduled_tasks(observation);
-        assert_eq!(audit.findings.len(), 4);
+        assert_eq!(audit.findings.len(), 5);
         assert!(
             audit
                 .findings
@@ -314,7 +324,8 @@ mod tests {
     #[test]
     fn plan_retains_audit_and_never_contains_mutations() {
         let plan = build_scheduled_tasks_read_only_plan(healthy_observation());
-        assert!(plan.audit.findings.is_empty());
+        assert_eq!(plan.audit.findings.len(), 1);
+        assert_eq!(plan.audit.findings[0].code, "TASK-RiskyTasksNotEvaluated");
         assert_eq!(plan.mutation_count, 0);
     }
 

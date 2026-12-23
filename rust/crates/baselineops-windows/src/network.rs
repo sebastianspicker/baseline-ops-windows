@@ -161,6 +161,8 @@ mod platform {
             ipv4_gateways,
             ipv6_gateways,
             dns_servers,
+            if_type: adapter.IfType,
+            oper_status: adapter.OperStatus.0.cast_unsigned(),
         })
     }
 

@@ -11,39 +11,36 @@
 
   The script produces:
   - A grouped, colorized console report.
-  - A structured report object (only when -PassThru is used) suitable for automation:
-    Export-Csv, ConvertTo-Json, Where-Object, etc.
+  - One v2 result object (only with -PassThru); its Summary is the report.
   - A JSON state file for auditing/monitoring.
-  - An optional Application event log entry (if the event source is available).
+  - An optional Application event log entry (if the event source is registered).
 
-  If the KB feed cannot be loaded (missing file, invalid JSON, empty feed, missing required properties), the script continues with a safe default feed
-  (an empty KB list) and reports FeedStatus accordingly.
+  It changes nothing else: there is no remediation.
+
+  A feed that was given but cannot be used (missing file, invalid JSON, no KB list, or an invalid entry) gives FAIL.
+  Without a feed no update is checked and the result is WARN.
 
 .PARAMETER KBFeedPath
   Path to the JSON KB feed file.
-  If this path is empty or matches a legacy template-path pattern, the feed is treated as missing.
 
-  The root object must contain a KBs array. Supported per-item properties:
-  - KB        (required) String in the form "KB" + digits (e.g., KB5031234)
-  - Title     (optional) Human readable text shown in the console output
-  - IsZeroDay (optional) Boolean; when true the KB is counted as zero-day gap if missing
-  - Severity  (optional) Free-form value preserved in the output
+  The root object must contain a KBs array with at least one entry. Supported per-item properties:
+  - KB           (required) Text in the form "KB" + digits (e.g., KB5031234)
+  - Title        (optional) Human readable text shown in the console output
+  - IsZeroDay    (optional) true or false; a missing zero-day KB is counted separately
+  - Severity     (optional) Free-form value preserved in the output
+  - SupersededBy (optional) KB numbers that replace this one; any of them installed counts as installed
+  - MinimumBuild (optional) Text "build.revision" (e.g., "22631.3007"); a host at or above it has the update
 
 .PARAMETER StatePath
   Path to the JSON state file written by the script.
-  If this path is empty or matches a legacy template-path pattern, the script uses a safe default under ProgramData.
-
-  The state file contains the same structured information that can be emitted via -PassThru, plus execution metadata and status fields.
+  Default (also for an empty value): %ProgramData%\BaselineOpsForWindows\PatchReminder\update-reminder.json,
+  in a folder that only administrators can change. A template value such as PATH/TO/... is reported and the default is used.
 
 .PARAMETER Strict
-  Escalation mode.
-  When set, any of the following conditions is treated as an Error result:
-  - Missing critical KBs
-  - Missing zero-day KBs
-  - Feed could not be loaded (missing/invalid/empty)
+  Report FAIL instead of WARN for any open finding.
 
 .PARAMETER PassThru
-  Emits the final structured report object to the success output stream.
+  Emits the v2 result object to the success output stream.
   Without -PassThru, the script writes no objects to the pipeline (console-only + state file + optional event log).
 
 .PARAMETER UseInformationStream
@@ -53,10 +50,10 @@
 
 
 .PARAMETER Mode
-  Execution mode. 'Audit' reports only; 'Remediate' applies changes.
+  Accepted for the common script interface. The check has no remediation.
 
 .PARAMETER ConfigPath
-  Path to JSON configuration file.
+  Accepted for the common script interface. This script reads no configuration file.
 
 .PARAMETER OutputFormat
   Output format: Console, Json, Csv, or None.
@@ -73,45 +70,30 @@
 .OUTPUTS
   None by default.
 
-  When -PassThru is specified:
-  System.Management.Automation.PSCustomObject with these top-level properties:
-  - Host
-  - Time
-  - User
-  - KBFeedPath
-  - FeedStatus
-  - StatePath
-  - StateStatus
-  - Strict
-  - InstalledKBs
-  - CheckedFeedKBs
-  - CheckedFeedKBCount
-  - MissingCriticalKBs
-  - MissingZeroDayKBs
-  - Errors
-  - EventId
-  - EventLevel
+  When -PassThru is specified, one v2 result object whose Summary has these properties:
+  Host, Time, User, KBFeedPath, FeedStatus, StatePath, StateStatus, Strict, InstalledKBs, CheckedFeedKBs,
+  CheckedFeedKBCount, MissingCriticalKBs, MissingZeroDayKBs, Errors, EventId, EventLevel
 
 .NOTES
   Event log behavior:
-  The script attempts to write an entry into the Application log using a dedicated source name. If the source is not available or cannot be created,
-  the script falls back to console-only output for the event message.
+  The script writes an entry into the Application log under its own source name, if that source is registered.
+  Audit does not register it.
 
   Exit codes:
   0=OK, 2=WARN, 1=FAIL.
 
 .EXAMPLE
   # Run with a real KB feed and write the state JSON.
-  .\20-MissingPatch-Notification.ps1 -KBFeedPath $KBFeedPath -StatePath "C:\ProgramData\PatchReminder\update-reminder.json"
+  .\20-MissingPatch-Notification.ps1 -KBFeedPath $KBFeedPath -StatePath $StatePath
 
 .EXAMPLE
-  # Strict mode for monitoring: treat any missing patch OR feed issue as an Error-level condition.
+  # Strict mode for monitoring: any open finding gives FAIL.
   .\20-MissingPatch-Notification.ps1 -KBFeedPath $KBFeedPath -Strict
 
 .EXAMPLE
   # Automation-friendly usage: get the structured report and export a flat view.
   $r = .\20-MissingPatch-Notification.ps1 -KBFeedPath $KBFeedPath -PassThru
-  $r | Select-Object Host, Time, FeedStatus, CheckedFeedKBCount,
+  $r.Summary | Select-Object Host, Time, FeedStatus, CheckedFeedKBCount,
                     @{n='MissingCriticalCount';e={$_.MissingCriticalKBs.Count}},
                     @{n='MissingZeroDayCount';e={$_.MissingZeroDayKBs.Count}} |
        Export-Csv -NoTypeInformation -Path ".\patch-status.csv"
@@ -119,7 +101,7 @@
 .EXAMPLE
   # Filter missing zero-day KBs in the pipeline (requires -PassThru).
   .\20-MissingPatch-Notification.ps1 -KBFeedPath $KBFeedPath -PassThru |
-    Select-Object -ExpandProperty MissingZeroDayKBs |
+    ForEach-Object { $_.Summary.MissingZeroDayKBs } |
     Where-Object { $_.KB -match '^KB\d+$' }
 #>
 
@@ -146,7 +128,9 @@ Import-Module (Join-Path $script:LibPath 'Output.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'EventLog.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'Common.psm1') -Force -DisableNameChecking
 Import-Module (Join-Path $script:LibPath 'Results.psm1') -Force
+Import-Module (Join-Path $script:LibPath 'Validation.psm1') -Force
 Import-Module (Join-Path $script:LibPath Serialization.psm1) -Force
+Import-Module (Join-Path $script:LibPath 'JsonCatalog.psm1') -Force
 
 
 $script:UseInformationStream = [bool]$UseInformationStream
@@ -161,13 +145,7 @@ $ErrorActionPreference = 'Stop'
 
 $isWindowsHost = ($env:OS -eq 'Windows_NT')
 if (-not $isWindowsHost) {
-  $summary = [pscustomobject]@{
-    ComputerName = $env:COMPUTERNAME
-    Timestamp    = Get-Date
-    Mode         = $Mode
-    Supported    = $false
-    Notes        = @('Skipped: this script is only supported on Windows hosts.')
-  }
+  $summary = [pscustomobject]@{ ComputerName = $env:COMPUTERNAME; Timestamp = Get-Date; Mode = $Mode; Supported = $false; Notes = @('Skipped: this script is only supported on Windows hosts.') }
   $unsupportedResult = if ($Strict) { 'FAIL' } else { 'WARN' }
   $result = Get-V2ResultObject -ScriptName '20-MissingPatch-Notification.ps1' -Mode $Mode -Result $unsupportedResult -Findings @() -Summary $summary -Metadata @{ UnsupportedHost = $true }
   Write-ResultObject -ResultObject $result -OutputFormat $OutputFormat -OutputPath $OutputPath
@@ -175,399 +153,14 @@ if (-not $isWindowsHost) {
   exit (Get-V2ExitCode -Result $unsupportedResult)
 }
 
-$script:Findings = Get-FindingsList
+. (Join-Path $PSScriptRoot 'internal/20-MissingPatch-Notification.helpers.ps1')
 
-# ----------------------------
-# Helpers
-# ----------------------------
-
-function Get-Count {
-  [CmdletBinding()]
-  param($Value)
-  @($Value).Count
-}
-
-function Test-UnusablePath {
-  [CmdletBinding()]
-  param([string]$Path)
-
-  if ([string]::IsNullOrWhiteSpace($Path)) { return $true }
-  $p = $Path.Trim()
-  if ($p -match '(?i)^PATH[/\\]TO[/\\]') { return $true }
-  if ($p -match '^(?i)<.+>$') { return $true }
-  return $false
-}
-
-function Get-DefaultStatePath {
-  [CmdletBinding()]
-  param()
-
-  $base = [Environment]::GetFolderPath('CommonApplicationData')
-  Join-Path -Path $base -ChildPath "PatchReminder\update-reminder.json"
-}
-
-function Get-ConsoleLine {
-  [CmdletBinding()]
-  param([string]$Char = '-', [int]$Width = 78)
-  ($Char * $Width)
-}
-
-
-function Get-DefaultFeed {
-  [CmdletBinding()]
-  param()
-
-  [pscustomobject]@{
-    KBs  = @()
-    Meta = [pscustomobject]@{
-      Generated = (Get-Date).ToString('s')
-      Note      = 'Default empty feed (JSON missing/invalid/empty).'
-    }
-  }
-}
-
-function Load-KBFeedSafe {
-  [CmdletBinding()]
-  param([string]$Path)
-
-  if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path -LiteralPath $Path)) {
-    return [pscustomobject]@{ Feed = (Get-DefaultFeed); Status = 'Missing'; Error = $null }
-  }
-
-  try {
-    $raw = Get-BoundedUtf8FileContent -Path $Path -MaximumBytes 1048576
-    if ([string]::IsNullOrWhiteSpace($raw)) {
-      return [pscustomobject]@{ Feed = (Get-DefaultFeed); Status = 'InvalidOrEmpty'; Error = 'Feed file is empty.' }
-    }
-
-    $obj = $raw | ConvertFrom-Json
-    if ($null -eq $obj -or $null -eq $obj.KBs) {
-      return [pscustomobject]@{ Feed = (Get-DefaultFeed); Status = 'InvalidOrEmpty'; Error = "Feed JSON missing 'KBs' property." }
-    }
-
-    return [pscustomobject]@{ Feed = $obj; Status = 'OK'; Error = $null }
-  } catch {
-    return [pscustomobject]@{ Feed = (Get-DefaultFeed); Status = 'InvalidOrEmpty'; Error = $_.Exception.Message }
-  }
-}
-
-function Get-FeedPropertyValue {
-  param($InputObject, [string]$Name, $DefaultValue)
-  try {
-    if ($InputObject.PSObject.Properties.Name -contains $Name) { return $InputObject.$Name }
-  } catch { return $DefaultValue }
-  return $DefaultValue
-}
-function ConvertFrom-FeedKB {
-  param($InputObject)
-  $i = $InputObject
-    $kbId = Get-FeedPropertyValue -InputObject $i -Name 'KB' -DefaultValue $null
-    if ([string]::IsNullOrWhiteSpace($kbId)) { return }
-
-    $kbId = $kbId.Trim()
-    if ($kbId -notmatch '^KB\d+$') { return }
-
-    $title = Get-FeedPropertyValue -InputObject $i -Name 'Title' -DefaultValue $null
-    if ([string]::IsNullOrWhiteSpace([string]$title)) { $title = 'n/a' }
-
-    $isZeroDay = [bool](Get-FeedPropertyValue -InputObject $i -Name 'IsZeroDay' -DefaultValue $false)
-    $severity = Get-FeedPropertyValue -InputObject $i -Name 'Severity' -DefaultValue $null
-
-    [pscustomobject]@{
-      KB        = $kbId
-      Title     = $title
-      IsZeroDay = $isZeroDay
-      Severity  = $severity
-    }
-}
-function Normalize-FeedKBs {
-  [CmdletBinding()]
-  param([Parameter(Mandatory)]$Feed)
-  $items = @($Feed.KBs)
-  if ((Get-Count $items) -eq 0) { return @() }
-  $out = foreach ($item in $items) {
-    ConvertFrom-FeedKB -InputObject $item
-  }
-  @($out | Sort-Object KB -Unique)
-}
-
-function Get-InstalledKBs {
-  [CmdletBinding()]
-  param()
-
-  $hotfixes = Get-HotFix |
-    Where-Object { $_.HotFixID -and $_.HotFixID -like 'KB*' } |
-    Select-Object -Property HotFixID, Description, InstalledOn
-
-  @(
-    @($hotfixes) |
-      ForEach-Object { $_.HotFixID } |
-      Where-Object { $_ } |
-      ForEach-Object { $_.ToString().Trim() } |
-      Sort-Object -Unique
-  )
-}
-
-function Get-UiStyleForLevel {
-  [CmdletBinding()]
-  param([ValidateSet('Information','Warning','Error')][string]$Level)
-
-  switch ($Level) {
-    'Information' { 'Ok' }
-    'Warning'     { 'Warn' }
-    'Error'       { 'Err' }
-    default       { 'Default' }
-  }
-}
-
-# ----------------------------
-# Main
-# ----------------------------
-
-function Invoke-Capability20MainPhase01 {
-  param([hashtable]$RunState)
-  $eventSource = 'PatchReminder'
-  if (-not (Ensure-EventSource -Source $eventSource -Log 'Application')) {
-    Write-Warning "EventSource could not be registered. EventLog tracing will be unavailable."
-  }
-
-  $run = [ordered]@{
-    Host        = $env:COMPUTERNAME
-    Time        = (Get-Date).ToString('s')
-    User        = $env:USERNAME
-    KBFeedPath  = $KBFeedPath
-    StatePath   = $StatePath
-    Strict      = [bool]$Strict
-    FeedStatus  = 'OK'
-    StateStatus = 'OK'
-    Errors      = @()
-  }
-
-  if (Test-UnusablePath -Path $StatePath) {
-    $StatePath = Get-DefaultStatePath
-    $run.StatePath = $StatePath
-    $run.Errors += "StatePath was not usable. Using default: $StatePath"
-  }
-
-  if (Test-UnusablePath -Path $KBFeedPath) {
-    $run.FeedStatus = 'Missing'
-    $run.Errors += "KBFeedPath was not usable. Provide a readable JSON file with -KBFeedPath."
-  }
-
-  $RunState.installedKB = @()
-  try {
-    $RunState.installedKB = Get-InstalledKBs
-  } catch {
-    $RunState.installedKB = @()
-    $run.Errors += ("Get-HotFix failed: " + $_.Exception.Message)
-  }
-
-  $feedLoad = Load-KBFeedSafe -Path $KBFeedPath
-  $RunState.kbfeed   = $feedLoad.Feed
-}
-function Invoke-Capability20MainPhase02 {
-  param([hashtable]$RunState)
-  if ($run.FeedStatus -eq 'OK' -and $feedLoad.Status -ne 'OK') {
-    $run.FeedStatus = $feedLoad.Status
-  }
-  if (-not [string]::IsNullOrWhiteSpace([string]$feedLoad.Error)) {
-    $run.Errors += ("KB feed issue: " + $feedLoad.Error)
-  }
-
-  $RunState.feedKBs = Normalize-FeedKBs -Feed $RunState.kbfeed
-
-  $RunState.missingCritical = @()
-  $RunState.zeroDays        = @()
-}
-function Invoke-Capability20MainPhase03 {
-  param([hashtable]$RunState)
-  foreach ($kb in @($RunState.feedKBs)) {
-    if ($RunState.installedKB -notcontains $kb.KB) {
-      if ($kb.IsZeroDay -eq $true) { $RunState.zeroDays += $kb }
-      else { $RunState.missingCritical += $kb }
-    }
-  }
-
-  foreach ($z in @($RunState.zeroDays)) {
-    Add-Finding -FindingList $script:Findings -Code 'PATCH-MissingZeroDay' -Severity 'High' `
-      -Message ("Missing zero-day KB: {0} [{1}]" -f $z.KB, $z.Title) `
-      -Extra @{ KB = $z.KB; Title = $z.Title; IsZeroDay = $true }
-  }
-  foreach ($mc in @($RunState.missingCritical)) {
-    Add-Finding -FindingList $script:Findings -Code 'PATCH-MissingCritical' -Severity 'Medium' `
-      -Message ("Missing critical KB: {0} [{1}]" -f $mc.KB, $mc.Title) `
-      -Extra @{ KB = $mc.KB; Title = $mc.Title; IsZeroDay = $false }
-  }
-}
-function Invoke-Capability20MainPhase04 {
-  param([hashtable]$RunState)
-  if ($run.FeedStatus -ne 'OK') {
-    Add-Finding -FindingList $script:Findings -Code 'PATCH-FeedIssue' -Severity 'Low' `
-      -Message ("KB feed status: {0}" -f $run.FeedStatus)
-  }
-
-  $RunState.status = 4904
-  $RunState.level  = 'Information'
-
-  if ((Get-Count $RunState.zeroDays) -gt 0) {
-    $RunState.status = 4906
-    $RunState.level  = 'Error'
-  } elseif ((Get-Count $RunState.missingCritical) -gt 0) {
-    $RunState.status = 4905
-    $RunState.level  = 'Warning'
-  } elseif ($run.FeedStatus -ne 'OK') {
-    $RunState.status = 4905
-    $RunState.level  = 'Warning'
-  }
-}
-function Invoke-Capability20MainPhase05 {
-  param([hashtable]$RunState)
-  if ($Strict -and ( ((Get-Count $RunState.zeroDays) -gt 0) -or ((Get-Count $RunState.missingCritical) -gt 0) -or ($run.FeedStatus -ne 'OK') -or ($run.StateStatus -ne 'OK') )) {
-    $RunState.status = 4906
-    $RunState.level  = 'Error'
-  }
-
-  $RunState.report = [pscustomobject]([ordered]@{
-    Host               = $run.Host
-    Time               = $run.Time
-    User               = $run.User
-    KBFeedPath         = $run.KBFeedPath
-    FeedStatus         = $run.FeedStatus
-    StatePath          = $run.StatePath
-    StateStatus        = $run.StateStatus
-    Strict             = $run.Strict
-    InstalledKBs       = @($RunState.installedKB)
-    CheckedFeedKBs     = @($RunState.feedKBs)
-    CheckedFeedKBCount = (Get-Count $RunState.feedKBs)
-    MissingCriticalKBs = @($RunState.missingCritical)
-    MissingZeroDayKBs  = @($RunState.zeroDays)
-    Errors             = @($run.Errors)
-    EventId            = $RunState.status
-    EventLevel         = $RunState.level
-  })
-}
-function Invoke-Capability20MainPhase06 {
-  param([hashtable]$RunState)
-  try {
-    Save-Json -InputObject $RunState.report -Path $StatePath -Depth 12 -NoBom
-  } catch {
-    $run.StateStatus = 'WriteFailed'
-    $run.Errors += ("State write failed: " + $_.Exception.Message)
-
-    $RunState.report = [pscustomobject]([ordered]@{
-      Host               = $run.Host
-      Time               = $run.Time
-      User               = $run.User
-      KBFeedPath         = $run.KBFeedPath
-      FeedStatus         = $run.FeedStatus
-      StatePath          = $run.StatePath
-      StateStatus        = $run.StateStatus
-      Strict             = $run.Strict
-      InstalledKBs       = @($RunState.installedKB)
-      CheckedFeedKBs     = @($RunState.feedKBs)
-      CheckedFeedKBCount = (Get-Count $RunState.feedKBs)
-      MissingCriticalKBs = @($RunState.missingCritical)
-      MissingZeroDayKBs  = @($RunState.zeroDays)
-      Errors             = @($run.Errors)
-      EventId            = $RunState.status
-      EventLevel         = $RunState.level
-    })
-  }
-
-  $zList = (@($RunState.zeroDays) | ForEach-Object { $_.KB } | Sort-Object -Unique) -join ', '
-  $mList = (@($RunState.missingCritical) | ForEach-Object { $_.KB } | Sort-Object -Unique) -join ', '
-
-  $msg = "Patch Status: MissingCritical=$(Get-Count $RunState.missingCritical), ZeroDayGaps=$(Get-Count $RunState.zeroDays), Checked=$(Get-Count $RunState.feedKBs), FeedStatus=$($run.FeedStatus), StateStatus=$($run.StateStatus)"
-  if ((Get-Count $RunState.zeroDays) -gt 0) { $msg += " | ZERO-DAY: $zList" }
-  elseif ((Get-Count $RunState.missingCritical) -gt 0) { $msg += " | Missing: $mList" }
-
-  Write-HealthEvent -Id $RunState.status -Msg $msg -Level $RunState.level -Source $eventSource
-
-  # Formatted console output.
-  $headerLine = Get-ConsoleLine -Char '='
-  $line       = Get-ConsoleLine -Char '-'
-  $levelStyle = Get-UiStyleForLevel -Level $RunState.level
-
-  Write-UiLine -Message $headerLine -Style Dim
-  Write-UiLine -Message "Patch Reminder" -Style Title
-  Write-UiLine -Message $headerLine -Style Dim
-  Write-UiLine -Message $msg -Style $levelStyle
-
-  Write-UiLine -Message "" -Style Default
-  Write-UiLine -Message $line -Style Dim
-  Write-UiLine -Message "Summary" -Style Title
-}
-function Invoke-Capability20MainPhase07 {
-  param([hashtable]$RunState)
-  Write-UiLine -Message $line -Style Dim
-
-  Write-UiLine -Message ("Host:            " + $run.Host) -Style Info
-  Write-UiLine -Message ("User:            " + $run.User) -Style Info
-  Write-UiLine -Message ("Time:            " + $run.Time) -Style Info
-  Write-UiLine -Message ("Installed KBs:   " + (Get-Count $RunState.installedKB)) -Style Info
-  Write-UiLine -Message ("Feed KBs:        " + (Get-Count $RunState.feedKBs) + " (" + $run.FeedStatus + ")") -Style Info
-  Write-UiLine -Message ("Missing critical:" + (" " * 1) + (Get-Count $RunState.missingCritical)) -Style Warn
-  Write-UiLine -Message ("Missing zero-day:" + (" " * 2) + (Get-Count $RunState.zeroDays)) -Style Err
-  Write-UiLine -Message ("Event:           " + $RunState.status + " / " + $RunState.level) -Style $levelStyle
-  Write-UiLine -Message ("State file:      " + $StatePath) -Style Info
-
-  if ((Get-Count $run.Errors) -gt 0) {
-    Write-UiLine -Message "" -Style Default
-    Write-UiLine -Message $line -Style Dim
-    Write-UiLine -Message "Warnings/Errors" -Style Title
-    Write-UiLine -Message $line -Style Dim
-
-    foreach ($e in @($run.Errors)) {
-      Write-UiLine -Message ("- " + $e) -Style Warn
-    }
-  }
-
-  Write-UiLine -Message "" -Style Default
-  Write-UiLine -Message $line -Style Dim
-  Write-UiLine -Message "Details" -Style Title
-  Write-UiLine -Message $line -Style Dim
-}
-function Invoke-Capability20MainPhase08 {
-  param([hashtable]$RunState)
-  if (((Get-Count $RunState.zeroDays) -gt 0) -or ((Get-Count $RunState.missingCritical) -gt 0)) {
-    foreach ($z in @($RunState.zeroDays)) {
-      Write-UiLine -Message ("ZERO-DAY: " + $z.KB + " [" + $z.Title + "]") -Style Err
-    }
-    foreach ($m in @($RunState.missingCritical)) {
-      Write-UiLine -Message ("Missing:  " + $m.KB + " [" + $m.Title + "]") -Style Warn
-    }
-  } else {
-    Write-UiLine -Message "No critical/zero-day gaps found in the feed scope." -Style Ok
-  }
-
-  Write-UiLine -Message $headerLine -Style Dim
-}
-function Invoke-Capability20Main {
-  param()
-  $RunState = @{
-
-  }
-  . Invoke-Capability20MainPhase01 -RunState $RunState
-  . Invoke-Capability20MainPhase02 -RunState $RunState
-  . Invoke-Capability20MainPhase03 -RunState $RunState
-  . Invoke-Capability20MainPhase04 -RunState $RunState
-  . Invoke-Capability20MainPhase05 -RunState $RunState
-  . Invoke-Capability20MainPhase06 -RunState $RunState
-  . Invoke-Capability20MainPhase07 -RunState $RunState
-  . Invoke-Capability20MainPhase08 -RunState $RunState
-  $script:RunState = $RunState
-}
-
-. Invoke-Capability20Main
+$check = Invoke-PatchCheck -KBFeedPath $KBFeedPath -StatePath $StatePath -Strict $Strict.IsPresent
+Publish-PatchReport -Report $check.Report -Mode $Mode
 
 # V2 output contract
-function Get-Capability20ResultToken {
-  param([hashtable]$RunState)
-  $resultToken = if ($RunState.report.Errors.Count -gt 0) { 'FAIL' } elseif ($script:Findings.Count -gt 0) { 'WARN' } else { 'OK' }
-  return $resultToken
-}
-$resultToken = Get-Capability20ResultToken -RunState $RunState
-$v2Result = Get-V2ResultObject -ScriptName '20-MissingPatch-Notification.ps1' -Mode $Mode -Result $resultToken -Findings (ConvertTo-ObjectArray -InputObject $script:Findings) -Summary $RunState.report -Metadata @{}
+$resultToken = Get-OpenFindingResultToken -Findings $check.Findings -Strict:$Strict -Failed:$check.Failed
+$v2Result = Get-V2ResultObject -ScriptName '20-MissingPatch-Notification.ps1' -Mode $Mode -Result $resultToken -Findings $check.Findings -Summary $check.Report -Metadata @{}
 Write-ResultObject -ResultObject $v2Result -OutputFormat $OutputFormat -OutputPath $OutputPath
 if ($PassThru) { $v2Result }
 exit (Get-V2ExitCode -Result $resultToken)

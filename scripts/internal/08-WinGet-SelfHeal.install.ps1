@@ -17,8 +17,10 @@ function Test-VcRedistInstalled {
     if (Test-Path $key) {
       try {
         $p = Get-ItemProperty -Path $key -ErrorAction Stop
-        $installed = ($p.Installed -eq 1) -or ($p.PSObject.Properties['Version'] -and $p.Version)
-        if ($installed) { return $true, ($p.Version) }
+        $version = Get-OptionalProperty -Object $p -Name 'Version'
+        # An uninstall can leave the version behind, so Installed decides when it exists.
+        $installed = if ($null -ne $p.PSObject.Properties['Installed']) { $p.Installed -eq 1 } else { [bool]$version }
+        if ($installed) { return $true, $version }
       } catch {
         Write-Verbose ("VC++ redistributable registry probe failed for '{0}': {1}" -f $key,$_.Exception.Message)
       }
@@ -76,6 +78,9 @@ function Get-VcRedistProcessResult {
     return $false, 'Installer output was truncated; result is unusable.'
   }
   if ($NativeResult.Success) { return $true, 'OK' }
+  # 1638: a newer version is already installed.
+  $accepted = @{ 3010 = 'RestartRequired'; 1638 = 'NewerVersionPresent' }
+  if ($accepted.ContainsKey([int]$NativeResult.ExitCode)) { return $true, $accepted[[int]$NativeResult.ExitCode] }
   return $false, "ExitCode=$($NativeResult.ExitCode)"
 }
 

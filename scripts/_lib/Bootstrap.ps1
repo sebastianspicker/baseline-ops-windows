@@ -111,6 +111,15 @@ function Write-V2OutputConfigurationFailure {
   exit (Get-V2ExitCode -Result 'FAIL')
 }
 
+function Set-V2OutputPreference {
+  [CmdletBinding()]
+  param([bool]$Quiet, [bool]$NoColor)
+
+  foreach ($setter in 'Set-UiPreference', 'Set-ConsolePreference') {
+    if (Get-Command -Name $setter -CommandType Function -ErrorAction Ignore) { & $setter -Quiet $Quiet -NoColor $NoColor }
+  }
+}
+
 function New-V2ContextRecord {
   [CmdletBinding()]
   param(
@@ -156,6 +165,7 @@ function Initialize-V2Context {
   if ($OutputFormat -notin @('Console', 'Json', 'Csv', 'None')) { throw "OutputFormat is invalid: $OutputFormat" }
 
   $contextValues = @{ Mode = $Mode; ConfigPath = $ConfigPath; OutputFormat = $OutputFormat; OutputPath = $OutputPath; PassThru = $PassThru; Strict = $Strict; Quiet = $Quiet; NoColor = $NoColor; DeriveRemediate = $DeriveRemediate }
+  Set-V2OutputPreference -Quiet $Quiet -NoColor $NoColor
   $context = New-V2ContextRecord -ScriptName $ScriptName -ScriptVersion $ScriptVersion -BoundParameters $BoundParameters -Values $contextValues
 
   # File output is a run-level contract. Reject deterministic configuration

@@ -4,6 +4,8 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+#[cfg(any(windows, test))]
+pub(crate) mod ace;
 #[cfg(windows)]
 mod detached;
 #[cfg(windows)]
@@ -324,7 +326,7 @@ pub(crate) fn resolve_regular_executable(path: &Path) -> Result<PathBuf, Platfor
 pub(crate) use windows::{ProtectedRunDirectory, ProtectedRunLease};
 
 #[cfg(windows)]
-pub(crate) use windows::read_protected_run_artifacts;
+pub(crate) use windows::{read_protected_run_artifacts, verify_registry_writers};
 
 #[cfg(windows)]
 pub(crate) fn create_protected_run_directory(
@@ -368,24 +370,19 @@ fn validate_subject(subject: &str) -> Result<(), PlatformError> {
     Ok(())
 }
 
-#[cfg(any(windows, test))]
-fn is_forbidden_protected_path_namespace(path: &Path) -> bool {
+/// Returns whether a path names a network share or a device instead of a local drive path.
+///
+/// Windows treats `/` and `\` alike here, so `\/server\share` is a network path too.
+/// `GetFinalPathNameByHandleW` and `canonicalize` return local paths as `\\?\C:\...`;
+/// only that extended form is local. UNC, device, volume-GUID, and GLOBALROOT
+/// namespaces stay outside the policy.
+pub(crate) fn is_network_or_device_path(path: &Path) -> bool {
     let value = path.as_os_str().to_string_lossy();
-    let bytes = value.as_bytes();
-    if value.starts_with("//") {
-        return true;
+    match value.as_bytes() {
+        [b'\\', b'\\', b'?', b'\\', drive, b':', b'\\', ..] => !drive.is_ascii_alphabetic(),
+        [b'\\' | b'/', b'\\' | b'/', ..] | [b'\\', b'?', b'?', b'\\', ..] => true,
+        _ => false,
     }
-    if !value.starts_with("\\\\") {
-        return false;
-    }
-    // GetFinalPathNameByHandleW returns local drive paths as `\\?\C:\...`.
-    // Accept only that extended local form; UNC, device, volume-GUID, and
-    // GLOBALROOT namespaces remain outside protected-install policy.
-    !(bytes.len() >= 7
-        && bytes[..4] == *b"\\\\?\\"
-        && bytes[4].is_ascii_alphabetic()
-        && bytes[5] == b':'
-        && matches!(bytes[6], b'\\' | b'/'))
 }
 
 #[cfg(any(windows, test))]
@@ -449,19 +446,30 @@ mod tests {
     }
 
     #[test]
-    fn protected_path_namespace_accepts_final_local_drive_paths_only() {
-        assert!(!is_forbidden_protected_path_namespace(Path::new(
-            r"\\?\C:\Program Files\BaselineOps"
-        )));
-        assert!(is_forbidden_protected_path_namespace(Path::new(
-            r"\\?\UNC\server\share\BaselineOps"
-        )));
-        assert!(is_forbidden_protected_path_namespace(Path::new(
-            r"\\.\GLOBALROOT\Device\HarddiskVolumeShadowCopy1"
-        )));
-        assert!(is_forbidden_protected_path_namespace(Path::new(
-            r"\\server\share\BaselineOps"
-        )));
+    fn only_drive_paths_are_local() {
+        for local in [
+            r"\\?\C:\Program Files\BaselineOps",
+            r"C:\Program Files\BaselineOps",
+            r"profiles\p.json",
+            "/protected/BaselineOps",
+        ] {
+            assert!(!is_network_or_device_path(Path::new(local)), "{local}");
+        }
+        for remote in [
+            r"\\server\share\p.json",
+            "//server/share/p.json",
+            r"\/server\share\p.json",
+            r"/\server\share\p.json",
+            r"\\?\UNC\server\share\p.json",
+            r"\\?/C:\p.json",
+            "//?/C:/p.json",
+            r"\\?\C:",
+            r"\\?\Volume{0}\p.json",
+            r"\\.\GLOBALROOT\Device\HarddiskVolumeShadowCopy1",
+            r"\??\UNC\server\share",
+        ] {
+            assert!(is_network_or_device_path(Path::new(remote)), "{remote}");
+        }
     }
 
     #[test]

@@ -173,7 +173,7 @@ function Get-CopyLocalMissingDestinationPaths {
 
 function New-CopyLocalDestinationDirectories {
   [CmdletBinding(SupportsShouldProcess = $true)]
-  param([Parameter(Mandatory)][System.Collections.Generic.List[string]]$Missing, [Parameter(Mandatory)][string]$ExistingRoot, [Parameter(Mandatory)][System.Collections.Generic.List[string]]$CreatedPaths)
+  param([Parameter(Mandatory)][System.Collections.Generic.List[string]]$Missing, [Parameter(Mandatory)][string]$ExistingRoot, [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.List[string]]$CreatedPaths)
 
   for ($index = $Missing.Count - 1; $index -ge 0; $index--) {
     $path = $Missing[$index]
@@ -190,12 +190,11 @@ function New-CopyLocalDestinationDirectories {
   }
 }
 
-function Initialize-CopyLocalDestinationRoot {
-  [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'None')]
-  param(
-    [Parameter(Mandatory)][string]$DestinationRoot,
-    [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.List[string]]$CreatedPaths
-  )
+# Returns the folders to create and the existing one above them, which must not let others write.
+function Assert-CopyLocalDestinationParent {
+  [CmdletBinding()]
+  [OutputType([object])]
+  param([Parameter(Mandatory)][string]$DestinationRoot)
   $destinationPaths = Get-CopyLocalMissingDestinationPaths -DestinationRoot $DestinationRoot
   $existingResolved = (Resolve-Path -LiteralPath $destinationPaths.ExistingAncestor -ErrorAction Stop).ProviderPath
   $existingVolume = [System.IO.Path]::GetPathRoot($existingResolved)
@@ -209,7 +208,18 @@ function Initialize-CopyLocalDestinationRoot {
     Assert-CopyLocalAclObjectTrust -Acl $parentAcl -Path $existingResolved -BoundaryLabel 'Destination parent'
     Assert-CopyLocalAncestorChainTrust -Path $existingResolved -BoundaryLabel 'Destination parent'
   }
-  New-CopyLocalDestinationDirectories -Missing $destinationPaths.Missing -ExistingRoot $existingResolved -CreatedPaths $CreatedPaths -Confirm:$false
+  return [pscustomobject]@{ ExistingAncestor = $existingResolved; Missing = $destinationPaths.Missing }
+}
+
+function Initialize-CopyLocalDestinationRoot {
+  [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'None')]
+  param(
+    [Parameter(Mandatory)][string]$DestinationRoot,
+    [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.List[string]]$CreatedPaths
+  )
+  # Repeated under the destination lock.
+  $destinationPaths = Assert-CopyLocalDestinationParent -DestinationRoot $DestinationRoot
+  New-CopyLocalDestinationDirectories -Missing $destinationPaths.Missing -ExistingRoot $destinationPaths.ExistingAncestor -CreatedPaths $CreatedPaths -Confirm:$false
 }
 function Remove-CopyLocalEmptyCreatedDirectory {
   [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'None')]

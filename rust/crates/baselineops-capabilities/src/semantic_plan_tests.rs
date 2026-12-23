@@ -19,7 +19,7 @@ fn windows_update_proposal_uses_typed_defaults_and_exact_rollback() {
             .map(|mutation| (mutation.field, policy::PolicyValueSnapshot::Missing))
             .collect(),
     };
-    let observed = serde_json::to_value(&observation).unwrap();
+    let observed = json!({"observation": observation});
     let SemanticPlan::WindowsUpdate(plan) =
         plan_observed("v3.windows-update.policy", &json!({}), &observed).unwrap()
     else {
@@ -37,7 +37,7 @@ fn windows_update_proposal_uses_typed_defaults_and_exact_rollback() {
     let SemanticPlan::WindowsUpdate(second) = plan_observed(
         "v3.windows-update.policy",
         &json!({}),
-        &serde_json::to_value(compliant).unwrap(),
+        &json!({"observation": compliant}),
     )
     .unwrap() else {
         panic!("typed update proposal")
@@ -51,8 +51,9 @@ fn windows_update_proposal_uses_typed_defaults_and_exact_rollback() {
 #[test]
 fn incomplete_policy_maps_never_authorize_assumed_prestate() {
     for id in ["v3.office-browser.hardening", "v3.windows-update.policy"] {
-        assert!(plan_observed(id, &json!({}), &json!({"values":{}})).is_err());
-        assert!(plan_observed(id, &json!({"command":"reg.exe"}), &json!({"values":{}})).is_err());
+        let observed = json!({"observation":{"values":{}}});
+        assert!(plan_observed(id, &json!({}), &observed).is_err());
+        assert!(plan_observed(id, &json!({"command":"reg.exe"}), &observed).is_err());
     }
     assert!(
         plan_observed(
@@ -97,7 +98,7 @@ fn old_or_unknown_observation_fields_are_rejected() {
         plan_observed(
             "v3.windows-update.policy",
             &json!({}),
-            &json!({"values":{}, "command":"reg.exe"})
+            &json!({"observation":{"values":{}, "command":"reg.exe"}})
         )
         .is_err()
     );

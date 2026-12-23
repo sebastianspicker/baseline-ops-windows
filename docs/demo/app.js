@@ -25,7 +25,7 @@ const sample = {
     {
       Code: "DEF-QuickScanOld",
       Severity: "Low",
-      Message: "QuickScanAge=9 days (threshold 7).",
+      Message: "QuickScanAge=16 days (threshold 14).",
     },
   ],
   Summary: {
@@ -34,10 +34,15 @@ const sample = {
   Metadata: { Demo: true },
 };
 const parameterNotes = {
-  Json: "Writes v2 results as JSON.",
+  Json: "Writes the v2 result as JSON to the file in -OutputPath.",
   Console: "Prints a readable summary to the console.",
-  Csv: "Writes the CSV projection of v2 results.",
-  None: "Returns v2 result objects to the pipeline.",
+  Csv: "Writes the CSV projection of the v2 result to the file in -OutputPath.",
+  None: "Prints no summary. -PassThru returns the v2 result object.",
+};
+const formatArguments = {
+  Json: "-OutputPath .\\result.json",
+  Csv: "-OutputPath .\\result.csv",
+  None: "-PassThru",
 };
 let profiles = [];
 let activeStep = "profiles";
@@ -69,11 +74,12 @@ function renderCommand() {
   const format = byId("output").value;
   const whatIf = byId("whatif").checked;
   byId("command-profile").textContent = `${profile.ProfileName}.json`;
+  const more = [formatArguments[format], whatIf && "-WhatIf"].filter(Boolean);
   byId("command-text").textContent = [
     "pwsh -NoProfile -File .\\scripts\\00-Run-Profile.ps1 `",
     `  -ProfilePath .\\examples\\profiles\\${profile.ProfileName}.json \``,
     `  -RootPath . -Mode Audit -OutputFormat ${format}` +
-      (whatIf ? " -WhatIf" : ""),
+      (more.length ? ` \`\n  ${more.join(" ")}` : ""),
   ].join("\n");
   definitions("command-key", [
     ["-ProfilePath", "The profile you reviewed in step 1."],

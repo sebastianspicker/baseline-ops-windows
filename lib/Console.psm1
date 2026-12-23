@@ -9,6 +9,8 @@ severity-based coloring, ranking, and summary output functions.
 
 Set-StrictMode -Version Latest
 
+$script:ConsolePreference = @{ Quiet = $false; NoColor = $false }
+
 # Standard severity levels with their display properties
 $script:SeverityConfig = @{
   'Critical' = @{ Color = 'Red'; Rank = 4; Prefix = '[CRIT] ' }
@@ -83,7 +85,7 @@ function Write-HostConsoleLine {
   [CmdletBinding()]
   param(
     [Parameter(Mandatory)][object]$HostUi,
-    [AllowNull()][ConsoleColor]$Color,
+    [AllowNull()][Nullable[ConsoleColor]]$Color,
     [Parameter(Mandatory)][string]$BackgroundColor,
     [Parameter(Mandatory)][Alias('Message')][string]$Text,
     [switch]$NoNewLine
@@ -106,14 +108,12 @@ function Get-SeverityColor {
   [CmdletBinding()]
   param(
     [Parameter(Mandatory)]
-    [ValidateSet('Critical', 'High', 'Medium', 'Low', 'Info', 'Warning', 'Error', 'OK', 'Pass', 'Fail', 'Skip', 'Debug')]
+    [ValidateSet('Critical', 'High', 'Medium', 'Low', 'Info', 'Warning', 'Warn', 'Error', 'OK', 'Pass', 'Fail', 'Skip', 'Skipped', 'Debug')]
     [string]$Severity
   )
 
-  if ($script:SeverityConfig.ContainsKey($Severity)) {
-    return $script:SeverityConfig[$Severity].Color
-  }
-  return 'Gray'
+  if (-not $script:SeverityConfig.ContainsKey($Severity)) { $Severity = Resolve-Severity -Severity $Severity }
+  return $script:SeverityConfig[$Severity].Color
 }
 
 <#
@@ -184,6 +184,21 @@ function Get-SeverityPrefix {
 
 <#
 .SYNOPSIS
+  Sets quiet and color-free console output for the current script.
+.DESCRIPTION
+  A module cannot see the variables of a script started with the call operator, so the
+  shared bootstrap passes both switches here.
+#>
+function Set-ConsolePreference {
+  [CmdletBinding()]
+  param([bool]$Quiet, [bool]$NoColor)
+
+  $script:ConsolePreference.Quiet = $Quiet
+  $script:ConsolePreference.NoColor = $NoColor
+}
+
+<#
+.SYNOPSIS
   Writes one console line with an optional foreground color.
 .DESCRIPTION
   Uses the host UI when available and falls back to the information stream.
@@ -199,7 +214,8 @@ function Write-ColoredLine {
     [switch]$NoNewLine
   )
 
-  $fg = Resolve-ConsoleColorValue -Color $Color
+  if ($script:ConsolePreference.Quiet) { return }
+  $fg = if ($script:ConsolePreference.NoColor) { $null } else { Resolve-ConsoleColorValue -Color $Color }
 
   try {
     Write-HostConsoleLine -HostUi $PSCmdlet.Host.UI -Color $fg `
@@ -231,7 +247,7 @@ function Write-ConsoleSummaryProperties {
 #>
 function Write-ConsoleSummaryCustomFields {
   [CmdletBinding()]
-  param([hashtable]$CustomFields)
+  param([System.Collections.IDictionary]$CustomFields)
 
   if ($CustomFields -and $CustomFields.Count -gt 0) {
     foreach ($key in $CustomFields.Keys) {
@@ -282,18 +298,22 @@ function Write-ConsoleSeverityBreakdown {
 <#
 .SYNOPSIS
   Gets the overall result for a collection of findings.
+.DESCRIPTION
+  As in the result object, findings that this run resolved and information do
+  not count, and any other finding is at least WARN.
 #>
 function Get-ConsoleSummaryResult {
   [CmdletBinding()]
   param([System.Collections.ArrayList]$Findings)
 
-  if (-not $Findings -or $Findings.Count -eq 0) { return 'PASS' }
-  $maxRank = ($Findings | ForEach-Object {
+  $open = @($Findings | Where-Object { $null -ne $_ -and -not ($_.PSObject.Properties['Resolved'] -and $_.Resolved) })
+  if ($open.Count -eq 0) { return 'PASS' }
+  $maxRank = ($open | ForEach-Object {
       $severity = if ($_.PSObject.Properties['Severity']) { $_.Severity } else { 'Info' }
       Get-SeverityRank -Severity $severity
     } | Measure-Object -Maximum).Maximum
   if ($maxRank -ge 3) { return 'FAIL' }
-  if ($maxRank -ge 2) { return 'WARN' }
+  if ($maxRank -ge 1) { return 'WARN' }
   return 'PASS'
 }
 
@@ -340,7 +360,7 @@ function Write-FindingLine {
   $prefix = Get-SeverityPrefix -Severity $Severity
   $text = "$prefix$Code"
   if ($Message) { $text += " - $Message" }
-  
+
   Write-ColoredLine -Text $text -Color $color
 }
 
@@ -371,7 +391,7 @@ function Write-ConsoleSummary {
     [System.Collections.ArrayList]$Findings,
     [string]$Title = 'Audit Summary',
     [int]$Width = 70,
-    [hashtable]$CustomFields
+    [System.Collections.IDictionary]$CustomFields
   )
 
   # Header
@@ -436,6 +456,7 @@ function Get-FindingStats {
 }
 
 $script:ConsoleExportedFunctions = @(
+  'Set-ConsolePreference'
   'Get-SeverityColor'
   'Get-StatusColor'
   'Get-SeverityRank'

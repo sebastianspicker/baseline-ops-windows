@@ -1,98 +1,46 @@
 //! Read-only Windows Event Forwarding client acquisition for capability 45.
 
-use crate::{
-    KnownService, NativeArgumentRule, NativeEncoding, NativeExecutableTrust, NativeProcessPolicy,
-    NativeProcessSpec, PlatformError, decode_native_output, observe_service, run_native,
-};
-use baselineops_capabilities::{Observation, WefReadinessObservation, parse_wecutil_qc};
-use std::collections::BTreeMap;
-use std::ffi::OsString;
-use std::time::Duration;
-
-const TIMEOUT: Duration = Duration::from_secs(30);
-const OUTPUT_LIMIT: usize = 256 * 1024;
+use crate::{KnownService, PlatformError, observe_service};
+use baselineops_capabilities::{Observation, WefReadinessObservation};
 
 /// Acquire fixed WEF client indicators without configuring forwarding.
 ///
-/// The optional `wecutil qc /q` invocation is token-allowlisted and is kept
-/// indicator-only because it is principally collector-side output.
+/// `wecutil qc` is never started: quick-config reconfigures the collector service.
 ///
 /// # Errors
 ///
 /// Returns an error for unsupported hosts or registry failures that cannot be
 /// represented as missing or access-denied observations.
-pub fn audit_wef_readiness(
-    include_wecutil_check: bool,
-) -> Result<WefReadinessObservation, PlatformError> {
+pub fn audit_wef_readiness() -> Result<WefReadinessObservation, PlatformError> {
     Ok(WefReadinessObservation {
         winrm: observe_service(KnownService::WinRm)?,
         subscription_managers: platform::subscription_managers()?,
-        wecutil_qc: if include_wecutil_check {
-            wecutil().map_or_else(command_error, |text| {
-                Observation::Present(parse_wecutil_qc(&text))
-            })
-        } else {
-            Observation::NotRun
-        },
+        wecutil_qc: Observation::NotRun,
     })
 }
 
-fn wecutil() -> Result<String, PlatformError> {
-    let executable = crate::trust::windows_system32_file("wecutil.exe")?;
-    let working_directory = executable
-        .parent()
-        .expect("an API-resolved System32 executable has a parent")
-        .to_path_buf();
-    let policy = NativeProcessPolicy {
-        executable,
-        executable_trust: NativeExecutableTrust::WindowsSystemPublisher,
-        working_directory,
-        argument_patterns: vec![vec![
-            NativeArgumentRule::Exact("qc".into()),
-            NativeArgumentRule::Exact("/q".into()),
-        ]],
-        environment: BTreeMap::<OsString, OsString>::new(),
-        max_timeout: TIMEOUT,
-        max_output_limit: OUTPUT_LIMIT,
-    };
-    let result = run_native(
-        &policy,
-        &NativeProcessSpec {
-            args: vec!["qc".into(), "/q".into()],
-            timeout: TIMEOUT,
-            output_limit: OUTPUT_LIMIT,
-        },
-    )?;
-    if result.exit_code != 0 {
-        return Err(PlatformError::TrustFailure(format!(
-            "wecutil qc /q exited with {}",
-            result.exit_code
-        )));
+/// Split a `REG_SZ` or `REG_MULTI_SZ` value into its strings; other types hold none.
+#[cfg(any(windows, test))]
+fn decode_subscription_values(
+    kind: u32,
+    data: &[u8],
+) -> Result<Option<Vec<String>>, PlatformError> {
+    const REG_SZ: u32 = 1;
+    const REG_MULTI_SZ: u32 = 7;
+    if kind != REG_SZ && kind != REG_MULTI_SZ || !data.len().is_multiple_of(2) {
+        return Ok(Some(Vec::new()));
     }
-    decode_native_output(&result.stdout, NativeEncoding::Utf8)
-}
-
-fn command_error(error: PlatformError) -> Observation<baselineops_capabilities::WecutilQc> {
-    match error {
-        PlatformError::ProcessTimeout { .. } => Observation::TimedOut,
-        PlatformError::OutputTooLarge { .. } => Observation::Truncated,
-        PlatformError::Io(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            Observation::Missing
-        }
-        PlatformError::Io(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
-            Observation::AccessDenied
-        }
-        PlatformError::TrustFailure(message)
-            if message.starts_with("wecutil qc /q exited with ") =>
-        {
-            let exit_code = message
-                .rsplit_once(' ')
-                .and_then(|(_, code)| code.parse().ok())
-                .unwrap_or(-1);
-            Observation::Failed { exit_code }
-        }
-        _ => Observation::Unparsed,
-    }
+    let units = data
+        .chunks_exact(2)
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .collect::<Vec<_>>();
+    let values = units
+        .split(|unit| *unit == 0)
+        .filter(|item| !item.is_empty())
+        .map(String::from_utf16)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| PlatformError::TrustFailure(error.to_string()))?;
+    Ok(Some(values))
 }
 
 #[cfg(not(windows))]
@@ -108,13 +56,12 @@ mod platform {
 mod platform {
     #![allow(unsafe_code, unsafe_op_in_unsafe_fn)]
 
-    use super::{Observation, PlatformError};
+    use super::{Observation, PlatformError, decode_subscription_values};
     use windows::Win32::Foundation::{
         ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS,
     };
     use windows::Win32::System::Registry::{
-        HKEY, HKEY_LOCAL_MACHINE, KEY_READ, REG_MULTI_SZ, REG_SZ, REG_VALUE_TYPE, RegCloseKey,
-        RegEnumValueW, RegOpenKeyExW,
+        HKEY, HKEY_LOCAL_MACHINE, KEY_READ, RegCloseKey, RegEnumValueW, RegOpenKeyExW,
     };
     use windows::core::{PCWSTR, PWSTR};
 
@@ -154,13 +101,13 @@ mod platform {
             check(status)?;
             let key = OwnedKey(raw);
             let mut values = Vec::new();
-            for index in 0..MAX_VALUES {
+            for index in 0..=MAX_VALUES {
                 match read_value(&key, index)? {
+                    None => return Ok(Observation::Present(values)),
                     Some(value) => values.extend(value),
-                    None => break,
                 }
             }
-            Ok(Observation::Present(values))
+            Ok(Observation::Truncated)
         }
     }
 
@@ -193,27 +140,6 @@ mod platform {
         decode_subscription_values(kind, &data)
     }
 
-    fn decode_subscription_values(
-        kind: u32,
-        data: &[u8],
-    ) -> Result<Option<Vec<String>>, PlatformError> {
-        let kind = REG_VALUE_TYPE(kind);
-        if kind != REG_SZ && kind != REG_MULTI_SZ || !data.len().is_multiple_of(2) {
-            return Ok(Some(Vec::new()));
-        }
-        let units = data
-            .chunks_exact(2)
-            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-            .collect::<Vec<_>>();
-        let values = units
-            .split(|unit| *unit == 0)
-            .filter(|item| !item.is_empty())
-            .map(String::from_utf16)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| PlatformError::TrustFailure(error.to_string()))?;
-        Ok(Some(values))
-    }
-
     use crate::native_values::check_status as check;
 
     fn wide(value: &str) -> Vec<u16> {
@@ -234,17 +160,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn wecutil_timeout_and_truncation_remain_explicit() {
-        assert!(matches!(
-            command_error(PlatformError::ProcessTimeout { seconds: 1 }),
-            Observation::TimedOut
-        ));
-        assert!(matches!(
-            command_error(PlatformError::OutputTooLarge {
-                stream: "stdout",
-                limit: 1
-            }),
-            Observation::Truncated
-        ));
+    fn subscription_values_decode_from_single_and_multi_strings() {
+        let utf16 = |text: &str| {
+            text.encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>()
+        };
+        let decode = |kind, text: &str| {
+            decode_subscription_values(kind, &utf16(text))
+                .expect("valid UTF-16")
+                .expect("values")
+        };
+        assert_eq!(decode(1, "Server=a\0"), ["Server=a"]);
+        assert_eq!(decode(7, "a\0b\0\0"), ["a", "b"]);
+        assert!(decode(4, "a\0").is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn every_windows_host_has_a_winrm_service() {
+        let readiness = audit_wef_readiness().expect("WEF readiness");
+        assert!(matches!(readiness.winrm, Observation::Present(_)));
     }
 }

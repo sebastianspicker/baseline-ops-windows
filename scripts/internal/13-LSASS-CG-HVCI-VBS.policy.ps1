@@ -11,7 +11,10 @@ function Test-CredentialCompliance {
   if (-not $RunState.result.Lsa_PplConfigured) {
     $RunState.result.Compliant = $false
     $RunState.result.Issues += "LSASS PPL not configured"
-    Add-Finding -FindingList $script:Findings -Code 'LSA-PPL-Missing' -Severity 'High' -Message 'LSASS PPL is not configured via registry.'
+    Add-Finding -FindingList $script:Findings -Code 'LSA-PPL-Missing' -Severity 'High' -Message 'LSASS PPL is not configured via registry (RunAsPPL 1, or 2 from build 22621 on).'
+  }
+  elseif ($RunState.Strict) {
+    Test-CredentialLsaRunning -RunState $RunState
   }
 
   if ($RunState.Strict) {
@@ -30,6 +33,32 @@ function Test-CredentialCompliance {
   Add-CredentialRuntimeFindings -RunState $RunState
 
 
+}
+
+function Get-CredentialLsaStartState {
+  # $true: LSASS started protected since the last start. $false: no such event. $null: the log could not be read.
+  param($Since)
+  $filter = @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Wininit'; Id = 12 }
+  if ($Since) { $filter.StartTime = ([datetime]$Since).AddMinutes(-5) }
+  try { return @(Get-WinEvent -FilterHashtable $filter -MaxEvents 1 -ErrorAction Stop).Count -gt 0 }
+  catch {
+    if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { return $false }
+    return $null
+  }
+}
+
+function Test-CredentialLsaRunning {
+  param($RunState)
+  $RunState.result.Lsa_PplRunning = Get-CredentialLsaStartState -Since $RunState.bootTime
+  if ($RunState.result.Lsa_PplRunning) { return }
+  $RunState.result.Compliant = $false
+  if ($null -eq $RunState.result.Lsa_PplRunning) {
+    $RunState.result.Issues += "LSASS PPL runtime state could not be checked"
+    Add-Finding -FindingList $script:Findings -Code 'LSA-PPL-Unverified' -Severity 'Medium' -Message 'LSA protection could not be checked: the System log was not readable.'
+    return
+  }
+  $RunState.result.Issues += "LSASS PPL configured but not running"
+  Add-Finding -FindingList $script:Findings -Code 'LSA-PPL-NotRunning' -Severity 'High' -Message 'LSASS did not start as a protected process since the last start (no WinInit event 12). Restart the computer.'
 }
 
 function Test-CredentialStrictRuntime {

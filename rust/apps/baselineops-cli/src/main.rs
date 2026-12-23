@@ -3,17 +3,20 @@
 #[cfg(windows)]
 mod apply;
 mod audit;
+mod error;
 mod plan;
 mod protocol;
 mod resources;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow};
 use baselineops_capabilities::{Batch, CapabilityDescriptor};
-use baselineops_domain::{ExitCode, JsonLoadLimits, PlanV3, ProfileId, ProfileV3, ResultV3};
+use baselineops_domain::{ExitCode, JsonLoadLimits, PlanV3, ProfileV3, ResultV3};
 use baselineops_engine::{
     DetachedSignatureVerifier, PackageError, SignatureVerifier, aggregate, verify_package,
 };
+use chrono::Utc;
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use error::{CliError, classify_error};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Parser)]
@@ -131,10 +134,6 @@ enum PackageCommand {
 }
 
 fn main() {
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .with_writer(std::io::stderr)
-        .init();
     let exit = match run(Cli::parse()) {
         Ok(exit) => exit,
         Err(error) => {
@@ -183,6 +182,18 @@ fn catalog(command: CatalogCommand) -> Result<ExitCode> {
     Ok(ExitCode::Completed)
 }
 
+fn load_plan(path: &Path) -> Result<PlanV3> {
+    let path = resources::resolve_input_file(path)?;
+    let bytes = baselineops_windows::read_bounded_utf8_no_follow(
+        &path,
+        baselineops_windows::MAX_INPUT_BYTES,
+    )?;
+    let plan: PlanV3 =
+        baselineops_domain::load_plan_json(bytes.as_bytes(), JsonLoadLimits::default())?;
+    plan.validate_structure()?;
+    Ok(plan)
+}
+
 fn apply(
     path: &Path,
     resources: &[resources::ResourceArgument],
@@ -190,18 +201,12 @@ fn apply(
     approve_digest: Option<&str>,
     yes: bool,
 ) -> Result<ExitCode> {
-    let bytes = baselineops_windows::read_bounded_utf8_no_follow(
-        path,
-        baselineops_windows::MAX_INPUT_BYTES,
-    )?;
-    let plan: PlanV3 =
-        baselineops_domain::load_plan_json(bytes.as_bytes(), JsonLoadLimits::default())?;
-    plan.validate_structure()?;
+    let plan = load_plan(path)?;
     resources::rebind_plan(&plan, resources, support_dir)?;
     if yes && approve_digest.is_none() {
-        bail!(
-            "--yes requires --approve-digest from the worker proposal; it never approves a local plan"
-        );
+        return Err(CliError::rejected(
+            "--yes requires --approve-digest from the worker proposal; it never approves a local plan",
+        ));
     }
     #[cfg(windows)]
     {
@@ -218,56 +223,30 @@ pub(crate) fn unsupported_response(operation: &str, capabilities: &[&str]) -> Re
     Ok(ExitCode::Unsupported)
 }
 
+/// The capabilities a `--capability` or `--batch` selector names.
 pub(crate) fn resolve_selection(
     selection: &Selection,
-) -> Result<(Vec<&'static CapabilityDescriptor>, Option<ProfileId>)> {
+) -> Result<Vec<&'static CapabilityDescriptor>> {
     if let Some(id) = &selection.capability {
-        return capability_selection(id);
+        return baselineops_capabilities::lookup(id)
+            .map(|descriptor| vec![descriptor])
+            .ok_or_else(|| CliError::rejected(format!("unknown capability ID: {id}")));
     }
-    if let Some(path) = &selection.profile {
-        return profile_selection(path);
-    }
-    batch_selection(selection.batch)
+    selection
+        .batch
+        .map(|batch| baselineops_capabilities::select_batch(batch.into()))
+        .ok_or_else(|| CliError::rejected("exactly one selector is required"))
 }
 
-fn capability_selection(
-    id: &str,
-) -> Result<(Vec<&'static CapabilityDescriptor>, Option<ProfileId>)> {
-    baselineops_capabilities::lookup(id)
-        .map(|descriptor| (vec![descriptor], None))
-        .ok_or_else(|| anyhow!("unknown capability ID: {id}"))
-}
-
-fn profile_selection(
-    path: &Path,
-) -> Result<(Vec<&'static CapabilityDescriptor>, Option<ProfileId>)> {
-    let profile: ProfileV3 = baselineops_domain::load_json_file(path, JsonLoadLimits::default())?;
-    profile.validate()?;
-    let descriptors = profile
-        .steps
-        .iter()
-        .map(step_descriptor)
-        .collect::<Result<Vec<_>>>()?;
-    Ok((descriptors, Some(profile.id)))
-}
-
-fn step_descriptor(
+pub(crate) fn step_descriptor(
     step: &baselineops_domain::ProfileStepV3,
 ) -> Result<&'static CapabilityDescriptor> {
     baselineops_capabilities::lookup(step.capability_id.as_str()).ok_or_else(|| {
-        anyhow!(
+        CliError::rejected(format!(
             "profile references unknown capability: {}",
             step.capability_id
-        )
+        ))
     })
-}
-
-fn batch_selection(
-    batch: Option<BatchArg>,
-) -> Result<(Vec<&'static CapabilityDescriptor>, Option<ProfileId>)> {
-    batch
-        .map(|batch| (baselineops_capabilities::select_batch(batch.into()), None))
-        .ok_or_else(|| anyhow!("exactly one selector is required"))
 }
 
 fn profile(command: ProfileCommand) -> Result<ExitCode> {
@@ -276,6 +255,7 @@ fn profile(command: ProfileCommand) -> Result<ExitCode> {
             let profile: ProfileV3 =
                 baselineops_domain::load_json_file(file, JsonLoadLimits::default())?;
             let validation = profile.validate()?;
+            profile.ensure_current(Utc::now())?;
             print_json(
                 &serde_json::json!({"status":"valid","profileId":profile.id,"stepCount":profile.steps.len(),"topologicalOrder":validation.topological_order.as_slice()}),
             )?;
@@ -289,8 +269,11 @@ fn report(command: ReportCommand) -> Result<ExitCode> {
             let results = inputs
                 .iter()
                 .map(|path| {
-                    baselineops_domain::load_json_file::<ResultV3>(path, JsonLoadLimits::default())
-                        .with_context(|| format!("invalid result {}", path.display()))
+                    baselineops_domain::load_json_file::<ResultV3>(
+                        path,
+                        JsonLoadLimits::result_document(),
+                    )
+                    .with_context(|| format!("invalid result {}", path.display()))
                 })
                 .collect::<Result<Vec<_>>>()?;
             print_json(&aggregate(&results)?)?;
@@ -398,36 +381,10 @@ fn print_json(value: &(impl serde::Serialize + ?Sized)) -> Result<()> {
     println!("{}", serde_json::to_string_pretty(value)?);
     Ok(())
 }
-fn classify_error(error: &anyhow::Error) -> ExitCode {
-    if matches!(
-        error.downcast_ref::<baselineops_windows::PlatformError>(),
-        Some(baselineops_windows::PlatformError::ElevationCancelled)
-    ) {
-        return ExitCode::Cancelled;
-    }
-    if error
-        .downcast_ref::<baselineops_windows::PlatformError>()
-        .is_some_and(baselineops_windows::PlatformError::is_unsupported_host)
-    {
-        return ExitCode::Unsupported;
-    }
-    if error.downcast_ref::<PackageError>().is_some()
-        || error
-            .downcast_ref::<baselineops_domain::DomainError>()
-            .is_some()
-        || error
-            .downcast_ref::<baselineops_windows::PlatformError>()
-            .is_some()
-    {
-        ExitCode::Rejected
-    } else {
-        ExitCode::ExecutionFailure
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use baselineops_engine::PlanningError;
     #[test]
     fn native_acquisition_availability_controls_read_only_audit() {
         assert!(audit::native_audit_supported(
@@ -485,6 +442,56 @@ mod tests {
             "signature check failed".into()
         ));
         assert_eq!(classify_error(&trust_failure), ExitCode::Rejected);
+    }
+
+    #[test]
+    fn refusals_and_rejected_input_have_their_own_exit_codes() {
+        let cancelled = CliError::Cancelled("worker proposal was not approved".into()).into();
+        assert_eq!(classify_error(&cancelled), ExitCode::Cancelled);
+        let rejected = CliError::rejected("saved plan resources differ");
+        assert_eq!(classify_error(&rejected), ExitCode::Rejected);
+        let planning = anyhow!(PlanningError::Derivation("unusable".into()));
+        assert_eq!(classify_error(&planning), ExitCode::Rejected);
+        assert_eq!(
+            classify_error(&anyhow!("disk full")),
+            ExitCode::ExecutionFailure
+        );
+    }
+
+    #[test]
+    fn an_error_after_approval_is_never_a_rejection() {
+        let error = error::after_approval(|| -> Result<()> {
+            Err(baselineops_windows::PlatformError::ProtocolRejected("pipe broke".into()).into())
+        })
+        .expect_err("transport failure");
+        assert_eq!(classify_error(&error), ExitCode::ExecutionFailure);
+        assert!(format!("{error:#}").contains("check the host manually"));
+    }
+
+    #[test]
+    fn an_unknown_capability_is_rejected_input() {
+        let selection = Selection {
+            capability: Some("v3.not-a-capability".into()),
+            profile: None,
+            batch: None,
+            support_dir: None,
+            resources: Vec::new(),
+        };
+        let error = resolve_selection(&selection).expect_err("unknown capability");
+        assert_eq!(classify_error(&error), ExitCode::Rejected);
+    }
+
+    #[test]
+    fn a_multi_step_result_can_be_read_for_aggregation() {
+        let result = audit::tests::large_result();
+        let body = serde_json::to_vec_pretty(&result).expect("serialize");
+        assert!(
+            baselineops_domain::load_json::<ResultV3>(&body, JsonLoadLimits::default()).is_err()
+        );
+        let read: ResultV3 =
+            baselineops_domain::load_json(&body, JsonLoadLimits::result_document())
+                .expect("result");
+        aggregate(&[read]).expect("aggregate");
     }
 
     #[test]

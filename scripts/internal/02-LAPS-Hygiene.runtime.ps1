@@ -6,13 +6,10 @@
   Preserves policy precedence, rotation decisions, diagnostics, and result reporting for the public capability.
 #>
 
-function Initialize-LapsConfiguration {
-  param($RunState)
-  $Defaults = [pscustomobject]@{
+function Get-LapsDefaultConfig {
+  return [pscustomobject]@{
     EventLog = [pscustomobject]@{
       Enabled = $true
-      LogName = 'Application'
-      Source = 'LAPS-Hygiene'
       OkEventId = 3400
       WarnEventId = 3410
     }
@@ -22,16 +19,35 @@ function Initialize-LapsConfiguration {
     Remediation = [pscustomobject]@{
       SleepAfterRotateSec = 3
       CollectDiagnosticsOnFail = $true
-      DiagnosticsFolder = "$env:TEMP\LapsDiagnostics"
     }
     Console = [pscustomobject]@{
       Enabled = $true
-      UseWriteInformation = $false  # colors only via Write-UiLine
       ShowConfigPath = $false
       Width = 60
     }
   }
-  $RunState.Config = Get-ConfigFromJson -Path $RunState.ConfigPath -DefaultsObject $Defaults
+}
+function Set-LapsFixedConfig {
+  param($Config)
+  $Config.EventLog | Add-Member -NotePropertyMembers @{ Source = 'LAPS-Hygiene'; LogName = 'Application' } -Force
+  $folder = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'BaselineOpsForWindows/LapsDiagnostics'
+  $Config.Remediation | Add-Member -NotePropertyName DiagnosticsFolder -NotePropertyValue $folder -Force
+}
+function Initialize-LapsConfiguration {
+  param($RunState)
+  $RunState.Config = Get-LapsDefaultConfig
+  try {
+    $given = Read-RequiredJsonFile -Path $RunState.ConfigPath
+    if ($given) {
+      $null = Merge-ConfigObject -Base $RunState.Config -Override $given
+      $RunState.ignoredKeys = @(Get-LapsIgnoredConfigKey -Override $given)
+    }
+  }
+  catch {
+    $RunState.configError = $_.Exception.Message
+    $RunState.Config = Get-LapsDefaultConfig
+  }
+  Set-LapsFixedConfig -Config $RunState.Config
   # Clamp values
   if ($RunState.MinDaysBeforeRotate -lt 0) {
     $RunState.MinDaysBeforeRotate = 0
@@ -44,61 +60,6 @@ function Initialize-LapsConfiguration {
   }
   if ([int]$RunState.Config.Console.Width -lt 40) {
     $RunState.Config.Console.Width = 60
-  }
-}
-function Merge-LapsEventLogConfig {
-  param($Base, $Override)
-  $o = $Override.EventLog
-  if ($o.PSObject.Properties['Enabled']) {
-    $Base.EventLog.Enabled = [bool]$o.Enabled
-  }
-  if ($o.PSObject.Properties['LogName']) {
-    $Base.EventLog.LogName = [string]$o.LogName
-  }
-  if ($o.PSObject.Properties['Source']) {
-    $Base.EventLog.Source = [string]$o.Source
-  }
-  if ($o.PSObject.Properties['OkEventId']) {
-    $Base.EventLog.OkEventId = [int]$o.OkEventId
-  }
-  if ($o.PSObject.Properties['WarnEventId']) {
-    $Base.EventLog.WarnEventId = [int]$o.WarnEventId
-  }
-}
-function Merge-LapsPolicyDefaultsConfig {
-  param($Base, $Override)
-  $o = $Override.PolicyDefaults
-  if ($o.PSObject.Properties['PasswordAgeDays']) {
-    $Base.PolicyDefaults.PasswordAgeDays = [int]$o.PasswordAgeDays
-  }
-}
-function Merge-LapsRemediationConfig {
-  param($Base, $Override)
-  $o = $Override.Remediation
-  if ($o.PSObject.Properties['SleepAfterRotateSec']) {
-    $Base.Remediation.SleepAfterRotateSec = [int]$o.SleepAfterRotateSec
-  }
-  if ($o.PSObject.Properties['CollectDiagnosticsOnFail']) {
-    $Base.Remediation.CollectDiagnosticsOnFail = [bool]$o.CollectDiagnosticsOnFail
-  }
-  if ($o.PSObject.Properties['DiagnosticsFolder']) {
-    $Base.Remediation.DiagnosticsFolder = [string]$o.DiagnosticsFolder
-  }
-}
-function Merge-LapsConsoleConfig {
-  param($Base, $Override)
-  $o = $Override.Console
-  if ($o.PSObject.Properties['Enabled']) {
-    $Base.Console.Enabled = [bool]$o.Enabled
-  }
-  if ($o.PSObject.Properties['UseWriteInformation']) {
-    $Base.Console.UseWriteInformation = [bool]$o.UseWriteInformation
-  }
-  if ($o.PSObject.Properties['ShowConfigPath']) {
-    $Base.Console.ShowConfigPath = [bool]$o.ShowConfigPath
-  }
-  if ($o.PSObject.Properties['Width']) {
-    $Base.Console.Width = [int]$o.Width
   }
 }
 function ConvertTo-LapsTextBool {
@@ -130,12 +91,13 @@ function ConvertTo-LapsTextBool {
 }
 function Initialize-LapsResult {
   param($RunState)
-  if ($RunState.Config.EventLog.Enabled) {
-    if (-not (Ensure-EventSource -Source $RunState.Config.EventLog.Source -LogName $RunState.Config.EventLog.LogName)) {
-      Write-Warning "EventSource could not be registered. EventLog tracing will be unavailable."
-    }
+  if ($RunState.Config.EventLog.Enabled -and -not $RunState.configError) {
+    $null = Ensure-EventSource -Source $RunState.Config.EventLog.Source -LogName $RunState.Config.EventLog.LogName -Mode $Mode -WhatIf:$WhatIfPreference
   }
   $script:Findings = Get-FindingsList
+  foreach ($name in @($RunState.ignoredKeys)) {
+    Add-Finding -FindingList $script:Findings -Code 'LAPS-ConfigValueIgnored' -Severity 'Low' -Message "The configuration value $name is ignored; the fixed value is used."
+  }
   $RunState.reasonsList = New-Object System.Collections.Generic.List[string]
   $RunState.result = [pscustomobject]@{
     TimestampUtc = (Get-Date).ToUniversalTime()
@@ -202,8 +164,11 @@ function Initialize-LapsAccountState {
       <# best-effort: date arithmetic may fail on invalid timestamps #> $RunState.result.PasswordAgeDays = $null
     }
   }
-  $RunState.result.AADJoined = [bool](Get-AADJoin)
-  $RunState.result.ADJoined = [bool](Get-ADJoin)
+  $RunState.result.AADJoined = Get-AADJoin
+  $RunState.result.ADJoined = Get-ADJoin
+  if ($null -eq $RunState.result.AADJoined -or $null -eq $RunState.result.ADJoined) {
+    Add-Finding -FindingList $script:Findings -Code 'LAPS-JoinStateUnknown' -Severity 'Low' -Message 'The directory join state could not be checked.'
+  }
   if ($RunState.isWin) {
     $bd = Get-WindowsLapsBackupDirectory -PolicyObject $RunState.policyObj
     $RunState.result.BackupDirectoryRaw = $bd
@@ -219,7 +184,10 @@ function Set-LapsRotationRequirement {
     $RunState.reasonsList.Add("No LAPS policy detected")
   }
   else {
-    if (-not $RunState.result.ManagedAccountExists) {
+    if ($RunState.adminInfo.Source -eq 'unreadable') {
+      $RunState.reasonsList.Add("Managed admin account could not be checked: $($RunState.result.ManagedAccount)")
+    }
+    elseif (-not $RunState.result.ManagedAccountExists) {
       $RunState.reasonsList.Add("Managed admin account not found: $($RunState.result.ManagedAccount)")
       $RunState.result.NeedsRotate = $true
     }
@@ -258,25 +226,31 @@ function Start-LapsRotation {
     return
   }
   $tmp = @(Try-RotateWindowsLAPS -DoIt)
-  $RunState.result.Rotated = ($tmp.Count -ge 1) -and ([bool]$tmp[0])
   $RunState.result.RotationMethod = if ($tmp.Count -ge 2) {
     [string]$tmp[1]
   }
   else {
     ''
   }
-  if (-not $RunState.result.Rotated) {
-    $RunState.result.RotationError = $RunState.result.RotationMethod
-    Invoke-LapsFailureDiagnostics -RunState $RunState
-  }
-  else {
+  if (($tmp.Count -ge 1) -and [bool]$tmp[0]) {
     Update-LapsPostRotationState -RunState $RunState
   }
+  else {
+    Set-LapsRotationFailed -RunState $RunState -Message $RunState.result.RotationMethod
+  }
+}
+function Set-LapsRotationFailed {
+  param($RunState, [string]$Message)
+  $RunState.failed = $true
+  $RunState.result.RotationError = $Message
+  $RunState.reasonsList.Add("Password rotation failed: $Message")
+  Invoke-LapsFailureDiagnostics -RunState $RunState
 }
 function Invoke-LapsFailureDiagnostics {
   param($RunState)
-  if ($RunState.Config.Remediation.CollectDiagnosticsOnFail) {
-    $dtmp = @(Try-CollectLapsDiagnostics -DoIt -OutputFolder $RunState.Config.Remediation.DiagnosticsFolder)
+  $folder = $RunState.Config.Remediation.DiagnosticsFolder
+  if ($RunState.Config.Remediation.CollectDiagnosticsOnFail -and $script:__EntryCmdlet.ShouldProcess($folder, 'Write LAPS diagnostics')) {
+    $dtmp = @(Try-CollectLapsDiagnostics -DoIt -OutputFolder $folder)
     $RunState.result.DiagnosticsCollected = ($dtmp.Count -ge 1) -and ([bool]$dtmp[0])
     $RunState.result.DiagnosticsInfo = if ($dtmp.Count -ge 2) {
       [string]$dtmp[1]
@@ -289,26 +263,29 @@ function Invoke-LapsFailureDiagnostics {
 function Update-LapsPostRotationState {
   param($RunState)
   Start-Sleep -Seconds $RunState.Config.Remediation.SleepAfterRotateSec
+  $before = $RunState.result.PasswordLastSet
   $adminInfo2 = Get-LocalAdminInfo -Name $RunState.result.ManagedAccount
+  # A cmdlet that returns is no proof: policy processing rotates only when it considers the password due.
+  if (-not $adminInfo2.PasswordLastSet -or $adminInfo2.PasswordLastSet -eq $before) {
+    Set-LapsRotationFailed -RunState $RunState -Message "the password date did not change after $($RunState.result.RotationMethod)"
+    return
+  }
+  $RunState.result.Rotated = $true
   $RunState.result.PasswordLastSet = $adminInfo2.PasswordLastSet
-  if ($adminInfo2.PasswordLastSet) {
-    try {
-      $RunState.result.PasswordAgeDays = [math]::Floor((New-TimeSpan -Start $adminInfo2.PasswordLastSet -End (Get-Date)).TotalDays)
-    }
-    catch {
-      Write-Verbose ("Post-rotation password age calculation failed: {0}" -f $_.Exception.Message)
-    }
+  try {
+    $RunState.result.PasswordAgeDays = [math]::Floor((New-TimeSpan -Start $adminInfo2.PasswordLastSet -End (Get-Date)).TotalDays)
+  }
+  catch {
+    Write-Verbose ("Post-rotation password age calculation failed: {0}" -f $_.Exception.Message)
   }
 }
 function Set-LapsOverallStatus {
   param($RunState)
   $RunState.ok = Test-LapsBaseHealth -RunState $RunState
-  if ($RunState.Remediate -and $RunState.isWin -and $RunState.result.NeedsRotate -and -not $RunState.result.Rotated) {
-    $RunState.ok = $false
-  }
   . Set-LapsLegacyRemediationStatus -RunState $RunState
   $RunState.result.OkOverall = $RunState.ok
   if (-not $RunState.result.OkOverall) {
+    $RunState.result.Reasons = @($RunState.reasonsList)
     Add-Finding -FindingList $script:Findings -Code 'LAPS-NotCompliant' -Severity 'Medium' -Message "LAPS health check failed: $([string]::Join('; ', $RunState.result.Reasons))" -Extra @{ Reasons = $RunState.result.Reasons }
   }
 }
@@ -349,6 +326,7 @@ function Invoke-LapsHygiene {
   # --------------------------- Main --------------------------------------------------
   . Initialize-LapsResult -RunState $RunState
   try {
+    if ($RunState.configError) { throw $RunState.configError }
     . Initialize-LapsPolicyState -RunState $RunState
     . Initialize-LapsAccountState -RunState $RunState
     . Set-LapsRotationRequirement -RunState $RunState
@@ -357,25 +335,33 @@ function Invoke-LapsHygiene {
   }
   catch {
     $RunState.result.OkOverall = $false
+    $RunState.failed = $true
     $msg = "Unhandled error: $($_.Exception.Message)"
     $RunState.reasonsList.Add($msg)
     Add-Finding -FindingList $script:Findings -Code 'LAPS-Error' -Severity 'High' -Message $msg
   }
   $RunState.result.Reasons = @($RunState.reasonsList)
   Write-LapsHealthEvent -RunState $RunState
-  Write-LapsConsole -RunState $RunState
+  if ($RunState.Config.Console.Enabled) { Write-LapsConsole -RunState $RunState }
 }
 
 function Test-LapsBaseHealth {
   param($RunState)
-  $RunState.ok = $true
   if (-not $RunState.active) {
-    $RunState.ok = $false
+    return $false
   }
   if ($RunState.isWin -and ($null -eq $RunState.result.BackupDirectoryRaw -or $RunState.result.BackupDirectoryRaw -eq 0)) {
-    $RunState.ok = $false
+    return $false
   }
-  return $RunState.ok
+  return (Test-LapsPasswordHealth -Result $RunState.result)
+}
+function Test-LapsPasswordHealth {
+  param($Result)
+  # An unknown password date could not be checked, which is not healthy either.
+  if (-not $Result.ManagedAccountExists -or $null -eq $Result.PasswordAgeDays) {
+    return $false
+  }
+  return (-not $Result.NeedsRotate -or $Result.Rotated)
 }
 
 function New-LapsRunState {
@@ -397,6 +383,9 @@ function New-LapsRunState {
     ConfigPath = $null
     Config = $null
     rotateStyle = $null
+    configError = $null
+    ignoredKeys = @()
+    failed = $false
   }
   foreach ($key in $Inputs.Keys) { $state[$key] = $Inputs[$key] }
   return $state

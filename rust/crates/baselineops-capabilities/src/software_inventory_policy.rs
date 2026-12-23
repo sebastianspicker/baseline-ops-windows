@@ -62,7 +62,10 @@ pub struct SoftwareInventoryAudit {
 pub fn evaluate_software_inventory(
     observation: SoftwareInventoryObservation,
 ) -> SoftwareInventoryAudit {
-    let mut findings = Vec::new();
+    let mut findings = vec![finding(
+        "INV-SoftwareCatalogNotEvaluated",
+        "Installed software is not compared with an allow or deny catalog.",
+    )];
     let mut seen = BTreeSet::new();
     let mut records = Vec::new();
     for record in observation.records.iter().take(MAX_SOFTWARE_RECORDS) {
@@ -96,19 +99,23 @@ fn collect_record(
         );
         return;
     };
-    incomplete(
+    // Uninstall keys without a name are normal Windows bookkeeping, not products.
+    if nameless(&record.display_name) {
+        return;
+    }
+    unreadable_value(
         findings,
         "INV-SoftwareNameIncomplete",
         "software display name",
         &record.display_name,
     );
-    incomplete(
+    unreadable_value(
         findings,
         "INV-SoftwareVersionIncomplete",
         "software display version",
         &record.display_version,
     );
-    incomplete(
+    unreadable_value(
         findings,
         "INV-SoftwarePublisherIncomplete",
         "software publisher",
@@ -116,6 +123,26 @@ fn collect_record(
     );
     if seen.insert(identity(record)) {
         records.push(record.clone());
+    }
+}
+
+fn nameless(name: &Observation<String>) -> bool {
+    match name {
+        Observation::Missing => true,
+        Observation::Present(name) => name.trim().is_empty(),
+        _ => false,
+    }
+}
+
+/// An absent version or publisher is normal; a value that could not be read is not.
+fn unreadable_value(
+    findings: &mut Vec<PolicyFinding>,
+    code: &'static str,
+    label: &str,
+    value: &Observation<String>,
+) {
+    if !matches!(value, Observation::Missing) {
+        incomplete(findings, code, label, value);
     }
 }
 
@@ -198,17 +225,36 @@ mod tests {
             enumeration_complete: true,
         });
         assert_eq!(audit.records.len(), 1);
-        assert!(audit.findings.is_empty());
+        assert_eq!(codes(&audit), ["INV-SoftwareCatalogNotEvaluated"]);
     }
 
     #[test]
-    fn missing_display_name_remains_typed_incomplete_evidence() {
+    fn nameless_keys_and_absent_details_are_not_findings() {
+        let mut nameless = record(SoftwareRegistryView::Registry64);
+        nameless.display_name = Observation::Missing;
+        let mut bare = record(SoftwareRegistryView::Registry64);
+        bare.display_version = Observation::Missing;
+        bare.publisher = Observation::Missing;
+        let audit = evaluate_software_inventory(SoftwareInventoryObservation {
+            records: vec![Observation::Present(nameless), Observation::Present(bare)],
+            enumeration_complete: true,
+        });
+        assert_eq!(audit.records.len(), 1);
+        assert_eq!(codes(&audit), ["INV-SoftwareCatalogNotEvaluated"]);
+    }
+
+    #[test]
+    fn unreadable_display_name_remains_typed_incomplete_evidence() {
         let mut item = record(SoftwareRegistryView::Registry64);
-        item.display_name = Observation::Missing;
+        item.display_name = Observation::AccessDenied;
         let audit = evaluate_software_inventory(SoftwareInventoryObservation {
             records: vec![Observation::Present(item)],
             enumeration_complete: true,
         });
-        assert_eq!(audit.findings[0].code, "INV-SoftwareNameIncomplete");
+        assert_eq!(codes(&audit)[1], "INV-SoftwareNameIncomplete");
+    }
+
+    fn codes(audit: &SoftwareInventoryAudit) -> Vec<&'static str> {
+        audit.findings.iter().map(|finding| finding.code).collect()
     }
 }

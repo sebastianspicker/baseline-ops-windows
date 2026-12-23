@@ -189,7 +189,7 @@ sequenceDiagram
   participant Helpers as internal/18-*.helpers.ps1
   participant Lib as lib modules
   participant Windows as Windows
-  Operator->>Cap: -Mode Remediate -OutputFormat Json
+  Operator->>Cap: -Mode Remediate -OutputFormat Json -OutputPath result.json
   Cap->>Lib: Bootstrap.ps1, Import-Module
   Cap->>Windows: Get-NetFirewallProfile, Get-NetFirewallRule
   Windows-->>Cap: current profile and rule state
@@ -237,17 +237,24 @@ Profiles and configuration are always untrusted data. They can describe desired
 state, but they cannot grant access to arbitrary executable arguments,
 privileged output paths, network endpoints, or remediation. Only trusted
 operator parameters or protected deployment policy can make those choices.
+An input file that was given but cannot be used stops the run before any change;
+it is never replaced by defaults.
 
 The PowerShell application has no daemon, database, plugin system, or remote
 control plane. It persists only capability-specific data: requested reports and
-evidence, fixed ACL-checked Sysmon state under common application data,
-emergency isolation rollback state, and bounded launcher logs under the current
-user's temporary directory. Treat all endpoint evidence as sensitive.
+evidence, emergency isolation rollback state, and bounded launcher logs under
+the current user's temporary directory. Elevated runs keep their own data in
+fixed folders below `%ProgramData%\BaselineOpsForWindows`: collected evidence,
+support bundles, quarantined task definitions, copies taken before a change, and
+Sysmon and patch reminder state. A folder there that another account prepared or
+can change is refused, not repaired. Treat all endpoint evidence as sensitive.
 
 ## PowerShell side-effect and process boundaries
 
 Audit mode reads endpoint state, but it may also write a report or evidence when
-the operator explicitly requests one. Remediation requires trusted command
+the operator explicitly requests one. It starts no scan or service, triggers no
+certificate enrollment, and registers no event source; a capability that was
+asked for one of these reports a finding instead. Remediation requires trusted command
 mode, administrator authority where documented, and `ShouldProcess`. Elevated
 imports must pass protected-root, owner, ACL, reparse-point, signature, and
 hash checks, including checks on the complete set of loaded code.
@@ -354,9 +361,11 @@ release ZIP. Nothing is published automatically.
 
 ```mermaid
 flowchart LR
-  pr[Pull request] -->|pull_request| ci["ci.yml<br/>Windows + Linux gate"]
-  pr -->|pull_request| other["lint, codeql,<br/>security, rust-ci"]
+  pr[Pull request] -->|pull_request| sec["security<br/>codeql: workflow changes"]
   pr -->|merge| main[main branch]
+  main -->|push| ci["ci.yml, rust-ci.yml<br/>Windows + Linux gates"]
+  pr -.->|"Dependabot or manual dispatch"| ci
+  pr -.->|"Dependabot or manual dispatch"| lint[lint.yml]
   main -->|"tag v*, manual dispatch"| verify["release.yml<br/>verify_package"]
   verify -->|"ZIP, .sha256, manifest"| candidate[(Release candidate)]
   candidate --> publish["publish job<br/>alpha-release env"]
@@ -379,12 +388,12 @@ runner.
 
 Where in the code:
 
-- [.github/workflows/ci.yml](../.github/workflows/ci.yml) and
-  [dev/ci-local.sh](../dev/ci-local.sh), the portable gate it runs.
-- [.github/workflows/release.yml](../.github/workflows/release.yml) and
-  [.github/workflows/rust-release.yml](../.github/workflows/rust-release.yml).
-- [.github/workflows/pages.yml](../.github/workflows/pages.yml) and
-  [dev/demo/](../dev/demo/).
+- [.github/workflows/ci.yml](https://github.com/sebastianspicker/baseline-ops-windows/blob/main/.github/workflows/ci.yml) and
+  [dev/ci-local.sh](https://github.com/sebastianspicker/baseline-ops-windows/blob/main/dev/ci-local.sh), the portable gate it runs.
+- [.github/workflows/release.yml](https://github.com/sebastianspicker/baseline-ops-windows/blob/main/.github/workflows/release.yml) and
+  [.github/workflows/rust-release.yml](https://github.com/sebastianspicker/baseline-ops-windows/blob/main/.github/workflows/rust-release.yml).
+- [.github/workflows/pages.yml](https://github.com/sebastianspicker/baseline-ops-windows/blob/main/.github/workflows/pages.yml) and
+  [dev/demo/](https://github.com/sebastianspicker/baseline-ops-windows/tree/main/dev/demo/).
 - Operator install steps: [alpha-release.md](alpha-release.md).
 
 PowerShell `v*` releases contain the reviewed operator files and exclude
@@ -400,8 +409,8 @@ The Rust oracle binds each v3 capability to the digest of its v2 source
 closure: the numbered script plus every `scripts/internal/<stem>.*.ps1` file.
 `cargo run -p xtask -- verify` owns that check and fails when a numbered script
 or one of its internal files changes (shared `lib/` modules are not part of the
-digest), so `rust-ci.yml` also runs on `scripts/**` changes. The PowerShell
-gate deliberately does not check the digests, so rerun
+digest). `rust-ci.yml` runs that check on every push to `main`, but not on a
+normal pull request, and the PowerShell gate does not check the digests. So rerun
 `rust/oracles/Update-NeutralFixtures.ps1` and `xtask verify` in the same change
 as any script edit, and review whether a ledger claim depends on the changed
 behavior.
@@ -430,4 +439,4 @@ the [lib README](../lib/README.md), and every capability is listed in the
 | [lib/ProfileExecutionLease.psm1](../lib/ProfileExecutionLease.psm1) | Code-closure handles held for a whole profile run |
 | [tools/Launcher-Worker.ps1](../tools/Launcher-Worker.ps1) | What the launcher actually runs |
 | [tools/verify.ps1](../tools/verify.ps1) | Public-surface and static checks, shipped with the release |
-| [dev/ci-local.sh](../dev/ci-local.sh) | The portable gate CI runs; run it before a pull request |
+| [dev/ci-local.sh](https://github.com/sebastianspicker/baseline-ops-windows/blob/main/dev/ci-local.sh) | The portable gate CI runs; run it before a pull request |

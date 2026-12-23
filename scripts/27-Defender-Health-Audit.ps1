@@ -6,15 +6,17 @@ Create a Microsoft Defender health report (status, signatures, RTP, tamper prote
 .DESCRIPTION
 Pipeline output is structured objects only (safe for Export-Csv / ConvertTo-Json / filtering).
 All console formatting is written via Write-UiLine / Write-Information only.
-Primary data source is Get-MpComputerStatus. [page:1]
-Tamper protection can be checked via IsTamperProtected when present. [page:1]
+Primary data source is Get-MpComputerStatus. If it cannot be read, the result is FAIL.
+Tamper protection is checked via IsTamperProtected when present.
+This script only audits. -Mode Remediate changes nothing and adds the finding DEF-ModeDowngradeToAudit.
 
 .PARAMETER ExportPath
 Optional explicit destination for exporting the Summary to CSV. JSON ExportPath is ignored.
 
 .PARAMETER SettingsJsonPath
-Optional. Path to JSON configuration supplied with $SettingsJsonPath.
-If missing/unreadable/invalid, built-in defaults are used.
+Optional. Path to JSON configuration with WarnSignatureAgeDays, WarnQuickScanAgeDays, WarnFullScanAgeDays.
+A file that is given but cannot be used (missing, empty, invalid, wrong type) gives the result FAIL.
+-ConfigPath means the same file; naming two different files gives FAIL.
 
 .PARAMETER WarnSignatureAgeDays
 Warning threshold for AntivirusSignatureAge (days).
@@ -36,10 +38,10 @@ Return the structured result object to the pipeline.
 
 
 .PARAMETER Mode
-  Execution mode. 'Audit' reports only; 'Remediate' applies changes.
+  'Audit' or 'Remediate'. This script only audits.
 
 .PARAMETER ConfigPath
-  Path to JSON configuration file.
+  Same as -SettingsJsonPath.
 
 .PARAMETER OutputFormat
   Output format: Console, Json, Csv, or None.
@@ -117,6 +119,8 @@ Import-Module (Join-Path $script:LibPath 'Common.psm1') -Force -DisableNameCheck
 Import-Module (Join-Path $script:LibPath 'Console.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'Results.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'External.psm1') -Force -DisableNameChecking
+Import-Module (Join-Path $script:LibPath 'Validation.psm1') -Force
+Import-Module (Join-Path $script:LibPath 'JsonCatalog.psm1') -Force
 Import-Module (Join-Path $script:LibPath Serialization.psm1) -Force
 
 
@@ -183,61 +187,55 @@ function Get-DefaultConfig {
   }
 }
 
-function Merge-Config {
-  param(
-    [Parameter(Mandatory = $true)]
-    [pscustomobject]$Base,
+function Set-DefenderThresholds {
+  param([Parameter(Mandatory)]$Config, [AllowNull()]$Overlay)
 
-    [Parameter(Mandatory = $true)]
-    $Overlay
-  )
-
-  if ($null -eq $Overlay) { return $Base }
-
-  foreach ($p in $Overlay.PSObject.Properties) {
-    if (($Base.PSObject.Properties.Name -contains $p.Name) -and ($null -ne $p.Value)) {
-      $Base.$($p.Name) = $p.Value
-    }
+  foreach ($name in 'WarnSignatureAgeDays', 'WarnQuickScanAgeDays', 'WarnFullScanAgeDays') {
+    $value = Get-OptionalProperty -Object $Overlay -Name $name
+    if ($null -eq $value) { continue }
+    $isNumber = $value -is [int] -or $value -is [long]
+    if (-not $isNumber -or $value -lt 0 -or $value -gt 3650) { throw "$name must be a whole number from 0 to 3650." }
+    $Config.$name = [int]$value
   }
-
-  $Base
 }
 
-function Try-LoadJsonConfig {
-  param(
-    [Parameter(Mandatory = $true)]
-    [pscustomobject]$Config,
+# Configuration data must not choose the export destination or bypass the admin check.
+function Write-DefenderIgnoredSetting {
+  param([Parameter(Mandatory)]$Config, [AllowNull()]$Overlay)
 
-    [Parameter(Mandatory = $true)]
-    [AllowEmptyString()]
-    [string]$Path
+  $null = Resolve-OperatorControlledOutputPath -ExplicitPath $null -DefaultPath $Config.ExportPath `
+    -ConfiguredPath (Get-OptionalProperty -Object $Overlay -Name 'ExportPath') -SettingName 'ExportPath'
+  if ([bool](Get-OptionalProperty -Object $Overlay -Name 'SkipAdminCheck' -Default $false) -and -not $Config.SkipAdminCheck) {
+    Write-Warning 'Ignoring config SkipAdminCheck; pass -SkipAdminCheck explicitly to skip the admin check.'
+  }
+}
+
+function Import-DefenderSettings {
+  param(
+    [Parameter(Mandatory)][pscustomobject]$Config,
+    [Parameter(Mandatory)][AllowEmptyString()][string]$Path,
+    [AllowNull()][AllowEmptyString()][string]$CommonPath
   )
 
-  if ([string]::IsNullOrWhiteSpace($Path)) { return $Config }
+  if ($Path -and $CommonPath -and $Path -ne $CommonPath) { throw '-SettingsJsonPath and -ConfigPath name different files.' }
+  if (-not $Path) { $Path = $CommonPath }
+  $Config.SettingsJsonPath = $Path
+  if ([string]::IsNullOrWhiteSpace($Path)) { return }
 
   $Config.JsonPathExists = (Test-Path -LiteralPath $Path)
-  if (-not $Config.JsonPathExists) { return $Config }
+  $json = Read-RequiredJsonFile -Path $Path -Label 'Settings file'
+  $overlay = Get-OptionalProperty -Object $json -Name 'Config' -Default $json
+  Set-DefenderThresholds -Config $Config -Overlay $overlay
+  Write-DefenderIgnoredSetting -Config $Config -Overlay $overlay
+  $Config.LoadedFromJson = $true
+}
 
-  try {
-    $raw = Get-BoundedUtf8FileContent -Path $Path -MaximumBytes 1048576
-    if ([string]::IsNullOrWhiteSpace($raw)) { return $Config }
+# Command-line values win over the settings file.
+function Set-DefenderBoundThresholds {
+  param([Parameter(Mandatory)]$Config, [Parameter(Mandatory)][System.Collections.IDictionary]$Bound)
 
-    $json = $raw | ConvertFrom-Json
-
-    $overlay = $json
-    if ($json -and ($json.PSObject.Properties.Name -contains 'Config')) {
-      $overlay = $json.Config
-    }
-
-    $Config = Merge-Config -Base $Config -Overlay $overlay
-    $Config.LoadedFromJson = $true
-    $Config.JsonLoadError = $null
-    return $Config
-  }
-  catch {
-    $Config.LoadedFromJson = $false
-    $Config.JsonLoadError  = $_.Exception.Message
-    return $Config
+  foreach ($name in 'WarnSignatureAgeDays', 'WarnQuickScanAgeDays', 'WarnFullScanAgeDays') {
+    if ($Bound.ContainsKey($name)) { $Config.$name = $Bound[$name] }
   }
 }
 
@@ -268,191 +266,180 @@ function Get-HighestSeverity {
   return $labels[[int]$max]
 }
 
-# ----- Effective configuration (built-in defaults + optional JSON overlay)
-function Invoke-Capability27MainPhase01 {
-  $effective = Get-DefaultConfig `
-    -WarnSignatureAgeDays $WarnSignatureAgeDays `
-    -WarnQuickScanAgeDays $WarnQuickScanAgeDays `
-    -WarnFullScanAgeDays  $WarnFullScanAgeDays `
-    -SkipAdminCheck ([bool]$SkipAdminCheck) `
-    -ExportPath $ExportPath `
-    -SettingsJsonPath $SettingsJsonPath
+# Returns $null and records a finding when Defender cannot be queried (stopped, removed or refused).
+function Get-DefenderStatus {
+  param([Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.List[object]]$Findings)
 
-  $effective = Try-LoadJsonConfig -Config $effective -Path $SettingsJsonPath
-
-  # CLI parameters win over JSON (detect explicit use via PSBoundParameters).
-  if ($script:__EntryBoundParameters.ContainsKey('WarnSignatureAgeDays')) { $effective.WarnSignatureAgeDays = $WarnSignatureAgeDays }
-  if ($script:__EntryBoundParameters.ContainsKey('WarnQuickScanAgeDays')) { $effective.WarnQuickScanAgeDays = $WarnQuickScanAgeDays }
-  if ($script:__EntryBoundParameters.ContainsKey('WarnFullScanAgeDays'))  { $effective.WarnFullScanAgeDays  = $WarnFullScanAgeDays }
-
-  # Configuration data must not choose the export destination or bypass the admin check.
-  $configuredExportPath = if ($effective.ExportPath -ne $ExportPath) { $effective.ExportPath } else { $null }
-  $effective.ExportPath = Resolve-OperatorControlledOutputPath -ExplicitPath $ExportPath -DefaultPath $null `
-    -ConfiguredPath $configuredExportPath -SettingName 'ExportPath'
-  if ([bool]$effective.SkipAdminCheck -and -not $SkipAdminCheck) {
-    Write-Warning 'Ignoring config SkipAdminCheck; pass -SkipAdminCheck explicitly to skip the admin check.'
-  }
-  $effective.SkipAdminCheck = [bool]$SkipAdminCheck
-}
-function Invoke-Capability27MainPhase02 {
-  if ($script:__EntryBoundParameters.ContainsKey('SettingsJsonPath'))     { $effective.SettingsJsonPath     = $SettingsJsonPath }
-
-  # ----- Preconditions
-  if (-not $effective.SkipAdminCheck -and -not (Test-IsAdmin)) {
-    $msg = 'Administrative rights required. Use -SkipAdminCheck if your environment allows it.'
-    Write-Warning $msg
-    $v2Result = Get-V2ResultObject -ScriptName '27-Defender-Health-Audit.ps1' -Mode $Mode -Result 'FAIL' -Findings @() -Summary @{ Error = $msg } -Metadata @{}
-    Write-ResultObject -ResultObject $v2Result -OutputFormat $OutputFormat -OutputPath $OutputPath
-    if ($PassThru) { $v2Result }
-    exit (Get-V2ExitCode -Result 'FAIL')
-  }
-
-  $null = Ensure-Cmdlet -Name 'Get-MpComputerStatus'  # Defender status cmdlet. [page:1]
-
-  # ----- Data collection
-  $Findings = Get-FindingsList
-  $st = Get-MpComputerStatus  # Gets antimalware/Defender status. [page:1]
-
-  # ----- Checks (based on Get-MpComputerStatus output properties). [page:1]
-  if ($st.AMServiceEnabled -ne $true) {
-    Add-Finding -FindingList $Findings -Code 'DEF-AMServiceDisabled' -Severity 'High' -Message 'Defender AM Service is not enabled.'
+  try {
+    $null = Ensure-Cmdlet -Name 'Get-MpComputerStatus'
+    $status = Get-MpComputerStatus -ErrorAction Stop
+    if ($null -eq $status) { throw 'Get-MpComputerStatus returned nothing.' }
+    return $status
+  } catch {
+    Add-Finding -FindingList $Findings -Code 'DEF-StatusUnavailable' -Severity 'High' -Message ("Defender status could not be checked: {0}" -f $_.Exception.Message)
+    return $null
   }
 }
-function Invoke-Capability27MainPhase03 {
-  param([hashtable]$RunState)
-  if ($st.AntivirusEnabled -ne $true) {
-    Add-Finding -FindingList $Findings -Code 'DEF-AntivirusDisabled' -Severity 'High' -Message 'AntivirusEnabled=False.'
+
+function Add-DefenderProtectionFindings {
+  param([Parameter(Mandatory)]$Status, [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.List[object]]$Findings)
+
+  $required = @(
+    @('AMServiceEnabled', 'DEF-AMServiceDisabled', 'Defender AM Service is not enabled.'),
+    @('AntivirusEnabled', 'DEF-AntivirusDisabled', 'AntivirusEnabled=False.'),
+    @('RealTimeProtectionEnabled', 'DEF-RTP-Disabled', 'RealTimeProtectionEnabled=False.')
+  )
+  foreach ($check in $required) {
+    if ((Get-OptionalProperty -Object $Status -Name $check[0]) -ne $true) {
+      Add-Finding -FindingList $Findings -Code $check[1] -Severity 'High' -Message $check[2]
+    }
   }
-  if ($st.RealTimeProtectionEnabled -ne $true) {
-    Add-Finding -FindingList $Findings -Code 'DEF-RTP-Disabled' -Severity 'High' -Message 'RealTimeProtectionEnabled=False.'
-  }
-  if ($st.DefenderSignaturesOutOfDate -eq $true) {
+  if ((Get-OptionalProperty -Object $Status -Name 'DefenderSignaturesOutOfDate') -eq $true) {
     Add-Finding -FindingList $Findings -Code 'DEF-SignaturesOutOfDate' -Severity 'Medium' -Message 'DefenderSignaturesOutOfDate=True.'
   }
-
-  if ($null -ne $st.AntivirusSignatureAge -and $st.AntivirusSignatureAge -ge $effective.WarnSignatureAgeDays) {
-    Add-Finding -FindingList $Findings -Code 'DEF-SignatureAgeHigh' -Severity 'Medium' -Message ("AntivirusSignatureAge={0} days (threshold {1})." -f $st.AntivirusSignatureAge, $effective.WarnSignatureAgeDays)
-  }
-
-  $RunState.quickAge = Normalize-UInt32Age $st.QuickScanAge
-  $RunState.fullAge  = Normalize-UInt32Age $st.FullScanAge
+  Add-DefenderStateFindings -Status $Status -Findings $Findings
 }
-function Invoke-Capability27MainPhase04 {
-  param([hashtable]$RunState)
-  if ($null -ne $RunState.quickAge -and $RunState.quickAge -ne [uint32]::MaxValue -and $RunState.quickAge -ge $effective.WarnQuickScanAgeDays) {
-    Add-Finding -FindingList $Findings -Code 'DEF-QuickScanOld' -Severity 'Low' -Message ("QuickScanAge={0} days (threshold {1})." -f $RunState.quickAge, $effective.WarnQuickScanAgeDays)
+
+function Add-DefenderStateFindings {
+  param([Parameter(Mandatory)]$Status, [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.List[object]]$Findings)
+
+  if ((Get-OptionalProperty -Object $Status -Name 'IsTamperProtected' -Default $true) -ne $true) {
+    Add-Finding -FindingList $Findings -Code 'DEF-TamperProtectionOff' -Severity 'Medium' -Message 'IsTamperProtected=False (tamper protection appears off/unprotected).'
   }
-}
-function Invoke-Capability27MainPhase05 {
-  param([hashtable]$RunState)
-  if ($null -ne $RunState.fullAge -and $RunState.fullAge -eq [uint32]::MaxValue) {
-    Add-Finding -FindingList $Findings -Code 'DEF-FullScanNever' -Severity 'Info' -Message 'FullScanAge indicates "never ran" (max uint32).'
-  }
-  elseif ($null -ne $RunState.fullAge -and $RunState.fullAge -ne [uint32]::MaxValue -and $RunState.fullAge -ge $effective.WarnFullScanAgeDays) {
-    Add-Finding -FindingList $Findings -Code 'DEF-FullScanOld' -Severity 'Low' -Message ("FullScanAge={0} days (threshold {1})." -f $RunState.fullAge, $effective.WarnFullScanAgeDays)
+  $runningMode = [string](Get-OptionalProperty -Object $Status -Name 'AMRunningMode')
+  if ($runningMode -and $runningMode -ne 'Normal') {
+    Add-Finding -FindingList $Findings -Code 'DEF-RunningModeNotNormal' -Severity 'Medium' -Message ("AMRunningMode='{0}': Defender is not the active protection." -f $runningMode)
   }
 }
-function Invoke-Capability27MainPhase06 {
-  param([hashtable]$RunState)
-  if ($st.PSObject.Properties.Name -contains 'IsTamperProtected') {
-    if ($st.IsTamperProtected -ne $true) {
-      Add-Finding -FindingList $Findings -Code 'DEF-TamperProtectionOff' -Severity 'Medium' -Message 'IsTamperProtected=False (tamper protection appears off/unprotected).'
-    }
-  }
 
-  # ----- Summary (CSV-friendly)
-  $summary = [pscustomobject]@{
-    ComputerName                  = $env:COMPUTERNAME
-    AMRunningMode                 = $st.AMRunningMode
-    AMServiceEnabled              = $st.AMServiceEnabled
-    AntivirusEnabled              = $st.AntivirusEnabled
-    AntispywareEnabled            = $st.AntispywareEnabled
-    BehaviorMonitorEnabled        = $st.BehaviorMonitorEnabled
-    RealTimeProtectionEnabled     = $st.RealTimeProtectionEnabled
-    DefenderSignaturesOutOfDate   = $st.DefenderSignaturesOutOfDate
-    AntivirusSignatureAge         = $st.AntivirusSignatureAge
-    AntivirusSignatureLastUpdated = $st.AntivirusSignatureLastUpdated
-    QuickScanAge                  = $st.QuickScanAge
-    FullScanAge                   = $st.FullScanAge
-    IsTamperProtected             = $st.IsTamperProtected
-    RebootRequired                = $st.RebootRequired
-    FindingsCount                 = $Findings.Count
-    Timestamp                     = (Get-Date)
-  }
+function Add-DefenderAgeFindings {
+  param([Parameter(Mandatory)]$Status, [Parameter(Mandatory)]$Config, [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.List[object]]$Findings)
 
-  $RunState.result = [pscustomobject]@{
-    Summary         = $summary
-    Findings        = $Findings
-    EffectiveConfig = $effective
+  $signatureAge = Get-OptionalProperty -Object $Status -Name 'AntivirusSignatureAge'
+  if ($null -ne $signatureAge -and $signatureAge -ge $Config.WarnSignatureAgeDays) {
+    Add-Finding -FindingList $Findings -Code 'DEF-SignatureAgeHigh' -Severity 'Medium' -Message ("AntivirusSignatureAge={0} days (threshold {1})." -f $signatureAge, $Config.WarnSignatureAgeDays)
   }
-
-  # ----- Optional CSV export
-  if ($effective.ExportPath) {
-    $dir = Split-Path -Path $effective.ExportPath -Parent
-    if ($dir -and -not (Test-Path -LiteralPath $dir)) {
-      $null = New-Item -Path $dir -ItemType Directory -Force
-    }
-    $summary | Export-Csv -LiteralPath $effective.ExportPath -NoTypeInformation -Encoding UTF8
-  }
-
-  # ----- Formatted console summary (host only)
-  $RunState.findingsAL = [System.Collections.ArrayList]::new()
+  Add-DefenderScanFinding -Age (Normalize-UInt32Age (Get-OptionalProperty -Object $Status -Name 'QuickScanAge')) -Kind 'Quick' `
+    -Threshold $Config.WarnQuickScanAgeDays -NeverSeverity 'Low' -Findings $Findings
+  Add-DefenderScanFinding -Age (Normalize-UInt32Age (Get-OptionalProperty -Object $Status -Name 'FullScanAge')) -Kind 'Full' `
+    -Threshold $Config.WarnFullScanAgeDays -NeverSeverity 'Info' -Findings $Findings
 }
-function Invoke-Capability27MainPhase07 {
-  param([hashtable]$RunState)
-  foreach ($finding in $Findings) {
-    [void]$RunState.findingsAL.Add($finding)
-  }
 
-  if (-not $NoConsoleSummary) {
-    $highest = Get-HighestSeverity -Findings $Findings
-    $qa = Get-ScanAgeLabel (Normalize-UInt32Age $summary.QuickScanAge)
-    $fa = Get-ScanAgeLabel (Normalize-UInt32Age $summary.FullScanAge)
+function Add-DefenderScanFinding {
+  param(
+    [Nullable[UInt32]]$Age,
+    [Parameter(Mandatory)][string]$Kind,
+    [Parameter(Mandatory)][int]$Threshold,
+    [Parameter(Mandatory)][string]$NeverSeverity,
+    [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.List[object]]$Findings
+  )
 
-    $configSource = if ($effective.LoadedFromJson) { 'JSON: ' + $effective.SettingsJsonPath }
-      elseif ($effective.JsonLoadError) { 'Defaults (JSON error: ' + $effective.JsonLoadError + ')' }
-      elseif ($effective.JsonPathExists) { 'Defaults (JSON empty)' }
-      else { 'Defaults (no JSON found: ' + $effective.SettingsJsonPath + ')' }
-
-    $customFields = [ordered]@{
-      'AMRunning'  = [string]$summary.AMRunningMode
-      'AMService'  = [string]$summary.AMServiceEnabled
-      'Antivirus'  = [string]$summary.AntivirusEnabled
-      'RTP'        = [string]$summary.RealTimeProtectionEnabled
-      'SigsStale'  = [string]$summary.DefenderSignaturesOutOfDate
-      'SigAge'     = [string]$summary.AntivirusSignatureAge
-      'QuickScan'  = ("{0} (warn >= {1})" -f $qa, $effective.WarnQuickScanAgeDays)
-      'FullScan'   = ("{0} (warn >= {1})" -f $fa, $effective.WarnFullScanAgeDays)
-      'Tamper'     = [string]$summary.IsTamperProtected
-      'Severity'   = $highest
-      'Config'     = $configSource
-    }
-
-    Write-ConsoleSummary -Summary $summary -Findings $RunState.findingsAL `
-      -Title 'Microsoft Defender Health Audit' `
-      -CustomFields $customFields
+  if ($null -eq $Age) { return }
+  if ($Age -eq [uint32]::MaxValue) {
+    Add-Finding -FindingList $Findings -Code "DEF-${Kind}ScanNever" -Severity $NeverSeverity -Message "${Kind}ScanAge indicates `"never ran`" (max uint32)."
+  } elseif ($Age -ge $Threshold) {
+    Add-Finding -FindingList $Findings -Code "DEF-${Kind}ScanOld" -Severity 'Low' -Message ("{0}ScanAge={1} days (threshold {2})." -f $Kind, $Age, $Threshold)
   }
 }
-function Invoke-Capability27Main {
-  param($EntryBoundParameters, [hashtable]$RunState)
-  $script:__EntryBoundParameters = $EntryBoundParameters
-  . Invoke-Capability27MainPhase01
-  . Invoke-Capability27MainPhase02
-  . Invoke-Capability27MainPhase03 -RunState $RunState
-  . Invoke-Capability27MainPhase04 -RunState $RunState
-  . Invoke-Capability27MainPhase05 -RunState $RunState
-  . Invoke-Capability27MainPhase06 -RunState $RunState
-  . Invoke-Capability27MainPhase07 -RunState $RunState
-}
-. Invoke-Capability27Main -EntryBoundParameters $PSBoundParameters -RunState $RunState
 
-# V2 output contract
-function Get-Capability27ResultToken {
-  $resultToken = if ($Strict -and $Findings.Count -gt 0) { 'FAIL' } elseif ($Findings.Count -gt 0) { 'WARN' } else { 'OK' }
-  return $resultToken
+# CSV-friendly; every value is $null when Defender could not be queried.
+function Get-DefenderSummary {
+  param([AllowNull()]$Status, [Parameter(Mandatory)][int]$FindingsCount)
+
+  $summary = [ordered]@{ ComputerName = $env:COMPUTERNAME }
+  foreach ($name in 'AMRunningMode', 'AMServiceEnabled', 'AntivirusEnabled', 'AntispywareEnabled', 'BehaviorMonitorEnabled',
+    'RealTimeProtectionEnabled', 'DefenderSignaturesOutOfDate', 'AntivirusSignatureAge', 'AntivirusSignatureLastUpdated',
+    'QuickScanAge', 'FullScanAge', 'IsTamperProtected', 'RebootRequired') {
+    $summary[$name] = Get-OptionalProperty -Object $Status -Name $name
+  }
+  $summary.FindingsCount = $FindingsCount
+  $summary.Timestamp = (Get-Date)
+  return [pscustomobject]$summary
 }
-$resultToken = Get-Capability27ResultToken
-$v2Result = Get-V2ResultObject -ScriptName '27-Defender-Health-Audit.ps1' -Mode $Mode -Result $resultToken -Findings (ConvertTo-ObjectArray -InputObject $Findings) -Summary $RunState.result.Summary -Metadata @{ EffectiveConfig = $RunState.result.EffectiveConfig }
+
+function Get-DefenderConfigSource {
+  param([Parameter(Mandatory)]$Config)
+
+  if ($Config.LoadedFromJson) { return 'JSON: ' + $Config.SettingsJsonPath }
+  if ($Config.JsonLoadError) { return 'Unusable: ' + $Config.JsonLoadError }
+  return 'Defaults'
+}
+
+function Write-DefenderSummary {
+  param([Parameter(Mandatory)]$Summary, [Parameter(Mandatory)]$Config, [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.List[object]]$Findings)
+
+  $customFields = [ordered]@{
+    'AMRunning'  = [string]$Summary.AMRunningMode
+    'AMService'  = [string]$Summary.AMServiceEnabled
+    'Antivirus'  = [string]$Summary.AntivirusEnabled
+    'RTP'        = [string]$Summary.RealTimeProtectionEnabled
+    'SigsStale'  = [string]$Summary.DefenderSignaturesOutOfDate
+    'SigAge'     = [string]$Summary.AntivirusSignatureAge
+    'QuickScan'  = ("{0} (warn >= {1})" -f (Get-ScanAgeLabel (Normalize-UInt32Age $Summary.QuickScanAge)), $Config.WarnQuickScanAgeDays)
+    'FullScan'   = ("{0} (warn >= {1})" -f (Get-ScanAgeLabel (Normalize-UInt32Age $Summary.FullScanAge)), $Config.WarnFullScanAgeDays)
+    'Tamper'     = [string]$Summary.IsTamperProtected
+    'Severity'   = Get-HighestSeverity -Findings $Findings
+    'Config'     = Get-DefenderConfigSource -Config $Config
+  }
+  Write-ConsoleSummary -Summary $Summary -Findings (ConvertTo-ArrayList -InputObject $Findings) `
+    -Title 'Microsoft Defender Health Audit' -CustomFields $customFields
+}
+
+# Returns $false and records a finding when the settings file cannot be used.
+function Initialize-DefenderConfig {
+  param([Parameter(Mandatory)]$Config, [Parameter(Mandatory)][System.Collections.IDictionary]$Bound, [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.List[object]]$Findings)
+
+  if ([string]$Bound['Mode'] -eq 'Remediate') {
+    Add-Finding -FindingList $Findings -Code 'DEF-ModeDowngradeToAudit' -Severity 'Medium' -Message 'Remediate mode is not supported by this script; nothing was changed.'
+  }
+  $usable = $true
+  try {
+    Import-DefenderSettings -Config $Config -Path ([string]$Bound['SettingsJsonPath']) -CommonPath ([string]$Bound['ConfigPath'])
+  } catch {
+    $usable = $false
+    $Config.JsonLoadError = $_.Exception.Message
+    Add-Finding -FindingList $Findings -Code 'DEF-ConfigUnusable' -Severity 'High' -Message $_.Exception.Message
+  }
+  Set-DefenderBoundThresholds -Config $Config -Bound $Bound
+  return $usable
+}
+
+function Invoke-DefenderHealthAudit {
+  param(
+    [Parameter(Mandatory)]$Config,
+    [Parameter(Mandatory)][System.Collections.IDictionary]$Bound,
+    [Parameter(Mandatory)][string]$Mode,
+    [switch]$Strict,
+    [switch]$ShowSummary
+  )
+
+  $findings = Get-FindingsList
+  $configUsable = Initialize-DefenderConfig -Config $Config -Bound $Bound -Findings $findings
+
+  if (-not $Config.SkipAdminCheck -and -not (Test-IsAdmin)) {
+    $msg = 'Administrative rights required. Use -SkipAdminCheck if your environment allows it.'
+    Write-Warning $msg
+    return Get-V2ResultObject -ScriptName '27-Defender-Health-Audit.ps1' -Mode $Mode -Result 'FAIL' -Findings @() -Summary @{ Error = $msg } -Metadata @{}
+  }
+
+  $status = Get-DefenderStatus -Findings $findings
+  if ($status) {
+    Add-DefenderProtectionFindings -Status $status -Findings $findings
+    Add-DefenderAgeFindings -Status $status -Config $Config -Findings $findings
+  }
+  $summary = Get-DefenderSummary -Status $status -FindingsCount $findings.Count
+  if ($Config.ExportPath) { Invoke-ReportExport -FindingList $findings -Summary $summary -Export { Save-Csv -InputObject $summary -Path $Config.ExportPath } }
+  if ($ShowSummary) { Write-DefenderSummary -Summary $summary -Config $Config -Findings $findings }
+
+  # V2 output contract
+  $resultToken = Get-OpenFindingResultToken -Findings $findings -Strict:$Strict -Failed:(-not $configUsable -or -not $status)
+  return Get-V2ResultObject -ScriptName '27-Defender-Health-Audit.ps1' -Mode $Mode -Result $resultToken -Findings (ConvertTo-ObjectArray -InputObject $findings) -Summary $summary -Metadata @{ EffectiveConfig = $Config }
+}
+
+$effective = Get-DefaultConfig -WarnSignatureAgeDays $WarnSignatureAgeDays -WarnQuickScanAgeDays $WarnQuickScanAgeDays `
+  -WarnFullScanAgeDays $WarnFullScanAgeDays -SkipAdminCheck ([bool]$SkipAdminCheck) -ExportPath $ExportPath -SettingsJsonPath $SettingsJsonPath
+$v2Result = Invoke-DefenderHealthAudit -Config $effective -Bound $PSBoundParameters -Mode $Mode -Strict:$Strict -ShowSummary:(-not ($NoConsoleSummary -or $Quiet))
 Write-ResultObject -ResultObject $v2Result -OutputFormat $OutputFormat -OutputPath $OutputPath
 if ($PassThru) { $v2Result }
+$resultToken = $v2Result.Result
 exit (Get-V2ExitCode -Result $resultToken)

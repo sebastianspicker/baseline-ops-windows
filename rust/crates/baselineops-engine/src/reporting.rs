@@ -1,8 +1,5 @@
-use baselineops_domain::{ActionId, ArtifactId, ResultStatus, ResultV3};
+use baselineops_domain::{ActionStatus, ResultStatus, ResultV3};
 use serde::Serialize;
-use std::collections::BTreeMap;
-
-use crate::{EvidenceManifest, VerifiedPlan};
 
 /// Cross-run report summary.
 #[derive(Clone, Debug, Serialize)]
@@ -34,14 +31,8 @@ pub fn aggregate(results: &[ResultV3]) -> Result<AggregateReport, ReportError> {
     }
     let status = results
         .iter()
-        .map(|result| result.status)
-        .reduce(|left, right| {
-            if status_rank(left) >= status_rank(right) {
-                left
-            } else {
-                right
-            }
-        })
+        .map(effective_status)
+        .reduce(worse_status)
         .ok_or(ReportError::EmptyInput)?;
     Ok(AggregateReport {
         result_count: results.len(),
@@ -52,85 +43,40 @@ pub fn aggregate(results: &[ResultV3]) -> Result<AggregateReport, ReportError> {
     })
 }
 
-/// Validate that a final result retains the exact approved plan identity and evidence inventory.
-///
-/// This is deliberately an engine-level check: callers cannot substitute a raw
-/// deserialized plan for [`VerifiedPlan`] when validating an apply result.
-///
-/// # Errors
-///
-/// Returns an error when the result is structurally invalid, identifies a
-/// different plan/run/host/operation, omits or invents action results, or cites
-/// an artifact that differs from the canonical evidence manifest.
-pub fn validate_result_consistency(
-    result: &ResultV3,
-    approved_plan: &VerifiedPlan,
-    evidence: &EvidenceManifest,
-) -> Result<(), ReportError> {
-    result.validate()?;
-    let plan = approved_plan.plan();
-    validate_result_plan_bindings(result, plan)?;
-    let retained = evidence
-        .artifacts
-        .iter()
-        .map(|artifact| (artifact.id, artifact))
-        .collect::<BTreeMap<ArtifactId, _>>();
-    for artifact in &result.artifacts {
-        if retained.get(&artifact.id) != Some(&artifact) {
-            return Err(ReportError::ArtifactMismatch);
-        }
-    }
-    Ok(())
-}
-
-fn validate_result_plan_bindings(
-    result: &ResultV3,
-    plan: &baselineops_domain::PlanV3,
-) -> Result<(), ReportError> {
-    if !matches_plan_identity(result, plan) {
-        return Err(ReportError::ResultPlanMismatch);
-    }
-    let planned = plan
-        .actions
-        .iter()
-        .map(|action| (action.id, &action.capability))
-        .collect::<BTreeMap<ActionId, _>>();
-    if result.actions.len() != planned.len() {
-        return Err(ReportError::ActionSetMismatch);
-    }
-    for action in &result.actions {
-        if planned.get(&action.action_id) != Some(&&action.capability) {
-            return Err(ReportError::ActionSetMismatch);
-        }
-    }
-    Ok(())
-}
-
-fn matches_plan_identity(result: &ResultV3, plan: &baselineops_domain::PlanV3) -> bool {
-    (
-        result.plan_id,
-        result.run_id,
-        result.profile_id,
-        &result.host,
-        result.operation,
-    ) == (
-        plan.id,
-        plan.run_id,
-        plan.profile_id,
-        &plan.host,
-        plan.intent.into(),
-    )
-}
-
 fn status_rank(status: ResultStatus) -> u8 {
     match status {
         ResultStatus::Completed => 0,
         ResultStatus::Warnings => 1,
         ResultStatus::Unsupported => 2,
         ResultStatus::Rejected => 3,
-        ResultStatus::ExecutionFailed => 4,
-        ResultStatus::Cancelled => 5,
+        ResultStatus::Cancelled => 4,
+        ResultStatus::ExecutionFailed => 5,
     }
+}
+
+/// The worse of two outcomes, ranked the same way in reports and in the command line.
+#[must_use]
+pub fn worse_status(left: ResultStatus, right: ResultStatus) -> ResultStatus {
+    if status_rank(left) >= status_rank(right) {
+        left
+    } else {
+        right
+    }
+}
+
+/// A result that claims less than its actions show is raised to what they show.
+fn effective_status(result: &ResultV3) -> ResultStatus {
+    result
+        .actions
+        .iter()
+        .map(|action| match action.status {
+            ActionStatus::Succeeded => ResultStatus::Completed,
+            ActionStatus::Findings | ActionStatus::Blocked | ActionStatus::Skipped => {
+                ResultStatus::Warnings
+            }
+            ActionStatus::Failed => ResultStatus::ExecutionFailed,
+        })
+        .fold(result.status, worse_status)
 }
 
 /// Reporting and aggregation failures.
@@ -142,139 +88,42 @@ pub enum ReportError {
     /// Result-domain validation failed.
     #[error(transparent)]
     Domain(#[from] baselineops_domain::DomainError),
-    /// Result identity or bindings differ from the approved execution plan.
-    #[error("result does not match the approved plan")]
-    ResultPlanMismatch,
-    /// Result action outcomes do not represent the approved action set exactly once.
-    #[error("result action outcomes do not match the approved action set")]
-    ActionSetMismatch,
-    /// A result artifact is absent from or differs from the canonical evidence manifest.
-    #[error("result artifact does not match the canonical evidence manifest")]
-    ArtifactMismatch,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use baselineops_domain::{
-        ActionResultV3, ActionStatus, CapabilityId, ExecutionIntent, HostIdentityV3,
-        InputIdentityV3, JsonMap, ObservedStateV3, Operation, OsFamily, PlanId, PlannedActionV3,
-        ProfileId, RebootRequirement, Reversibility, RiskLevel, RunId, SchemaVersion,
-        SourceIdentityV3, SourceKind, ToolIdentityV3,
+        ActionId, ActionResultV3, CapabilityId, JsonMap, Operation, PlanId, ProfileId, ResultId,
+        RunId, SchemaVersion,
     };
     use chrono::Utc;
-    use std::collections::BTreeMap;
 
-    fn plan_and_result() -> (baselineops_domain::PlanV3, ResultV3) {
+    fn result(status: ResultStatus, actions: &[ActionStatus]) -> ResultV3 {
         let now = Utc::now();
-        let host = test_host();
-        let action = test_action();
-        let plan = test_plan(now, &host, &action);
-        let result = test_result(now, host, action, &plan);
-        (plan, result)
-    }
-
-    fn test_host() -> HostIdentityV3 {
-        let mut host = HostIdentityV3 {
-            host_id: "host".into(),
-            boot_id: "boot".into(),
-            session_id: "session".into(),
-            hostname: "endpoint".into(),
-            os_family: OsFamily::Windows,
-            os_version: "10.0".into(),
-            architecture: "x86_64".into(),
-            fingerprint: baselineops_domain::Sha256Digest::of_bytes(b"placeholder"),
-        };
-        host.fingerprint = host.calculated_fingerprint().expect("fingerprint");
-        host
-    }
-
-    fn test_action() -> PlannedActionV3 {
-        PlannedActionV3 {
-            id: ActionId::new(),
-            source_step: ActionId::new(),
-            capability: CapabilityId::new("v3.test.capability").expect("capability"),
-            operation: Operation::Apply,
-            parameters: JsonMap::new(),
-            depends_on: Vec::new(),
-            continue_on_error: false,
-            facts_digest: baselineops_domain::Sha256Digest::of_bytes(b"facts"),
-            preconditions: Vec::new(),
-            risk: RiskLevel::Low,
-            reversibility: Reversibility::NotApplicable,
-            reboot: RebootRequirement::NotRequired,
-            privileges: Vec::new(),
-            metadata: JsonMap::new(),
-        }
-    }
-
-    fn test_plan(
-        now: chrono::DateTime<Utc>,
-        host: &HostIdentityV3,
-        action: &PlannedActionV3,
-    ) -> baselineops_domain::PlanV3 {
-        baselineops_domain::PlanV3 {
-            schema_version: baselineops_domain::PlanSchemaVersion::V4,
-            id: PlanId::new(),
-            run_id: RunId::new(),
-            intent: ExecutionIntent::Apply,
-            profile_id: ProfileId::new(),
-            profile_digest: baselineops_domain::Sha256Digest::of_bytes(b"profile"),
-            host: host.clone(),
-            tool: ToolIdentityV3 {
-                name: "baselineops".into(),
-                version: "3.0.0".into(),
-                build_digest: None,
-            },
-            package_digest: baselineops_domain::Sha256Digest::of_bytes(b"package"),
-            source: SourceIdentityV3 {
-                kind: SourceKind::Api,
-                locator: "test".into(),
-                digest: baselineops_domain::Sha256Digest::of_bytes(b"source"),
-            },
-            input: InputIdentityV3 {
-                digest: baselineops_domain::Sha256Digest::of_bytes(b"input"),
-                size_bytes: 1,
-            },
-            resources: Vec::new(),
-            observed_state: ObservedStateV3 {
-                captured_at: now,
-                digest: baselineops_domain::Sha256Digest::of_bytes(b"facts"),
-                values: BTreeMap::default(),
-            },
-            issued_at: now,
-            expires_at: now + chrono::Duration::minutes(1),
-            actions: vec![action.clone()],
-            metadata: JsonMap::new(),
-        }
-    }
-
-    fn test_result(
-        now: chrono::DateTime<Utc>,
-        host: HostIdentityV3,
-        action: PlannedActionV3,
-        plan: &baselineops_domain::PlanV3,
-    ) -> ResultV3 {
         ResultV3 {
             schema_version: SchemaVersion::V3,
-            id: baselineops_domain::ResultId::new(),
-            run_id: plan.run_id,
-            plan_id: plan.id,
-            profile_id: plan.profile_id,
+            id: ResultId::new(),
+            run_id: RunId::new(),
+            plan_id: PlanId::new(),
+            profile_id: ProfileId::new(),
             capability_id: None,
-            operation: Operation::Apply,
-            host,
-            status: ResultStatus::Completed,
+            operation: Operation::Audit,
+            host: crate::test_support::host("10.0"),
+            status,
             started_at: now,
             completed_at: now,
-            actions: vec![ActionResultV3 {
-                action_id: action.id,
-                capability: action.capability,
-                status: ActionStatus::Succeeded,
-                started_at: now,
-                completed_at: now,
-                metadata: JsonMap::new(),
-            }],
+            actions: actions
+                .iter()
+                .map(|status| ActionResultV3 {
+                    action_id: ActionId::new(),
+                    capability: CapabilityId::new("v3.test.capability").expect("capability"),
+                    status: *status,
+                    started_at: now,
+                    completed_at: now,
+                    metadata: JsonMap::new(),
+                })
+                .collect(),
             findings: Vec::new(),
             summary: "completed".into(),
             artifacts: Vec::new(),
@@ -283,13 +132,38 @@ mod tests {
     }
 
     #[test]
-    fn result_mismatch_is_rejected_before_reporting() {
-        let (plan, mut result) = plan_and_result();
-        result.validate().expect("valid result fixture");
-        result.plan_id = PlanId::new();
-        assert!(matches!(
-            validate_result_plan_bindings(&result, &plan),
-            Err(ReportError::ResultPlanMismatch)
-        ));
+    fn aggregation_reports_the_worst_outcome_of_any_pair() {
+        use ResultStatus::{
+            Cancelled, Completed, ExecutionFailed, Rejected, Unsupported, Warnings,
+        };
+        let ascending = [
+            Completed,
+            Warnings,
+            Unsupported,
+            Rejected,
+            Cancelled,
+            ExecutionFailed,
+        ];
+        for (low, left) in ascending.iter().enumerate() {
+            for right in &ascending[low..] {
+                for pair in [[*left, *right], [*right, *left]] {
+                    let results = pair.map(|status| result(status, &[]));
+                    assert_eq!(aggregate(&results).expect("report").status, *right);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_status_that_contradicts_its_actions_is_raised() {
+        for (actions, expected) in [
+            (ActionStatus::Succeeded, ResultStatus::Completed),
+            (ActionStatus::Findings, ResultStatus::Warnings),
+            (ActionStatus::Skipped, ResultStatus::Warnings),
+            (ActionStatus::Failed, ResultStatus::ExecutionFailed),
+        ] {
+            let report = aggregate(&[result(ResultStatus::Completed, &[actions])]).expect("report");
+            assert_eq!(report.status, expected, "{actions:?}");
+        }
     }
 }

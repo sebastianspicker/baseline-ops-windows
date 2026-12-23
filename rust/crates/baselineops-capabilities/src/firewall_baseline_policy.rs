@@ -5,7 +5,9 @@
 //! Firewall policy API. Logging, rules, policy-store selection, and mutation
 //! remain outside this foundation.
 
-use crate::{FirewallEvidence, FirewallPolicyModifyState, FirewallProfile};
+use crate::firewall_logging_policy::policy_state_finding;
+use crate::policy_audit::{drift as drift_finding, unreadable};
+use crate::{FirewallEvidence, FirewallPolicyModifyState, FirewallProfile, PolicyFinding};
 use serde::{Deserialize, Serialize};
 
 /// Fixed default action accepted for a Windows Firewall profile.
@@ -155,7 +157,9 @@ pub struct FirewallBaselineAudit {
     pub observation: FirewallBaselineObservation,
     /// Parsed finite desired state.
     pub desired: FirewallBaselineProfiles,
-    /// Differences proven by complete, typed evidence.
+    /// One finding per drifted or unreadable field and for an unusable policy state.
+    pub findings: Vec<PolicyFinding>,
+    /// Differences proven by typed evidence.
     pub drift: Vec<FirewallBaselineDrift>,
     /// Reasons that prevent a safe future plan.
     pub plan_blockers: Vec<&'static str>,
@@ -184,12 +188,17 @@ pub fn evaluate_firewall_baseline(
     parameters: &FirewallBaselineParameters,
 ) -> FirewallBaselineAudit {
     let desired = parameters.profiles.clone();
+    let mut findings = policy_state_finding(observation.local_policy_modify_state)
+        .into_iter()
+        .collect::<Vec<_>>();
     let drift = fixed_profiles()
         .iter()
         .filter_map(|profile| {
             let fields = drift_fields(
+                *profile,
                 observation.profiles.get(*profile),
                 desired_for(&desired, *profile),
+                &mut findings,
             );
             (!fields.is_empty()).then_some(FirewallBaselineDrift {
                 profile: *profile,
@@ -210,6 +219,7 @@ pub fn evaluate_firewall_baseline(
     FirewallBaselineAudit {
         observation,
         desired,
+        findings,
         drift,
         plan_blockers,
     }
@@ -269,45 +279,59 @@ fn desired_for(
 }
 
 fn drift_fields(
+    profile: FirewallProfile,
     observed: &FirewallBaselineProfileObservation,
     desired: &FirewallBaselineProfileDesiredState,
+    findings: &mut Vec<PolicyFinding>,
 ) -> Vec<FirewallBaselineField> {
+    use FirewallBaselineField as F;
     let mut fields = Vec::new();
-    add_drift(
-        &mut fields,
-        FirewallBaselineField::Enabled,
-        &observed.enabled,
-        &desired.enabled,
-    );
-    add_drift(
-        &mut fields,
-        FirewallBaselineField::DefaultInboundAction,
+    let mut judge = |field: F, assessed: Option<PolicyFinding>, proven: bool| {
+        if proven {
+            fields.push(field);
+        }
+        findings.extend(assessed);
+    };
+    let name = |field: F| format!("{profile:?} {field:?}");
+    let (finding, proven) = assess(name(F::Enabled), &observed.enabled, &desired.enabled);
+    judge(F::Enabled, finding, proven);
+    let (finding, proven) = assess(
+        name(F::DefaultInboundAction),
         &observed.default_inbound_action,
         &desired.default_inbound_action,
     );
-    add_drift(
-        &mut fields,
-        FirewallBaselineField::DefaultOutboundAction,
+    judge(F::DefaultInboundAction, finding, proven);
+    let (finding, proven) = assess(
+        name(F::DefaultOutboundAction),
         &observed.default_outbound_action,
         &desired.default_outbound_action,
     );
-    add_drift(
-        &mut fields,
-        FirewallBaselineField::NotifyOnListen,
+    judge(F::DefaultOutboundAction, finding, proven);
+    let (finding, proven) = assess(
+        name(F::NotifyOnListen),
         &observed.notify_on_listen,
         &desired.notify_on_listen,
     );
+    judge(F::NotifyOnListen, finding, proven);
     fields
 }
 
-fn add_drift<T: PartialEq>(
-    fields: &mut Vec<FirewallBaselineField>,
-    field: FirewallBaselineField,
+/// The finding for one field, and whether it is a proven difference.
+fn assess<T: PartialEq + Serialize>(
+    name: String,
     observed: &FirewallEvidence<T>,
     desired: &T,
-) {
-    if !matches!(observed, FirewallEvidence::Present(value) if value == desired) {
-        fields.push(field);
+) -> (Option<PolicyFinding>, bool) {
+    match observed {
+        FirewallEvidence::Present(value) if value == desired => (None, false),
+        FirewallEvidence::Present(_) | FirewallEvidence::Missing => (
+            Some(drift_finding("FW-ProfileDrift", name, observed, desired)),
+            true,
+        ),
+        _ => (
+            Some(unreadable("FW-EvidenceIncomplete", name, observed)),
+            false,
+        ),
     }
 }
 

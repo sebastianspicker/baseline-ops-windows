@@ -12,6 +12,9 @@ use std::mem::size_of;
 #[cfg(windows)]
 const REMOTE_PORTS: [u16; 5] = [5985, 5986, 22, 3389, 445];
 
+#[cfg(any(windows, test))]
+pub(crate) mod effective;
+
 /// Observe fixed local remote-administration surface indicators without mutation.
 ///
 /// Listener records establish only local port binding. They deliberately do not
@@ -46,11 +49,11 @@ mod platform {
 
     use super::{
         KnownService, Observation, REMOTE_PORTS, RemoteSurfaceObservation, TcpListenerObservation,
-        checked_table_rows, observe_service,
+        checked_table_rows, effective, observe_service, table_size_reported,
     };
+    use crate::policy_registry;
     use windows::Win32::Foundation::{
-        ERROR_ACCESS_DENIED, ERROR_BUFFER_OVERFLOW, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS,
-        WIN32_ERROR,
+        ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR,
     };
     use windows::Win32::NetworkManagement::IpHelper::{
         GetExtendedTcpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID,
@@ -58,14 +61,15 @@ mod platform {
     };
     use windows::Win32::Networking::WinSock::{AF_INET, AF_INET6};
     use windows::Win32::System::Registry::{
-        HKEY, HKEY_LOCAL_MACHINE, KEY_READ, REG_DWORD, REG_VALUE_TYPE, RegCloseKey, RegOpenKeyExW,
-        RegQueryValueExW,
+        HKEY, HKEY_LOCAL_MACHINE, KEY_READ, RegCloseKey, RegOpenKeyExW,
     };
     use windows::core::PCWSTR;
 
     const MAX_TABLE_BYTES: usize = 1024 * 1024;
     const WSMAN_LISTENER: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\WSMAN\Listener";
     const TERMINAL_SERVER: &str = r"SYSTEM\CurrentControlSet\Control\Terminal Server";
+    const TERMINAL_SERVICES_POLICY: &str =
+        r"SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services";
 
     pub(super) fn audit_remote_surface() -> RemoteSurfaceObservation {
         RemoteSurfaceObservation {
@@ -113,61 +117,16 @@ mod platform {
     }
 
     fn rdp_enabled() -> Observation<bool> {
-        let path = wide(TERMINAL_SERVER);
-        let name = wide("fDenyTSConnections");
-        let mut key = HKEY::default();
-        let status = unsafe {
-            RegOpenKeyExW(
-                HKEY_LOCAL_MACHINE,
-                PCWSTR(path.as_ptr()),
-                None,
-                KEY_READ,
-                &raw mut key,
-            )
-        };
-        if status == ERROR_FILE_NOT_FOUND {
-            return Observation::Missing;
-        }
-        if status == ERROR_ACCESS_DENIED {
-            return Observation::AccessDenied;
-        }
-        if status != ERROR_SUCCESS {
-            return Observation::Unparsed;
-        }
-        read_rdp_enabled(key, &name)
+        const DENY: &str = "fDenyTSConnections";
+        effective::rdp_enabled_from(&effective::effective_value(
+            registry_dword(TERMINAL_SERVICES_POLICY, DENY),
+            || registry_dword(TERMINAL_SERVER, DENY),
+        ))
     }
 
-    fn read_rdp_enabled(key: HKEY, name: &[u16]) -> Observation<bool> {
-        let mut kind = REG_VALUE_TYPE::default();
-        let mut size = 4_u32;
-        let mut bytes = [0_u8; 4];
-        let status = unsafe {
-            RegQueryValueExW(
-                key,
-                PCWSTR(name.as_ptr()),
-                None,
-                Some(&raw mut kind),
-                Some(bytes.as_mut_ptr()),
-                Some(&raw mut size),
-            )
-        };
-        unsafe {
-            let _ = RegCloseKey(key);
-        }
-        if status == ERROR_FILE_NOT_FOUND {
-            return Observation::Missing;
-        }
-        if status == ERROR_ACCESS_DENIED {
-            return Observation::AccessDenied;
-        }
-        if status != ERROR_SUCCESS || kind != REG_DWORD || size != 4 {
-            return Observation::Unparsed;
-        }
-        match u32::from_le_bytes(bytes) {
-            0 => Observation::Present(true),
-            1 => Observation::Present(false),
-            _ => Observation::Unparsed,
-        }
+    fn registry_dword(path: &'static str, name: &'static str) -> Observation<u32> {
+        policy_registry::read_dword(path, name)
+            .map_or_else(effective::read_failure, effective::dword_observation)
     }
 
     fn listeners() -> Observation<Vec<TcpListenerObservation>> {
@@ -228,7 +187,7 @@ mod platform {
                 0,
             )
         };
-        if status != ERROR_BUFFER_OVERFLOW.0 || bytes < 4 || bytes as usize > MAX_TABLE_BYTES {
+        if !table_size_reported(status, bytes, MAX_TABLE_BYTES) {
             return Err(());
         }
         let mut buffer = vec![0_usize; (bytes as usize).div_ceil(size_of::<usize>())];
@@ -291,6 +250,14 @@ mod platform {
     }
 }
 
+/// The sizing call of `GetExtendedTcpTable` answers `ERROR_INSUFFICIENT_BUFFER` (122),
+/// not the `ERROR_BUFFER_OVERFLOW` of `GetAdaptersAddresses`.
+#[cfg(any(windows, test))]
+fn table_size_reported(status: u32, bytes: u32, limit: usize) -> bool {
+    const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+    status == ERROR_INSUFFICIENT_BUFFER && bytes >= 4 && bytes as usize <= limit
+}
+
 #[cfg(any(windows, test))]
 fn checked_table_rows(
     count: u32,
@@ -310,11 +277,29 @@ fn checked_table_rows(
 
 #[cfg(test)]
 mod tests {
-    use super::checked_table_rows;
+    use super::{checked_table_rows, table_size_reported};
 
     #[test]
+    fn only_the_tcp_table_sizing_answer_is_accepted() {
+        assert!(table_size_reported(122, 24, 1024));
+        assert!(!table_size_reported(111, 24, 1024));
+        assert!(!table_size_reported(122, 3, 1024));
+        assert!(!table_size_reported(122, 2048, 1024));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn every_windows_host_reports_its_tcp_listeners() {
+        let surface = super::audit_remote_surface().expect("remote surface");
+        assert!(matches!(
+            surface.tcp_listeners,
+            baselineops_capabilities::Observation::Present(_)
+        ));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
     fn non_windows_remote_surface_observation_is_explicitly_unsupported() {
-        #[cfg(not(windows))]
         assert!(matches!(
             super::audit_remote_surface(),
             Err(super::PlatformError::UnsupportedPlatform)

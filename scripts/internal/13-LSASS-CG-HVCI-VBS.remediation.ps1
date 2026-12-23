@@ -6,137 +6,119 @@
   Preserves capability-local security policy, explicit confirmation, registry and runtime observations, and result serialization behavior.
 #>
 
+function Get-CredentialActionText {
+  param([string]$Name, [int]$Value)
+  $text = "Set $Name=$Value"
+  $lockNames = 'RunAsPPL', 'RunAsPPLBoot', 'LsaCfgFlags', 'DeviceGuard Locked', 'HVCI Locked'
+  if ($Name -notin $lockNames) { return $text }
+  if ($Value -eq 1) { return "$text (UEFI lock: cannot be undone through the registry)" }
+  if ($Value -eq 2) { return "$text (without UEFI lock)" }
+  return $text
+}
+
+function Set-CredentialValue {
+  # One registry change: confirmed, written, read back, with the previous value recorded.
+  param($RunState, [string]$Path, [string]$Name, [int]$Value, [string]$Label)
+  if (-not $Label) { $Label = $Name }
+  if (-not $RunState.DecisionContext.ShouldProcess($Path, (Get-CredentialActionText -Name $Label -Value $Value))) {
+    $RunState.result.Warnings += "Not changed (not confirmed or -WhatIf): $Label"
+    return
+  }
+  $previous = Get-RegDwordOrNull -Path $Path -Name $Name
+  $written = Set-RegDword -Path $Path -Name $Name -Value $Value -ErrorAction SilentlyContinue
+  $now = Get-RegDwordOrNull -Path $Path -Name $Name
+  if (-not $written -or $null -eq $now -or $now -ne $Value) {
+    $RunState.writeFailed = $true
+    Add-Finding -FindingList $script:Findings -Code 'CRED-WriteFailed' -Severity 'High' -Message "$Label could not be set to $Value."
+    return
+  }
+  $was = if ($null -eq $previous) { 'not set' } else { "$previous" }
+  $RunState.result.RemediationActions += ("Set {0}={1} (was {2})" -f $Label, $Value, $was)
+  $RunState.result.PreviousValues += [pscustomobject]@{ Path = $Path; Name = $Name; Previous = $previous; New = $Value }
+  $RunState.result.RebootRequired = $true
+}
+
 function Set-CredentialLsaProtection {
   param($RunState)
-  # LSASS PPL
-  if ($RunState.result.Lsa_RunAsPPL -ne [int]$RunState.cfg.Baseline_LsaPpl_RunAsPPL) {
-    if ($RunState.DecisionContext.ShouldProcess($RunState.lsaKey, "Set RunAsPPL=$([int]$RunState.cfg.Baseline_LsaPpl_RunAsPPL)")) {
-      if (Set-RegDword -Path $RunState.lsaKey -Name 'RunAsPPL' -Value ([int]$RunState.cfg.Baseline_LsaPpl_RunAsPPL)) {
-        $RunState.result.RemediationActions += ("Set RunAsPPL={0}" -f [int]$RunState.cfg.Baseline_LsaPpl_RunAsPPL)
-        $RunState.result.RebootRequired = $true
-      }
-    }
-  }
-  if ($RunState.result.Lsa_RunAsPPLBoot -ne [int]$RunState.cfg.Baseline_LsaPpl_RunAsPPLBoot) {
-    if ($RunState.DecisionContext.ShouldProcess($RunState.lsaKey, "Set RunAsPPLBoot=$([int]$RunState.cfg.Baseline_LsaPpl_RunAsPPLBoot)")) {
-      if (Set-RegDword -Path $RunState.lsaKey -Name 'RunAsPPLBoot' -Value ([int]$RunState.cfg.Baseline_LsaPpl_RunAsPPLBoot)) {
-        $RunState.result.RemediationActions += ("Set RunAsPPLBoot={0}" -f [int]$RunState.cfg.Baseline_LsaPpl_RunAsPPLBoot)
-        $RunState.result.RebootRequired = $true
-      }
-    }
-  }
+  Set-CredentialLsaValue -RunState $RunState -Name 'RunAsPPL' -Current $RunState.result.Lsa_RunAsPPL
+  Set-CredentialLsaValue -RunState $RunState -Name 'RunAsPPLBoot' -Current $RunState.result.Lsa_RunAsPPLBoot
+}
 
-
+function Set-CredentialLsaValue {
+  param($RunState, [string]$Name, $Current)
+  $key = "Baseline_LsaPpl_$Name"
+  $desired = [int]$RunState.cfg[$key]
+  # 1 (UEFI lock) and 2 (no lock) both mean on. Only a value from the configuration file turns one into the other.
+  if (-not $RunState.explicit.ContainsKey($key) -and $Current -in 1, 2) { return }
+  if ([int]$Current -eq $desired) { return }
+  if (-not $RunState.explicit.ContainsKey($key) -and [int]$RunState.result.OsBuildNumber -lt 22621) {
+    $RunState.result.Warnings += "$Name not set: before build 22621 LSA protection needs the UEFI lock. Set $key = 1 in the configuration to accept it."
+    return
+  }
+  Set-CredentialValue -RunState $RunState -Path $RunState.lsaKey -Name $Name -Value $desired
 }
 
 function Set-CredentialVbsEnable {
   param($RunState)
-  # VBS
-  if ($RunState.result.Dg_EnableVbs -ne [int]$RunState.cfg.Baseline_Vbs_EnableVbs) {
-    if ($RunState.DecisionContext.ShouldProcess($RunState.dgRoot, "Set EnableVirtualizationBasedSecurity=$([int]$RunState.cfg.Baseline_Vbs_EnableVbs)")) {
-      if (Set-RegDword -Path $RunState.dgRoot -Name 'EnableVirtualizationBasedSecurity' -Value ([int]$RunState.cfg.Baseline_Vbs_EnableVbs)) {
-        $RunState.result.RemediationActions += ("Set EnableVirtualizationBasedSecurity={0}" -f [int]$RunState.cfg.Baseline_Vbs_EnableVbs)
-        $RunState.result.RebootRequired = $true
-      }
-    }
+  $desired = [int]$RunState.cfg.Baseline_Vbs_EnableVbs
+  if ([int]$RunState.result.Dg_EnableVbs -ne $desired) {
+    Set-CredentialValue -RunState $RunState -Path $RunState.dgRoot -Name 'EnableVirtualizationBasedSecurity' -Value $desired
   }
-
 }
 
 function Set-CredentialPlatformSecurity {
   param($RunState)
-  if (($null -eq $RunState.result.Dg_RequirePlatformSec) -or ($RunState.result.Dg_RequirePlatformSec -eq 0) -or ($RunState.result.Dg_RequirePlatformSec -ne [int]$RunState.cfg.Baseline_Vbs_RequirePlatformSecurityFeatures)) {
-    if ($RunState.DecisionContext.ShouldProcess($RunState.dgRoot, "Set RequirePlatformSecurityFeatures=$([int]$RunState.cfg.Baseline_Vbs_RequirePlatformSecurityFeatures)")) {
-      if (Set-RegDword -Path $RunState.dgRoot -Name 'RequirePlatformSecurityFeatures' -Value ([int]$RunState.cfg.Baseline_Vbs_RequirePlatformSecurityFeatures)) {
-        $RunState.result.RemediationActions += ("Set RequirePlatformSecurityFeatures={0}" -f [int]$RunState.cfg.Baseline_Vbs_RequirePlatformSecurityFeatures)
-        $RunState.result.RebootRequired = $true
-      }
-    }
+  $desired = [int]$RunState.cfg.Baseline_Vbs_RequirePlatformSecurityFeatures
+  if ([int]$RunState.result.Dg_RequirePlatformSec -ne $desired) {
+    Set-CredentialValue -RunState $RunState -Path $RunState.dgRoot -Name 'RequirePlatformSecurityFeatures' -Value $desired
   }
-
 }
 
 function Set-CredentialVbsLock {
   param($RunState)
-  if (($null -eq $RunState.result.Dg_Locked) -or ($RunState.result.Dg_Locked -ne [int]$RunState.cfg.Baseline_Vbs_Locked)) {
-    # Do not downgrade from UEFI lock (Locked=1) to a less secure value
-    if ($RunState.result.Dg_Locked -ne 1 -or [int]$RunState.cfg.Baseline_Vbs_Locked -eq 1) {
-      if ($RunState.DecisionContext.ShouldProcess($RunState.dgRoot, "Set DeviceGuard Locked=$([int]$RunState.cfg.Baseline_Vbs_Locked)")) {
-        if (Set-RegDword -Path $RunState.dgRoot -Name 'Locked' -Value ([int]$RunState.cfg.Baseline_Vbs_Locked)) {
-          $RunState.result.RemediationActions += ("Set DeviceGuard Locked={0}" -f [int]$RunState.cfg.Baseline_Vbs_Locked)
-          $RunState.result.RebootRequired = $true
-        }
-      }
-    }
+  $desired = [int]$RunState.cfg.Baseline_Vbs_Locked
+  # An existing UEFI lock (1) is never downgraded.
+  if ([int]$RunState.result.Dg_Locked -ne $desired -and $RunState.result.Dg_Locked -ne 1) {
+    Set-CredentialValue -RunState $RunState -Path $RunState.dgRoot -Name 'Locked' -Value $desired -Label 'DeviceGuard Locked'
   }
-
-
 }
 
 function Set-CredentialGuardFlags {
   param($RunState)
-  # Credential Guard (LsaCfgFlags 1/2)
-  if ($RunState.result.Lsa_LsaCfgFlags -notin 1, 2) {
-    if ($RunState.DecisionContext.ShouldProcess($RunState.lsaKey, "Set LsaCfgFlags=$([int]$RunState.cfg.Baseline_CredentialGuard_LsaCfgFlags)")) {
-      if (Set-RegDword -Path $RunState.lsaKey -Name 'LsaCfgFlags' -Value ([int]$RunState.cfg.Baseline_CredentialGuard_LsaCfgFlags)) {
-        $RunState.result.RemediationActions += ("Set LsaCfgFlags={0}" -f [int]$RunState.cfg.Baseline_CredentialGuard_LsaCfgFlags)
-        $RunState.result.RebootRequired = $true
-      }
-    }
+  $desired = [int]$RunState.cfg.Baseline_CredentialGuard_LsaCfgFlags
+  $explicit = $RunState.explicit.ContainsKey('Baseline_CredentialGuard_LsaCfgFlags')
+  if (-not $explicit -and $RunState.result.Lsa_LsaCfgFlags -in 1, 2) { return }
+  if ([int]$RunState.result.Lsa_LsaCfgFlags -ne $desired) {
+    Set-CredentialValue -RunState $RunState -Path $RunState.lsaKey -Name 'LsaCfgFlags' -Value $desired
   }
-
-
 }
 
 function Set-CredentialHvciEnable {
   param($RunState)
-  # HVCI
-  if ($RunState.result.Hvci_Enabled -ne [int]$RunState.cfg.Baseline_Hvci_Enabled) {
-    if ($RunState.DecisionContext.ShouldProcess($RunState.scHVCI, "Set HVCI Enabled=$([int]$RunState.cfg.Baseline_Hvci_Enabled)")) {
-      if (Set-RegDword -Path $RunState.scHVCI -Name 'Enabled' -Value ([int]$RunState.cfg.Baseline_Hvci_Enabled)) {
-        $RunState.result.RemediationActions += ("Set HVCI Enabled={0}" -f [int]$RunState.cfg.Baseline_Hvci_Enabled)
-        $RunState.result.RebootRequired = $true
-      }
-    }
+  $desired = [int]$RunState.cfg.Baseline_Hvci_Enabled
+  if ([int]$RunState.result.Hvci_Enabled -ne $desired) {
+    Set-CredentialValue -RunState $RunState -Path $RunState.scHVCI -Name 'Enabled' -Value $desired -Label 'HVCI Enabled'
   }
-
 }
 
 function Set-CredentialHvciLock {
   param($RunState)
-  if (($null -eq $RunState.result.Hvci_Locked) -or ($RunState.result.Hvci_Locked -ne [int]$RunState.cfg.Baseline_Hvci_Locked)) {
-    # Do not downgrade from UEFI lock (Locked=1) to a less secure value
-    if ($RunState.result.Hvci_Locked -ne 1 -or [int]$RunState.cfg.Baseline_Hvci_Locked -eq 1) {
-      if ($RunState.DecisionContext.ShouldProcess($RunState.scHVCI, "Set HVCI Locked=$([int]$RunState.cfg.Baseline_Hvci_Locked)")) {
-        if (Set-RegDword -Path $RunState.scHVCI -Name 'Locked' -Value ([int]$RunState.cfg.Baseline_Hvci_Locked)) {
-          $RunState.result.RemediationActions += ("Set HVCI Locked={0}" -f [int]$RunState.cfg.Baseline_Hvci_Locked)
-          $RunState.result.RebootRequired = $true
-        }
-      }
-    }
+  $desired = [int]$RunState.cfg.Baseline_Hvci_Locked
+  if ([int]$RunState.result.Hvci_Locked -ne $desired -and $RunState.result.Hvci_Locked -ne 1) {
+    Set-CredentialValue -RunState $RunState -Path $RunState.scHVCI -Name 'Locked' -Value $desired -Label 'HVCI Locked'
   }
-
-
 }
 
 function Set-CredentialDriverBlocklist {
   param($RunState)
-  # Vulnerable Driver Blocklist
   if (-not $RunState.result.Ci_Blocklist_Active) {
-    if ($RunState.DecisionContext.ShouldProcess($RunState.ciCfg, "Set VulnerableDriverBlocklistEnable=$([int]$RunState.cfg.Baseline_Blocklist_Enable)")) {
-      if (Set-RegDword -Path $RunState.ciCfg -Name 'VulnerableDriverBlocklistEnable' -Value ([int]$RunState.cfg.Baseline_Blocklist_Enable)) {
-        $RunState.result.RemediationActions += ("Set VulnerableDriverBlocklistEnable={0}" -f [int]$RunState.cfg.Baseline_Blocklist_Enable)
-        $RunState.result.RebootRequired = $true
-      }
-    }
+    Set-CredentialValue -RunState $RunState -Path $RunState.ciCfg -Name 'VulnerableDriverBlocklistEnable' -Value ([int]$RunState.cfg.Baseline_Blocklist_Enable)
   }
-
 }
 
 function Invoke-CredentialRemediation {
   param($RunState)
   if ($RunState.canRemediate) {
-    $RunState.result.RemediationPerformed = $true
     Set-CredentialLsaProtection -RunState $RunState
     Set-CredentialVbsEnable -RunState $RunState
     Set-CredentialPlatformSecurity -RunState $RunState
@@ -145,5 +127,6 @@ function Invoke-CredentialRemediation {
     Set-CredentialHvciEnable -RunState $RunState
     Set-CredentialHvciLock -RunState $RunState
     Set-CredentialDriverBlocklist -RunState $RunState
+    $RunState.result.RemediationPerformed = $RunState.result.RemediationActions.Count -gt 0
   }
 }

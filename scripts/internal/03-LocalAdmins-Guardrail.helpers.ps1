@@ -6,59 +6,22 @@
   Preserves bounded allow-list loading, identity resolution, provider fallbacks, and result fields.
 #>
 
-function Try-ReadJsonFile {
-  [CmdletBinding()]
-  param([Parameter(Mandatory)] [string]$Path)
-
-  $read = Read-JsonFileWithStatus -Path $Path
-  if ($read.Meta.Status -in 'Unreadable', 'Invalid') {
-    Write-Verbose ("JSON read failed for '{0}': {1}" -f $Path, $read.Meta.Error)
-  }
-  return $read.Data
-}
-
 function Get-Config {
   [CmdletBinding()]
   param([string]$Path)
 
-  $cfg = $null
-  if ($Path) {
-    $cfg = Try-ReadJsonFile -Path $Path
-  }
-  if ($cfg) {
-    return $cfg
-  }
-  return $null
+  return Read-RequiredJsonFile -Path $Path
 }
 
 function Get-GuardrailAllowedEntries {
   param($Json)
-  if ($Json -and $Json.LocalAdmins -and $Json.LocalAdmins.Allowed) {
-    return $Json.LocalAdmins.Allowed
-  }
-  elseif ($Json -and $Json.Allowed) {
-    return $Json.Allowed
-  }
-}
-
-function Read-AllowListFromJson {
-  [CmdletBinding()]
-  param([object]$Json)
-
-  $all = New-Object System.Collections.Generic.List[string]
-
-  try {
-    foreach ($entry in @(Get-GuardrailAllowedEntries -Json $Json)) {
-      if ($null -ne $entry) {
-        [void]$all.Add($entry.ToString())
-      }
-    }
-  }
-  catch {
-    Write-Verbose ("Allow-list JSON parsing failed: {0}" -f $_.Exception.Message)
-  }
-
-  return $all.ToArray()
+  $section = $Json.PSObject.Properties['LocalAdmins']
+  $holder = if ($section -and $section.Value -and $section.Value.PSObject.Properties['Allowed']) { $section.Value } else { $Json }
+  $allowed = $holder.PSObject.Properties['Allowed']
+  if (-not $allowed) { throw 'Allow-list cannot be used: there is no "Allowed" list at the top level or under LocalAdmins.' }
+  $entries = @($allowed.Value)
+  if (@($entries | Where-Object { $_ -isnot [string] }).Count -gt 0) { throw 'Allow-list cannot be used: every entry of "Allowed" must be a string.' }
+  return $entries
 }
 
 function Read-AllowList {
@@ -68,28 +31,15 @@ function Read-AllowList {
     [string[]]$Extra
   )
 
-  $all = New-Object System.Collections.Generic.List[string]
-
+  $all = @()
   if ($AllowListPath) {
-    $j = Try-ReadJsonFile -Path $AllowListPath
-    if ($j) {
-      foreach ($x in (Read-AllowListFromJson -Json $j)) {
-        [void]$all.Add($x)
-      }
-    }
+    $all += @(Get-GuardrailAllowedEntries -Json (Read-RequiredJsonFile -Path $AllowListPath -Label 'Allow-list'))
   }
-
-  if ($Extra) {
-    foreach ($x in $Extra) {
-      if ($null -ne $x) {
-        [void]$all.Add($x.ToString())
-      }
-    }
-  }
+  $all += @($Extra | Where-Object { $null -ne $_ })
 
   # Return strings only
   return @(
-    $all.ToArray() |
+    $all |
       ForEach-Object { $_.Trim() } |
       Where-Object { $_ -ne '' } |
       Sort-Object -Unique
@@ -261,38 +211,44 @@ function Get-AdministratorsGroupMembers {
     $grp = [ADSI]"WinNT://$env:COMPUTERNAME/$GroupName,group"
     $grp.Invoke("Members") | ForEach-Object {
       $path = $_.GetType().InvokeMember("ADsPath", 'GetProperty', $null, $_, $null)
-      $name = $path -replace '^WinNT://', '' -replace '/', '\'
-
-      $sid = $null
-      try {
-        $nt = New-Object System.Security.Principal.NTAccount($name)
-        $sid = ($nt.Translate([System.Security.Principal.SecurityIdentifier])).Value
-      }
-      catch {
-        Write-Verbose ("ADSI member SID translation failed for '{0}': {1}" -f $name, $_.Exception.Message)
-      }
-
-      $src =
-      if ($name -match '^AzureAD\\') {
-        'Microsoft Entra group'
-      }
-      elseif ($name -match '^MicrosoftAccount\\') {
-        'Microsoft Account'
-      }
-      elseif ($name -match "^[^\\]+\\") {
-        'Active Directory'
-      }
-      else {
-        'Local'
-      }
-
-      ConvertTo-AdminMemberRecord -RawMember ([pscustomobject]@{
-          Name = $name
-          ObjectClass = 'UserOrGroup'
-          PrincipalSource = $src
-          SID = $sid
-        }) -GroupName $GroupName -Provider 'ADSI'
+      ConvertTo-AdminMemberRecord -RawMember (ConvertFrom-GuardrailAdsiMember -Path $path -Sid (Get-GuardrailAdsiSid -Member $_)) `
+        -GroupName $GroupName -Provider 'ADSI'
     }
+  }
+}
+
+function Get-GuardrailAdsiSid {
+  param($Member)
+  try {
+    $bytes = $Member.GetType().InvokeMember('objectSid', 'GetProperty', $null, $Member, $null)
+    return (New-Object System.Security.Principal.SecurityIdentifier($bytes, 0)).Value
+  }
+  catch {
+    Write-Verbose ("ADSI member objectSid read failed: {0}" -f $_.Exception.Message)
+  }
+  return $null
+}
+
+function Get-GuardrailAdsiSource {
+  param([string[]]$Parts)
+  if ($Parts[0] -eq 'AzureAD') { return 'Microsoft Entra group' }
+  if ($Parts[0] -eq 'MicrosoftAccount') { return 'Microsoft Account' }
+  # An entry without a name (orphaned SID) cannot be placed, so it is protected like a domain member.
+  if ($Parts.Count -lt 2) { return 'Unknown' }
+  if ($Parts[-2] -eq $env:COMPUTERNAME) { return 'Local' }
+  return 'Active Directory'
+}
+
+function ConvertFrom-GuardrailAdsiMember {
+  param([Parameter(Mandatory)][string]$Path, [string]$Sid)
+  # On a domain member the path is DOMAIN/COMPUTER/name, so the account's authority is the second to last part.
+  $parts = @(($Path -replace '^WinNT://', '') -split '/')
+  if (-not $Sid -and $parts[-1] -match '^S-\d(-\d+)+$') { $Sid = $parts[-1] }
+  return [pscustomobject]@{
+    Name = @($parts | Select-Object -Last 2) -join '\'
+    ObjectClass = 'UserOrGroup'
+    PrincipalSource = Get-GuardrailAdsiSource -Parts $parts
+    SID = $Sid
   }
 }
 
@@ -300,19 +256,12 @@ function Is-DomainLikePrincipal {
   [CmdletBinding()]
   param([Parameter(Mandatory)] $MemberRecord)
 
-  # PrincipalSource may be blank on older OS; treat blank as domain-like (fail-safe).
-  $src = [string]$MemberRecord.PrincipalSource
-  if ([string]::IsNullOrWhiteSpace($src)) {
+  # Only a member that Windows itself calls Local is a local account. Everything else (Active Directory,
+  # Entra ID, Microsoft account, Unknown, no value) stays unless -AllowDomainRemediation is given.
+  if ([string]$MemberRecord.SID -like 'S-1-12-1-*') {
     return $true
   }
-
-  return ($src -in @(
-      'Active Directory',
-      'Microsoft Entra group',
-      'Microsoft Account',
-      'ActiveDirectory',
-      'MicrosoftAccount'
-    ))
+  return ([string]$MemberRecord.PrincipalSource).Trim() -ne 'Local'
 }
 
 function Get-GuardrailResult {
@@ -361,3 +310,4 @@ function Get-GuardrailResult {
 }
 
 . (Join-Path $PSScriptRoot '03-LocalAdmins-Guardrail.runtime.ps1')
+. (Join-Path $PSScriptRoot '03-LocalAdmins-Guardrail.findings.ps1')

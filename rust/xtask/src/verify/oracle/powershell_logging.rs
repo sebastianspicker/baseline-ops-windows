@@ -12,30 +12,18 @@ pub(super) fn verify_behavior(case: &Value) -> Result<()> {
     let result = plan_observed(
         "v3.powershell.logging",
         &case["desired"],
-        &case["observation"],
+        &serde_json::json!({"observation": case["observation"]}),
     );
     if outcome == "rejected" {
-        return verify_rejection(expected, &result);
+        if expected["normalized_mutations"] != serde_json::json!([]) {
+            bail!("PowerShell Logging rejection must propose no change");
+        }
+        return super::verify_rejection(expected, &result);
     }
     let SemanticPlan::PowerShellLogging(plan) = result.map_err(anyhow::Error::msg)? else {
         bail!("Rust returned the wrong PowerShell Logging plan variant");
     };
     verify_plan(expected, outcome, &plan)
-}
-
-fn verify_rejection(
-    expected: &Value,
-    result: &std::result::Result<SemanticPlan, String>,
-) -> Result<()> {
-    if result.is_ok() {
-        bail!("PowerShell Logging input expected to be rejected was accepted");
-    }
-    if expected["intentional_safe_parity_difference"].is_null()
-        || expected["normalized_mutations"] != serde_json::json!([])
-    {
-        bail!("PowerShell Logging rejection difference is not evidenced");
-    }
-    Ok(())
 }
 
 fn verify_plan(expected: &Value, outcome: &str, plan: &PowerShellLoggingPlan) -> Result<()> {
@@ -71,13 +59,10 @@ fn normalized_mutation(mutation: &PowerShellLoggingMutation) -> Value {
             "type": "string",
             "value": value,
         }),
-        PowerShellLoggingMutation::ReplaceModuleNames { values } => serde_json::json!({
+        PowerShellLoggingMutation::ReplaceModuleNames { names } => serde_json::json!({
             "field": "module_names",
-            "type": "numbered_strings",
-            "value": values.iter().map(|(name, value)| serde_json::json!({
-                "name": name,
-                "value": value,
-            })).collect::<Vec<_>>(),
+            "type": "value_names",
+            "value": names,
         }),
     }
 }

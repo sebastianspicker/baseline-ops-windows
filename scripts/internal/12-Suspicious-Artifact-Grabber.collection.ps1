@@ -6,17 +6,27 @@
   Preserves protected evidence paths, bounded observations, trigger decisions, and artifact proof ordering within this capability.
 #>
 
+function Add-ArtifactCollectorResult {
+  param($RunState, $Result)
+  foreach ($message in $Result.Errors) {
+    [void]$RunState.errors.Add($message)
+  }
+  foreach ($note in @($Result.Notes | Where-Object { $_ })) {
+    $RunState.summary.Notes += $note
+  }
+  foreach ($source in @($Result.Unreadable | Where-Object { $_ })) {
+    $RunState.summary.Notes += $source
+    [void](Add-Finding -FindingList $script:Findings -Code 'Grabber-SourceUnreadable' -Severity 'Medium' -Message "Could not be checked: $source")
+  }
+}
+
 function Collect-ArtifactProcesses {
   param($RunState)
   # Processes
   $RunState.pDir = Join-Path $RunState.work 'process'
   $pRes = Collect-Processes -outDir $RunState.pDir -cat $RunState.cat -hashAll:$RunState.HashAllProcesses
   $RunState.summary.Counts.Processes = Safe-ToInt $pRes.Counts.Count 0
-  if ($pRes.Errors.Count -gt 0) {
-    $pRes.Errors | ForEach-Object { [void]$RunState.errors.Add($_) }
-  }
-
-
+  Add-ArtifactCollectorResult -RunState $RunState -Result $pRes
 }
 
 function Collect-ArtifactNetwork {
@@ -25,14 +35,7 @@ function Collect-ArtifactNetwork {
   $nDir = Join-Path $RunState.work 'network'
   $nRes = Collect-Network -outDir $nDir
   $RunState.summary.Counts.Network = $nRes.Counts
-  if ($nRes.Errors.Count -gt 0) {
-    $nRes.Errors | ForEach-Object { [void]$RunState.errors.Add($_) }
-  }
-  if ($nRes.Notes.Count -gt 0) {
-    $RunState.summary.Notes += @($nRes.Notes)
-  }
-
-
+  Add-ArtifactCollectorResult -RunState $RunState -Result $nRes
 }
 
 function Collect-ArtifactTasks {
@@ -41,14 +44,10 @@ function Collect-ArtifactTasks {
   $tDir = Join-Path $RunState.work 'tasks'
   $tRes = Collect-Tasks -outDir $tDir -cat $RunState.cat
   $RunState.summary.Counts.Tasks = $tRes.Counts
-  if ($tRes.Errors.Count -gt 0) {
-    $tRes.Errors | ForEach-Object { [void]$RunState.errors.Add($_) }
-  }
+  Add-ArtifactCollectorResult -RunState $RunState -Result $tRes
   if ((Safe-ToInt $tRes.Counts.Suspicious 0) -gt 0) {
     $RunState.hasFindings = $true
   }
-
-
 }
 
 function Collect-ArtifactWmi {
@@ -57,16 +56,11 @@ function Collect-ArtifactWmi {
   $wDir = Join-Path $RunState.work 'wmi'
   $wRes = Collect-WmiPersistence -outDir $wDir
   $RunState.summary.Counts.WMI = $wRes.Counts
-  if ($wRes.Errors.Count -gt 0) {
-    $wRes.Errors | ForEach-Object { [void]$RunState.errors.Add($_) }
-  }
-
-  $wmiTotal = (Safe-ToInt $wRes.Counts.Filters 0) + (Safe-ToInt $wRes.Counts.Bindings 0) + (Safe-ToInt $wRes.Counts.Cmd 0) + (Safe-ToInt $wRes.Counts.ActiveScript 0) + (Safe-ToInt $wRes.Counts.NTEventLog 0) + (Safe-ToInt $wRes.Counts.LogFile 0)
-  if ($wmiTotal -gt 0) {
+  Add-ArtifactCollectorResult -RunState $RunState -Result $wRes
+  foreach ($entry in @($wRes.Entries | Where-Object { $_ })) {
+    [void](Add-Finding -FindingList $script:Findings -Code 'Grabber-WmiPersistence' -Severity 'Medium' -Message "WMI persistence entry: $entry")
     $RunState.hasFindings = $true
   }
-
-
 }
 
 function Collect-ArtifactAutoruns {
@@ -75,11 +69,7 @@ function Collect-ArtifactAutoruns {
   $aDir = Join-Path $RunState.work 'autoruns'
   $aRes = Export-Autoruns -outDir $aDir
   $RunState.summary.Counts.Autoruns = $aRes.Counts
-  if ($aRes.Errors.Count -gt 0) {
-    $aRes.Errors | ForEach-Object { [void]$RunState.errors.Add($_) }
-  }
-
-
+  Add-ArtifactCollectorResult -RunState $RunState -Result $aRes
 }
 
 function Collect-ArtifactSamples {
@@ -114,6 +104,17 @@ function Collect-ArtifactSamples {
 
 }
 
+function Add-ArtifactSampleRefusal {
+  param($RunState, [string]$Path, [string]$Reason)
+  # The size limits are policy; anything else is a failed copy.
+  if ($Reason -in 'file-too-large', 'quota-exceeded') {
+    $RunState.summary.Notes += "sample left out ($Reason): $Path"
+  }
+  else {
+    [void]$RunState.errors.Add("sample copy failed for ${Path}: $Reason")
+  }
+}
+
 function Add-ArtifactSample {
   param($RunState, $Row)
   $path = [string]$row.Path
@@ -143,6 +144,10 @@ function Add-ArtifactSample {
         Sha256 = $sha
         Evidence = $dstOrWhy
       })
+  }
+
+  else {
+    Add-ArtifactSampleRefusal -RunState $RunState -Path $path -Reason $dstOrWhy
   }
 
   $RunState.summary.Samples += [pscustomobject]@{

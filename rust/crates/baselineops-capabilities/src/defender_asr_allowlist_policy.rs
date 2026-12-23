@@ -32,6 +32,9 @@ pub struct AsrRuleActionCounts {
     pub audit: u32,
     /// Rules configured to warn (`6`).
     pub warn: u32,
+    /// Rules left not configured (`5`).
+    #[serde(default)]
+    pub not_configured: u32,
     /// Values outside the fixed supported subset.
     pub unsupported: u32,
 }
@@ -43,6 +46,7 @@ impl AsrRuleActionCounts {
             0 => self.disabled += 1,
             1 => self.block += 1,
             2 => self.audit += 1,
+            5 => self.not_configured += 1,
             6 => self.warn += 1,
             _ => self.unsupported += 1,
         }
@@ -51,7 +55,7 @@ impl AsrRuleActionCounts {
     /// Returns the number of action values represented by this fixed subset.
     #[must_use]
     pub const fn total(&self) -> u32 {
-        self.disabled + self.block + self.audit + self.warn + self.unsupported
+        self.disabled + self.block + self.audit + self.warn + self.not_configured + self.unsupported
     }
 }
 
@@ -100,8 +104,8 @@ pub fn evaluate_defender_asr_allowlist(
     evaluate_rule_actions(&observation.asr_rule_actions, &mut findings);
     findings.push(finding(
         "ASR-Allowlist-CoverageExcluded",
-        FindingStatus::Warning,
-        Severity::Low,
+        FindingStatus::Info,
+        Severity::Info,
         "Only fixed Defender WMI aggregate metadata is observed; this is not a legacy-oracle or Windows VM parity claim.",
     ));
     DefenderAsrAllowlistAudit {
@@ -149,7 +153,7 @@ fn evaluate_rule_actions(
         incomplete("ASR-RuleActions-EvidenceIncomplete", value, findings);
         return;
     };
-    if counts.total() == 0 {
+    if counts.total() == counts.not_configured {
         findings.push(finding(
             "ASR-RuleActions-NotConfigured",
             FindingStatus::Warning,
@@ -290,6 +294,27 @@ mod tests {
                 .exclusions
                 .iter()
                 .any(|item| item.contains("Defender exclusion paths, extensions, processes"))
+        );
+    }
+
+    #[test]
+    fn not_configured_action_is_not_an_unsupported_value() {
+        let mut counts = AsrRuleActionCounts::default();
+        counts.record(1);
+        counts.record(5);
+        assert_eq!((counts.not_configured, counts.unsupported), (1, 0));
+        let audit = evaluate_defender_asr_allowlist(
+            DefenderAsrAllowlistObservation {
+                asr_only_exclusion_count: Observation::Present(0),
+                asr_rule_actions: Observation::Present(counts),
+            },
+            &DefenderAsrAllowlistPolicy {},
+        );
+        assert!(
+            audit
+                .findings
+                .iter()
+                .all(|finding| finding.status == FindingStatus::Info)
         );
     }
 

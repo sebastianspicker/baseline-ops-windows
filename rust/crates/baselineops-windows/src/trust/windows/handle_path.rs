@@ -7,8 +7,9 @@ use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_ATTRIBUTE_DIRECTORY,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, GetFileInformationByHandle,
-    GetFinalPathNameByHandleW, OPEN_EXISTING, READ_CONTROL,
+    FILE_FLAGS_AND_ATTRIBUTES, FILE_GENERIC_READ, FILE_LIST_DIRECTORY, FILE_NAME_NORMALIZED,
+    FILE_READ_ATTRIBUTES, FILE_SHARE_READ, GetFileInformationByHandle, GetFinalPathNameByHandleW,
+    OPEN_EXISTING, READ_CONTROL,
 };
 use windows::core::PCWSTR;
 
@@ -16,6 +17,37 @@ pub(super) struct OpenedPath {
     handle: PendingHandle,
     final_path: PathBuf,
     information: BY_HANDLE_FILE_INFORMATION,
+}
+
+/// What the retained handle must be able to do.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum OpenKind {
+    /// Identity and access list only. This does not stop anyone from changing the folder.
+    Directory,
+    /// Also blocks deletion, renaming, and new write handles. Only for the private run
+    /// folders: on a shared folder such as `C:\ProgramData` it would disturb other programs.
+    PrivateDirectory,
+    /// Reads the content, which the signature check needs. Windows applies share modes only
+    /// to handles with data access, so this also fails while a writer exists and blocks
+    /// later writes, renames, and deletion until the handle is dropped.
+    File,
+}
+
+impl OpenKind {
+    fn access(self) -> u32 {
+        match self {
+            Self::Directory => (FILE_READ_ATTRIBUTES | READ_CONTROL).0,
+            Self::PrivateDirectory => (FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | READ_CONTROL).0,
+            Self::File => FILE_GENERIC_READ.0,
+        }
+    }
+
+    fn flags(self) -> FILE_FLAGS_AND_ATTRIBUTES {
+        match self {
+            Self::File => FILE_FLAG_OPEN_REPARSE_POINT,
+            _ => FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+        }
+    }
 }
 
 struct PendingHandle(OwnedHandle);
@@ -41,7 +73,15 @@ impl OpenedPath {
 }
 
 pub(super) fn open_directory(path: &Path) -> Result<OpenedPath, PlatformError> {
-    let opened = open_no_reparse(path, true)?;
+    open_directory_as(path, OpenKind::Directory)
+}
+
+pub(super) fn open_private_directory(path: &Path) -> Result<OpenedPath, PlatformError> {
+    open_directory_as(path, OpenKind::PrivateDirectory)
+}
+
+fn open_directory_as(path: &Path, kind: OpenKind) -> Result<OpenedPath, PlatformError> {
+    let opened = open_no_reparse(path, kind)?;
     if opened.information().dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 == 0 {
         return Err(untrusted(path, "protected root is not a directory"));
     }
@@ -49,7 +89,7 @@ pub(super) fn open_directory(path: &Path) -> Result<OpenedPath, PlatformError> {
 }
 
 pub(super) fn open_regular_file(path: &Path) -> Result<OpenedPath, PlatformError> {
-    let opened = open_no_reparse(path, false)?;
+    let opened = open_no_reparse(path, OpenKind::File)?;
     let attributes = opened.information().dwFileAttributes;
     if attributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0 {
         return Err(untrusted(path, "protected executable is a directory"));
@@ -174,10 +214,10 @@ fn verify_executable_parent(
     ))
 }
 
-fn open_no_reparse(path: &Path, directory: bool) -> Result<OpenedPath, PlatformError> {
+fn open_no_reparse(path: &Path, kind: OpenKind) -> Result<OpenedPath, PlatformError> {
     reject_lexical_escape(path)?;
     reject_unc(path)?;
-    let handle = open_handle(path, directory)?;
+    let handle = open_handle(path, kind)?;
     let information = file_information(handle.raw())?;
     reject_reparse_path(path, &information)?;
     let final_path = final_path(handle.raw())?;
@@ -188,19 +228,16 @@ fn open_no_reparse(path: &Path, directory: bool) -> Result<OpenedPath, PlatformE
     })
 }
 
-fn open_handle(path: &Path, directory: bool) -> Result<PendingHandle, PlatformError> {
+fn open_handle(path: &Path, kind: OpenKind) -> Result<PendingHandle, PlatformError> {
     let wide = wide_path(path)?;
-    let flags = open_flags(directory);
     let handle = unsafe {
         CreateFileW(
             PCWSTR(wide.as_ptr()),
-            (FILE_READ_ATTRIBUTES | READ_CONTROL).0,
-            // Retained protected-install handles allow readers but deny later
-            // content replacement, rename, and deletion until the authority drops.
+            kind.access(),
             FILE_SHARE_READ,
             None,
             OPEN_EXISTING,
-            flags,
+            kind.flags(),
             None,
         )
     }
@@ -214,14 +251,6 @@ fn open_handle(path: &Path, directory: bool) -> Result<PendingHandle, PlatformEr
     }))
 }
 
-fn open_flags(directory: bool) -> windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES {
-    let mut flags = FILE_FLAG_OPEN_REPARSE_POINT;
-    if directory {
-        flags |= FILE_FLAG_BACKUP_SEMANTICS;
-    }
-    flags
-}
-
 fn reject_reparse_path(
     path: &Path,
     information: &BY_HANDLE_FILE_INFORMATION,
@@ -232,7 +261,9 @@ fn reject_reparse_path(
     Ok(())
 }
 
-fn file_information(handle: HANDLE) -> Result<BY_HANDLE_FILE_INFORMATION, PlatformError> {
+pub(super) fn file_information(
+    handle: HANDLE,
+) -> Result<BY_HANDLE_FILE_INFORMATION, PlatformError> {
     let mut information = MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::zeroed();
     unsafe { GetFileInformationByHandle(handle, information.as_mut_ptr()) }.map_err(|error| {
         PlatformError::TrustFailure(format!("could not read file identity: {error}"))
@@ -240,7 +271,7 @@ fn file_information(handle: HANDLE) -> Result<BY_HANDLE_FILE_INFORMATION, Platfo
     Ok(unsafe { information.assume_init() })
 }
 
-fn final_path(handle: HANDLE) -> Result<PathBuf, PlatformError> {
+pub(super) fn final_path(handle: HANDLE) -> Result<PathBuf, PlatformError> {
     let required = unsafe { GetFinalPathNameByHandleW(handle, &mut [], FILE_NAME_NORMALIZED) };
     if required == 0 {
         return Err(PlatformError::TrustFailure(
@@ -263,10 +294,11 @@ fn final_path(handle: HANDLE) -> Result<PathBuf, PlatformError> {
 fn path_is_within(candidate: &Path, root: &Path) -> bool {
     let candidate = candidate.as_os_str().to_string_lossy();
     let root = root.as_os_str().to_string_lossy();
-    if candidate.len() <= root.len() || !candidate[..root.len()].eq_ignore_ascii_case(&root) {
-        return false;
-    }
-    matches!(candidate.as_bytes().get(root.len()), Some(b'\\' | b'/'))
+    // `get` also covers a root length that falls inside a multi-byte character.
+    candidate
+        .get(..root.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(&root))
+        && matches!(candidate.as_bytes().get(root.len()), Some(b'\\' | b'/'))
 }
 
 fn paths_equal(left: &Path, right: &Path) -> bool {
@@ -290,7 +322,7 @@ fn reject_lexical_escape(path: &Path) -> Result<(), PlatformError> {
 }
 
 fn reject_unc(path: &Path) -> Result<(), PlatformError> {
-    if super::super::is_forbidden_protected_path_namespace(path) {
+    if super::super::is_network_or_device_path(path) {
         return Err(untrusted(
             path,
             "UNC and device protected-install paths are forbidden",
@@ -335,6 +367,32 @@ mod tests {
             Path::new(r"\\?\C:\Program Files\BaselineOps-old\worker.exe"),
             Path::new(r"\\?\C:\Program Files\BaselineOps")
         ));
+    }
+
+    #[test]
+    fn containment_accepts_any_character_at_the_root_length() {
+        assert!(!path_is_within(
+            Path::new(r"\\?\C:\Appsß\worker.exe"),
+            Path::new(r"\\?\C:\Apps1")
+        ));
+    }
+
+    #[test]
+    fn a_retained_file_blocks_writers_and_renames() {
+        let root = tempfile::tempdir().expect("root");
+        let path = root.path().join("artifact.bin");
+        std::fs::write(&path, b"content").expect("write");
+        let writer = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .expect("writer");
+        assert!(open_regular_file(&path).is_err(), "a writer still exists");
+        drop(writer);
+        let retained = open_regular_file(&path).expect("retained");
+        assert!(std::fs::OpenOptions::new().write(true).open(&path).is_err());
+        assert!(std::fs::rename(&path, root.path().join("moved.bin")).is_err());
+        drop(retained);
+        assert!(std::fs::OpenOptions::new().write(true).open(&path).is_ok());
     }
 
     #[test]

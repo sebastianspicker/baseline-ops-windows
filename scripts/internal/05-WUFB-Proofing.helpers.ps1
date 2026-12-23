@@ -12,7 +12,13 @@ function Get-REG {
     [Parameter(Mandatory)][string]$Path,
     [Parameter(Mandatory)][string]$Name
   )
-  try { (Get-ItemProperty -Path $Path -ErrorAction Stop).$Name } catch { $null }
+  # Only a missing key or value reads as $null; a refused query stops the run.
+  try { $item = Get-ItemProperty -Path $Path -ErrorAction Stop }
+  catch {
+    if ($_.CategoryInfo.Category -eq 'ObjectNotFound') { return $null }
+    throw
+  }
+  return (Get-OptionalProperty -Object $item -Name $Name)
 }
 
 function Set-WufbDword {
@@ -40,8 +46,10 @@ function Set-WufbDword {
 
   try {
     Ensure-RegistryKey -Path $Path
-    New-ItemProperty -Path $Path -Name $Name -PropertyType DWord -Value $Value -Force | Out-Null
-    return [pscustomobject]@{ Ok=$true; Changed=$true; Drift=$false; Message="Set $Path\$Name=$Value"; Path=$Path; Name=$Name; Current=$cur; Desired=$Value; Action='SetDword' }
+    New-ItemProperty -Path $Path -Name $Name -PropertyType DWord -Value $Value -Force -ErrorAction Stop | Out-Null
+    if ((Get-REG -Path $Path -Name $Name) -ne $Value) { throw 'the value reads back differently' }
+    $was = $(if ($null -eq $cur) { 'not set' } else { $cur })
+    return [pscustomobject]@{ Ok=$true; Changed=$true; Drift=$false; Message="Set $Path\$Name=$Value (was $was)"; Path=$Path; Name=$Name; Current=$cur; Desired=$Value; Action='SetDword' }
   } catch {
     return [pscustomobject]@{ Ok=$false; Changed=$false; Drift=$false; Message="Set $Path\$Name failed: $($_.Exception.Message)"; Path=$Path; Name=$Name; Current=$cur; Desired=$Value; Action='Error' }
   }
@@ -72,8 +80,10 @@ function Set-REGSZ {
 
   try {
     Ensure-RegistryKey -Path $Path
-    New-ItemProperty -Path $Path -Name $Name -PropertyType String -Value $Value -Force | Out-Null
-    return [pscustomobject]@{ Ok=$true; Changed=$true; Drift=$false; Message="Set $Path\$Name='$Value'"; Path=$Path; Name=$Name; Current=$cur; Desired=$Value; Action='SetString' }
+    New-ItemProperty -Path $Path -Name $Name -PropertyType String -Value $Value -Force -ErrorAction Stop | Out-Null
+    if ((Get-REG -Path $Path -Name $Name) -ne $Value) { throw 'the value reads back differently' }
+    $was = $(if ($null -eq $cur) { 'not set' } else { $cur })
+    return [pscustomobject]@{ Ok=$true; Changed=$true; Drift=$false; Message="Set $Path\$Name='$Value' (was $was)"; Path=$Path; Name=$Name; Current=$cur; Desired=$Value; Action='SetString' }
   } catch {
     return [pscustomobject]@{ Ok=$false; Changed=$false; Drift=$false; Message="Set $Path\$Name failed: $($_.Exception.Message)"; Path=$Path; Name=$Name; Current=$cur; Desired=$Value; Action='Error' }
   }
@@ -103,7 +113,8 @@ function Remove-REGValue {
 
   try {
     Remove-ItemProperty -Path $Path -Name $Name -Force -ErrorAction Stop
-    return [pscustomobject]@{ Ok=$true; Changed=$true; Drift=$false; Message="Removed $Path\$Name"; Path=$Path; Name=$Name; Current=$cur; Desired=$null; Action='RemoveValue' }
+    if ($null -ne (Get-REG -Path $Path -Name $Name)) { throw 'the value is still present' }
+    return [pscustomobject]@{ Ok=$true; Changed=$true; Drift=$false; Message="Removed $Path\$Name (was $cur)"; Path=$Path; Name=$Name; Current=$cur; Desired=$null; Action='RemoveValue' }
   } catch {
     return [pscustomobject]@{ Ok=$false; Changed=$false; Drift=$false; Message="Remove $Path\$Name failed: $($_.Exception.Message)"; Path=$Path; Name=$Name; Current=$cur; Desired=$null; Action='Error' }
   }
@@ -148,60 +159,92 @@ function Get-DefaultCatalog {
   }
 }
 
-function Read-WufbCatalogFile {
-  [CmdletBinding()]
-  param([string]$Path, [string]$SuccessNote, [string]$NotFoundNote, [string]$InvalidNote, $Default, [System.Collections.Generic.List[string]]$Notes)
-
-  if (-not (Test-Path -LiteralPath $Path)) {
-    $Notes.Add($NotFoundNote) | Out-Null
-    return $Default
-  }
-  try {
-    $catalog = Get-BoundedUtf8FileContent -Path $Path -MaximumBytes 1048576 | ConvertFrom-Json -ErrorAction Stop
-    $Notes.Add($SuccessNote) | Out-Null
-    return $catalog
-  }
-  catch {
-    $Notes.Add(($InvalidNote -f $_.Exception.Message)) | Out-Null
-    return $Default
-  }
-}
-
-function Get-WufbReferencedCatalogPath {
-  [CmdletBinding()]
-  param([string]$ConfigPath, [System.Collections.Generic.List[string]]$Notes)
-
-  if (-not $ConfigPath -or -not (Test-Path -LiteralPath $ConfigPath)) {
-    return [pscustomobject]@{ Path = $null; Invalid = $false }
-  }
-  try {
-    $config = Get-BoundedUtf8FileContent -Path $ConfigPath -MaximumBytes 1048576 | ConvertFrom-Json -ErrorAction Stop
-    $path = $(if ($config -and $config.WUfB -and $config.WUfB.CatalogPath) { [string]$config.WUfB.CatalogPath } else { $null })
-    return [pscustomobject]@{ Path = $path; Invalid = $false }
-  }
-  catch {
-    $Notes.Add(('ConfigPath JSON invalid. Using defaults. Error: {0}' -f $_.Exception.Message)) | Out-Null
-    return [pscustomobject]@{ Path = $null; Invalid = $true }
-  }
-}
-
 function Load-Catalog {
   [CmdletBinding()]
   param([string]$CatalogPath, [string]$ConfigPath, [System.Collections.Generic.List[string]]$Notes)
 
-  $default = Get-DefaultCatalog
-  if ($CatalogPath) {
-    return Read-WufbCatalogFile -Path $CatalogPath -SuccessNote 'Catalog loaded from CatalogPath.' `
-      -NotFoundNote 'CatalogPath not found. Using defaults.' -InvalidNote 'CatalogPath JSON invalid. Using defaults. Error: {0}' -Default $default -Notes $Notes
+  $catalog = Read-RequiredJsonFile -Path $CatalogPath -Label 'WUfB catalog'
+  if ($null -ne $catalog) { $Notes.Add('Catalog loaded from CatalogPath.'); return $catalog }
+  $catalog = Read-ConfiguredCatalog -ConfigPath $ConfigPath -Section 'WUfB'
+  if ($null -ne $catalog) { $Notes.Add('Catalog loaded from ConfigPath reference.'); return $catalog }
+  $Notes.Add('No catalog/config provided. Using defaults.')
+  return Get-DefaultCatalog
+}
+
+function Assert-WufbSetting {
+  # A value may be missing (the default applies), but never of another type or outside its range.
+  param($Section, [string]$Name, [type[]]$Type, [object[]]$Allowed)
+
+  $value = Get-OptionalProperty -Object $Section -Name $Name
+  if ($null -eq $value) { return }
+  if ($value.GetType() -notin $Type -or ($Allowed -and $value -notin $Allowed)) { throw "WUfB catalog value is not allowed: $Name = '$value'" }
+}
+
+function Add-WufbMissingProperty {
+  param($Object, [string[]]$Name)
+  foreach ($item in $Name) {
+    if (-not $Object.PSObject.Properties[$item]) { $Object | Add-Member -NotePropertyName $item -NotePropertyValue $null }
   }
-  $reference = Get-WufbReferencedCatalogPath -ConfigPath $ConfigPath -Notes $Notes
-  if ($reference.Invalid) { return $default }
-  if ($reference.Path) {
-    return Read-WufbCatalogFile -Path $reference.Path -SuccessNote 'Catalog loaded from ConfigPath reference.' `
-      -NotFoundNote 'Referenced catalog path not found. Using defaults.' -InvalidNote 'Referenced catalog JSON invalid. Using defaults. Error: {0}' -Default $default -Notes $Notes
+}
+
+function Get-WufbSection {
+  param($Catalog, [string]$Name, [switch]$Required)
+  $section = Get-OptionalProperty -Object $Catalog -Name $Name
+  if ($null -eq $section -and $Required) { throw "WUfB catalog section is missing: $Name" }
+  if ($null -ne $section -and $section -isnot [System.Management.Automation.PSCustomObject]) { throw "WUfB catalog section is not an object: $Name" }
+  return $section
+}
+
+function Assert-WufbUpdateSource {
+  param($Catalog)
+  $source = Get-OptionalProperty -Object $Catalog -Name 'UpdateSource'
+  if ($source -isnot [string] -or $source -notin @('WUfB', 'WSUS')) { throw "WUfB catalog value is not allowed: UpdateSource = '$source' (expected WUfB or WSUS)" }
+  if ($source -ne 'WSUS') { return }
+  $wsus = Get-WufbSection -Catalog $Catalog -Name 'WSUS' -Required
+  Add-WufbMissingProperty -Object $wsus -Name 'WUServer', 'WUStatusServer'
+  foreach ($name in @('WUServer', 'WUStatusServer')) {
+    $server = Get-OptionalProperty -Object $wsus -Name $name
+    if ($server -isnot [string] -or [string]::IsNullOrWhiteSpace($server)) { throw "UpdateSource=WSUS but WSUS.$name is empty." }
   }
-  $Notes.Add('No catalog/config provided. Using defaults.') | Out-Null
-  return $default
+}
+
+function Assert-WufbTargetRelease {
+  param($Catalog)
+  $release = Get-WufbSection -Catalog $Catalog -Name 'TargetRelease' -Required
+  Add-WufbMissingProperty -Object $release -Name 'Enable', 'ProductVersion', 'TargetReleaseVersionInfo'
+  Assert-WufbSetting -Section $release -Name 'Enable' -Type ([bool])
+  if ($release.Enable -and ([string]::IsNullOrWhiteSpace([string]$release.ProductVersion) -or [string]::IsNullOrWhiteSpace([string]$release.TargetReleaseVersionInfo))) {
+    throw 'TargetRelease enabled but ProductVersion/TargetReleaseVersionInfo is missing.'
+  }
+}
+
+function Assert-WufbOptionalSection {
+  param($Catalog)
+  Add-WufbMissingProperty -Object $Catalog -Name 'DeliveryOptimization', 'ActiveHours', 'Proof'
+  $optimization = Get-WufbSection -Catalog $Catalog -Name 'DeliveryOptimization'
+  if ($optimization) {
+    Add-WufbMissingProperty -Object $optimization -Name 'DownloadMode'
+    Assert-WufbSetting -Section $optimization -Name 'DownloadMode' -Type ([int], [long]) -Allowed 0, 1, 2, 3, 99, 100
+  }
+  $hours = Get-WufbSection -Catalog $Catalog -Name 'ActiveHours'
+  if (-not $hours) { return }
+  Add-WufbMissingProperty -Object $hours -Name 'Enable', 'Start', 'End'
+  Assert-WufbSetting -Section $hours -Name 'Enable' -Type ([bool])
+  foreach ($name in @('Start', 'End')) { Assert-WufbSetting -Section $hours -Name $name -Type ([int], [long]) -Allowed (0..23) }
+}
+
+function Assert-WufbCatalog {
+  # The whole catalog is checked before the first change.
+  param([Parameter(Mandatory)]$Catalog)
+
+  Add-WufbMissingProperty -Object $Catalog -Name 'UpdateSource'
+  Assert-WufbUpdateSource -Catalog $Catalog
+  $deferrals = Get-WufbSection -Catalog $Catalog -Name 'Deferrals' -Required
+  Add-WufbMissingProperty -Object $deferrals -Name 'FeatureDays', 'QualityDays'
+  Assert-WufbSetting -Section $deferrals -Name 'FeatureDays' -Type ([int], [long]) -Allowed (0..365)
+  Assert-WufbSetting -Section $deferrals -Name 'QualityDays' -Type ([int], [long]) -Allowed (0..35)
+  Assert-WufbTargetRelease -Catalog $Catalog
+  Assert-WufbOptionalSection -Catalog $Catalog
 }
 
 function Get-OsEvidence {
@@ -212,10 +255,10 @@ function Get-OsEvidence {
   $osProps = Get-ItemProperty -Path $osKey -ErrorAction SilentlyContinue
 
   return @{
-    Product        = $osProps.ProductName
-    DisplayVersion = $osProps.DisplayVersion
-    Build          = $osProps.CurrentBuild
-    UBR            = $osProps.UBR
+    Product        = Get-OptionalProperty -Object $osProps -Name 'ProductName'
+    DisplayVersion = Get-OptionalProperty -Object $osProps -Name 'DisplayVersion'
+    Build          = Get-OptionalProperty -Object $osProps -Name 'CurrentBuild'
+    UBR            = Get-OptionalProperty -Object $osProps -Name 'UBR'
   }
 }
 

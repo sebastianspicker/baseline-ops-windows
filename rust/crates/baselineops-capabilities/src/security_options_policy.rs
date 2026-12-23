@@ -113,10 +113,10 @@ impl LmCompatibilityLevel {
 pub enum AnonymousRestriction {
     /// Do not add a registry restriction.
     None,
-    /// Do not permit anonymous SAM account enumeration.
-    #[default]
-    NoAnonymousSam,
     /// Do not permit anonymous SAM account or share enumeration.
+    // SAM accounts alone are `restrict_anonymous_sam`; the former name stays accepted.
+    #[default]
+    #[serde(alias = "no_anonymous_sam")]
     NoAnonymousSamOrShares,
 }
 
@@ -124,8 +124,7 @@ impl AnonymousRestriction {
     const fn dword(self) -> u32 {
         match self {
             Self::None => 0,
-            Self::NoAnonymousSam => 1,
-            Self::NoAnonymousSamOrShares => 2,
+            Self::NoAnonymousSamOrShares => 1,
         }
     }
 }
@@ -154,14 +153,14 @@ impl Default for SecurityOptionsPolicy {
             enable_lua: Enabled::Enabled,
             lm_compatibility_level: LmCompatibilityLevel::SendNtlmV2Only,
             no_lm_hash: Enabled::Enabled,
-            restrict_anonymous: AnonymousRestriction::NoAnonymousSam,
+            restrict_anonymous: AnonymousRestriction::NoAnonymousSamOrShares,
             restrict_anonymous_sam: Enabled::Enabled,
             limit_blank_password_use: Enabled::Enabled,
         }
     }
 }
 
-/// One fixed field whose observed DWORD differs from the typed desired value.
+/// One fixed field whose observed DWORD is weaker than the typed desired value.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub struct SecurityOptionsDrift {
@@ -258,11 +257,11 @@ fn field_outcome(
     evidence: &SecurityOptionEvidence,
 ) -> (&'static str, FindingStatus, Severity, String, bool) {
     match evidence {
-        SecurityOptionEvidence::Present(actual) if *actual == wanted => (
+        SecurityOptionEvidence::Present(actual) if satisfies(field, *actual, wanted) => (
             "SECOPT-Compliant",
             FindingStatus::Pass,
             Severity::Low,
-            format!("{field:?} matches its fixed desired value {wanted}."),
+            format!("{field:?} is {actual}, at least the desired {wanted}."),
             false,
         ),
         SecurityOptionEvidence::Present(actual) => (
@@ -296,6 +295,16 @@ fn field_outcome(
     }
 }
 
+/// Higher documented values are stricter, so they are never planned down.
+fn satisfies(field: SecurityOptionsField, actual: u32, wanted: u32) -> bool {
+    let highest = match field {
+        SecurityOptionsField::LmCompatibilityLevel => 5,
+        SecurityOptionsField::RestrictAnonymous => 2,
+        _ => 1,
+    };
+    (wanted..=highest).contains(&actual)
+}
+
 /// Build a non-mutating plan from finite desired state and fixed evidence.
 #[must_use]
 pub fn build_security_options_plan(
@@ -313,13 +322,13 @@ pub fn build_security_options_plan(
                 .get(field)
                 .cloned()
                 .unwrap_or(SecurityOptionEvidence::Missing);
-            (observed != SecurityOptionEvidence::Present(*desired)).then_some(
-                SecurityOptionsDrift {
-                    field: *field,
-                    observed,
-                    desired: *desired,
-                },
-            )
+            let compliant = matches!(observed, SecurityOptionEvidence::Present(actual)
+                if satisfies(*field, actual, *desired));
+            (!compliant).then_some(SecurityOptionsDrift {
+                field: *field,
+                observed,
+                desired: *desired,
+            })
         })
         .collect();
     SecurityOptionsPlan {

@@ -1,7 +1,7 @@
 use baselineops_domain::{
     ArtifactId, ArtifactKind, ArtifactV3, JsonMap, Sha256Digest, canonical_json_bytes,
 };
-use baselineops_windows::atomic_write;
+use baselineops_windows::{atomic_write, is_canonical_relative_name};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -18,6 +18,8 @@ mod error;
 pub use error::EvidenceError;
 
 const MANIFEST_NAME: &str = "evidence-manifest.v1.json";
+const MAX_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
+const ORPHAN_SUFFIX: &str = ".orphan";
 
 /// Quotas applied before the evidence store retains a capability output.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -151,6 +153,8 @@ impl EvidenceStore {
 
     /// Open a protected store only after validating its canonical manifest and bytes.
     ///
+    /// Files that the manifest does not list are renamed with an `.orphan` suffix.
+    ///
     /// # Errors
     ///
     /// Fails when protection is absent or unverifiable, the manifest is noncanonical,
@@ -164,6 +168,7 @@ impl EvidenceStore {
         protection.verify(&root)?;
         let manifest = read_manifest(&root)?;
         validate_manifest(&root, &manifest, limits)?;
+        set_aside_orphans(&root, &manifest)?;
         Ok(Self {
             root,
             limits,
@@ -257,7 +262,7 @@ impl EvidenceStore {
             .iter()
             .find(|artifact| artifact.locator == locator)
             .ok_or(EvidenceError::UnknownArtifact)?;
-        read_verified_artifact(self.root.join(relative), artifact, locator)
+        read_verified_artifact(&self.root.join(relative), artifact, locator)
     }
 
     /// Return the current canonical inventory without exposing a mutable root path.
@@ -268,10 +273,12 @@ impl EvidenceStore {
 
     fn persist_manifest(&self) -> Result<(), EvidenceError> {
         self.protection.verify(&self.root)?;
-        atomic_write(
-            self.root.join(MANIFEST_NAME),
-            &canonical_json_bytes(&self.manifest)?,
-        )?;
+        let bytes = canonical_json_bytes(&self.manifest)?;
+        // A larger manifest could be written but never opened again.
+        if bytes.len() as u64 > MAX_MANIFEST_BYTES {
+            return Err(EvidenceError::QuotaExceeded);
+        }
+        atomic_write(self.root.join(MANIFEST_NAME), &bytes)?;
         #[cfg(test)]
         if self
             .fail_after_manifest_replace
@@ -318,7 +325,10 @@ fn validated_root(
 }
 
 fn read_manifest(root: &Path) -> Result<EvidenceManifest, EvidenceError> {
-    let bytes = fs::read(root.join(MANIFEST_NAME))?;
+    let bytes = read_at_most(&root.join(MANIFEST_NAME), MAX_MANIFEST_BYTES)?;
+    if bytes.len() as u64 > MAX_MANIFEST_BYTES {
+        return Err(EvidenceError::InvalidManifest);
+    }
     let manifest = serde_json::from_slice::<EvidenceManifest>(&bytes)?;
     if canonical_json_bytes(&manifest)? != bytes {
         return Err(EvidenceError::NonCanonicalManifest);
@@ -366,21 +376,71 @@ fn validate_manifest_artifact(
     if !locators.insert(artifact.locator.clone()) || artifact.size_bytes > limits.max_file_bytes {
         return Err(EvidenceError::InvalidManifest);
     }
-    read_verified_artifact(root.join(path), artifact, &artifact.locator).map(|_| ())
+    read_verified_artifact(&root.join(path), artifact, &artifact.locator).map(|_| ())
 }
 
 fn safe_relative_path(locator: &str) -> Result<PathBuf, EvidenceError> {
-    let path = Path::new(locator);
-    if locator.is_empty()
-        || locator.contains(['\\', ':'])
-        || path.is_absolute()
-        || path
-            .components()
-            .any(|part| !matches!(part, Component::Normal(_)))
-    {
+    if !is_canonical_relative_name(locator) {
         return Err(EvidenceError::UnsafeLocator(locator.into()));
     }
-    Ok(path.to_path_buf())
+    Ok(PathBuf::from(locator))
+}
+
+/// Reads one byte beyond the limit at most, so that the caller can tell an oversized file apart.
+fn read_at_most(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    OpenOptions::new()
+        .read(true)
+        .open(path)?
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// A crash between writing an artifact and its manifest entry leaves a file that blocks a retry of
+/// the same locator. Such a file is renamed, never deleted.
+fn set_aside_orphans(root: &Path, manifest: &EvidenceManifest) -> Result<(), EvidenceError> {
+    // Compared without case, because the file system may have kept an earlier spelling.
+    let listed = manifest
+        .artifacts
+        .iter()
+        .map(|artifact| artifact.locator.to_lowercase())
+        .chain([MANIFEST_NAME.into()])
+        .collect::<BTreeSet<_>>();
+    set_aside_below(root, "", &listed)
+}
+
+fn set_aside_below(
+    directory: &Path,
+    prefix: &str,
+    listed: &BTreeSet<String>,
+) -> Result<(), EvidenceError> {
+    for entry in fs::read_dir(directory)? {
+        set_aside(&entry?, prefix, listed)?;
+    }
+    Ok(())
+}
+
+/// Links are neither followed nor renamed.
+fn set_aside(
+    entry: &fs::DirEntry,
+    prefix: &str,
+    listed: &BTreeSet<String>,
+) -> Result<(), EvidenceError> {
+    let kind = entry.file_type()?;
+    let name = entry.file_name().to_string_lossy().into_owned();
+    let locator = format!("{prefix}{name}");
+    if kind.is_dir() {
+        set_aside_below(&entry.path(), &format!("{locator}/"), listed)?;
+    } else if kind.is_file() && is_orphan(&locator, listed) {
+        let aside = format!("{name}.{}{ORPHAN_SUFFIX}", ArtifactId::new());
+        fs::rename(entry.path(), entry.path().with_file_name(aside))?;
+    }
+    Ok(())
+}
+
+fn is_orphan(locator: &str, listed: &BTreeSet<String>) -> bool {
+    !locator.ends_with(ORPHAN_SUFFIX) && !listed.contains(&locator.to_lowercase())
 }
 
 fn ensure_safe_parent(root: &Path, relative: &Path) -> Result<(), EvidenceError> {
@@ -426,15 +486,11 @@ fn artifact_from(request: EvidenceWrite<'_>, bytes: &[u8], size_bytes: u64) -> A
     }
 }
 fn read_verified_artifact(
-    path: PathBuf,
+    path: &Path,
     artifact: &ArtifactV3,
     locator: &str,
 ) -> Result<Vec<u8>, EvidenceError> {
-    let mut bytes = Vec::new();
-    OpenOptions::new()
-        .read(true)
-        .open(path)?
-        .read_to_end(&mut bytes)?;
+    let bytes = read_at_most(path, artifact.size_bytes)?;
     if u64::try_from(bytes.len()).ok() != Some(artifact.size_bytes)
         || Sha256Digest::of_bytes(&bytes) != artifact.digest
     {

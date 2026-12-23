@@ -46,8 +46,8 @@ mod platform {
 #[allow(unsafe_code)] // Windows COM/WMI APIs require tightly scoped unsafe calls below.
 mod platform {
     use super::{DefenderAsrAllowlistObservation, MAX_ASR_ONLY_EXCLUSIONS, MAX_ASR_RULE_ACTIONS};
+    use crate::wmi_value;
     use baselineops_capabilities::{AsrRuleActionCounts, Observation};
-    use windows::Win32::Foundation::E_ACCESSDENIED;
     use windows::Win32::System::Com::{
         CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
         CoSetProxyBlanket, CoUninitialize, EOAC_NONE, RPC_C_AUTHN_LEVEL_CALL,
@@ -203,7 +203,10 @@ mod platform {
                 return property_error(&error);
             }
             let body = variant_body(&value);
-            let result = if body.vt == array_type(VT_BSTR) {
+            let result = if wmi_value::is_unset(body.vt.0) {
+                // WMI reports an empty array property as VT_NULL.
+                Observation::Present(0)
+            } else if body.vt == array_type(VT_BSTR) {
                 array_count(body.Anonymous.parray, MAX_ASR_ONLY_EXCLUSIONS)
             } else {
                 Observation::Unparsed
@@ -236,6 +239,9 @@ mod platform {
         // SAFETY: each branch validates the SAFEARRAY element VARTYPE before
         // copying one value at a time within its reported bounds.
         unsafe {
+            if wmi_value::is_unset(value.vt.0) {
+                return Observation::Present(AsrRuleActionCounts::default());
+            }
             let array = value.Anonymous.parray;
             if value.vt == array_type(VT_UI1) {
                 return action_counts_u8(array);
@@ -403,11 +409,7 @@ mod platform {
     }
 
     fn classify(error: &windows::core::Error) -> Observation<()> {
-        if error.code().0 == E_ACCESSDENIED.0 {
-            Observation::AccessDenied
-        } else {
-            Observation::Unparsed
-        }
+        wmi_value::error_state(error.code().0)
     }
 
     fn incomplete<T>(value: &Observation<()>) -> Observation<T> {

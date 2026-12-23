@@ -23,6 +23,15 @@ pub(crate) struct TransferStatus {
     pub(crate) timed_out: bool,
 }
 
+impl TransferStatus {
+    /// Marks a drained operation as timed out only when the cancellation stopped it. One that
+    /// finished between the timeout and the cancellation is a normal result.
+    pub(crate) fn after_timeout(mut self) -> Self {
+        self.timed_out = !self.succeeded && self.error == ERROR_OPERATION_ABORTED;
+        self
+    }
+}
+
 pub(crate) fn classify_read(
     status: TransferStatus,
     expected: usize,
@@ -103,6 +112,24 @@ mod tests {
             .is_err()
         );
         assert!(classify_read(status(true, 0, 4, true), 4, ReadStage::Prefix).is_err());
+    }
+
+    #[test]
+    fn a_read_that_finished_during_the_timeout_is_kept() {
+        for (succeeded, error, more_data) in [(false, ERROR_MORE_DATA, true), (true, 0, false)] {
+            let drained = status(succeeded, error, 4, false).after_timeout();
+            assert_eq!(
+                classify_read(drained, 4, ReadStage::Prefix).unwrap(),
+                ReadOutcome::Complete { more_data }
+            );
+        }
+        let cancelled = status(false, ERROR_OPERATION_ABORTED, 0, false).after_timeout();
+        assert_eq!(
+            classify_read(cancelled, 4, ReadStage::Prefix).unwrap(),
+            ReadOutcome::CleanTimeout
+        );
+        let broken_pipe = status(false, 109, 0, false).after_timeout();
+        assert!(classify_read(broken_pipe, 4, ReadStage::Prefix).is_err());
     }
 
     #[test]

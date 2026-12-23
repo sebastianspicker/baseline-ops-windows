@@ -4,15 +4,16 @@
 Audit AppLocker policy enforcement and rule coverage on Windows endpoints.
 
 .DESCRIPTION
-Enumerates the effective AppLocker policy, checks enforcement mode for each rule
+Reads the effective AppLocker policy as XML, checks enforcement mode for each rule
 collection (Exe, Script, MSI, DLL, Packaged), detects audit-only vs. enforced rules,
-identifies collections with no deny-default, and verifies the Application Identity
+and verifies the Application Identity
 service (AppIDSvc) required for enforcement is running.
 
 Findings:
 - FAIL if AppIDSvc is stopped and AppLocker rules exist.
 - FAIL if all rule collections are in AuditOnly mode (not enforced).
-- WARN if one or more collections have no default-deny rule.
+- FAIL if the Exe collection is not configured (WARN for the other collections).
+- WARN if the policy or the service could not be queried.
 - WARN if a collection with rules is in AuditOnly mode.
 - INFO when enforcement is confirmed for a collection.
 
@@ -86,7 +87,6 @@ Import-Module (Join-Path $script:LibPath 'Output.psm1')        -Force
 Import-Module (Join-Path $script:LibPath 'Common.psm1') -Force -DisableNameChecking
 Import-Module (Join-Path $script:LibPath 'Console.psm1')       -Force
 Import-Module (Join-Path $script:LibPath 'Results.psm1')       -Force
-Import-Module (Join-Path $script:LibPath 'Registry.psm1') -Force -DisableNameChecking
 Import-Module (Join-Path $script:LibPath 'Serialization.psm1') -Force
 
 Set-StrictMode -Version Latest
@@ -123,7 +123,6 @@ if (-not $RunState.isWindowsHost) {
 
 function Initialize-AppLockerCatalog {
   param()
-$script:AppLockerRegPath = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\SrpV2'
 $script:Collections      = @('Exe', 'Msi', 'Script', 'Dll', 'Appx')
 }
 . Initialize-AppLockerCatalog
@@ -132,39 +131,84 @@ $script:Collections      = @('Exe', 'Msi', 'Script', 'Dll', 'Appx')
 # Helpers
 # ----------------------------
 
-function Get-AppLockerEnforcementMode {
-  <#
-  .SYNOPSIS
-  Reads AppLocker enforcement mode from registry for a rule collection.
-  Returns: 'Enforced', 'AuditOnly', 'NotConfigured'
-  #>
-  param([string]$Collection)
-  $path = Join-Path $script:AppLockerRegPath $Collection
+function Get-AppLockerEffectivePolicy {
+  # The effective policy as XML also covers local and MDM policies. $null when it cannot be read.
+  if (-not (Get-Command -Name Get-AppLockerPolicy -ErrorAction SilentlyContinue)) {
+    Add-Finding -FindingList $script:Findings -Code 'APPLOCK-Unavailable' -Severity 'Medium' `
+      -Message 'AppLocker could not be checked: Get-AppLockerPolicy is not available in this session.'
+    return $null
+  }
   try {
-    $val = (Get-ItemProperty -Path $path -Name 'EnforcementMode' -ErrorAction Stop).EnforcementMode
-    switch ([int]$val) {
-      0 { return 'NotConfigured' }
-      1 { return 'Enforced' }
-      2 { return 'AuditOnly' }
-      default { return "Unknown($val)" }
-    }
+    $policy = [xml][string](Get-AppLockerPolicy -Effective -Xml -ErrorAction Stop)
+    if (-not $policy.SelectSingleNode('/AppLockerPolicy')) { throw 'No AppLocker policy document was returned.' }
+    return $policy
   } catch {
-    return 'NotConfigured'
+    Add-Finding -FindingList $script:Findings -Code 'APPLOCK-PolicyQueryFailed' -Severity 'Medium' `
+      -Message ("The effective AppLocker policy could not be checked: {0}" -f $_.Exception.Message)
+    return $null
   }
 }
 
-function Get-AppLockerRuleCount {
+function Get-AppLockerCollectionState {
   <#
   .SYNOPSIS
-  Counts AppLocker rules for a given collection from the registry.
+  Reads rule count and enforcement of one rule collection from the effective policy.
+  Mode: 'Enforced', 'AuditOnly', 'NotConfigured'
   #>
-  param([string]$Collection)
-  $path = Join-Path $script:AppLockerRegPath $Collection
-  try {
-    if (-not (Test-Path -LiteralPath $path)) { return 0 }
-    return @(Get-ChildItem -Path $path -ErrorAction SilentlyContinue).Count
-  } catch {
-    return 0
+  param([xml]$Policy, [string]$Collection)
+
+  $node = $Policy.SelectSingleNode("/AppLockerPolicy/RuleCollection[@Type='$Collection']")
+  $enforcement = 'NotConfigured'
+  $rules = 0
+  if ($null -ne $node) {
+    $rules = @($node.ChildNodes | Where-Object { $_.LocalName -like '*Rule' }).Count
+    $enforcement = $node.GetAttribute('EnforcementMode')
+  }
+  [pscustomobject]@{ Collection = $Collection; Mode = (ConvertTo-AppLockerMode -Value $enforcement -RuleCount $rules); RuleCount = $rules }
+}
+
+function ConvertTo-AppLockerMode {
+  param([string]$Value, [int]$RuleCount)
+
+  # Without a rule, every file of the type may run, whatever the setting says.
+  if ($Value -eq 'Enabled' -and $RuleCount -eq 0) { return 'NotConfigured' }
+  switch ($Value) {
+    'Enabled' { return 'Enforced' }
+    'AuditOnly' { return 'AuditOnly' }
+    # A collection with rules and no setting is enforced by default.
+    { $_ -in '', 'NotConfigured' } { if ($RuleCount -gt 0) { return 'Enforced' } else { return 'NotConfigured' } }
+  }
+  return "Unknown($Value)"
+}
+
+function Add-AppLockerCollectionFinding {
+  param($Status)
+
+  $col = $Status.Collection
+  switch ($Status.Mode) {
+    'Enforced' {
+      Add-Finding -FindingList $script:Findings -Code "APPLOCK-$col-Enforced" -Severity 'Info' `
+        -Message ("{0} collection is enforced ({1} rules)." -f $col, $Status.RuleCount)
+    }
+    'AuditOnly' {
+      $severity = if ($Status.RuleCount -gt 0) { 'Medium' } else { 'Low' }
+      Add-Finding -FindingList $script:Findings -Code "APPLOCK-$col-AuditOnly" -Severity $severity `
+        -Message ("{0} collection is in AuditOnly mode ({1} rules). Rules are not enforced." -f $col, $Status.RuleCount)
+    }
+    'NotConfigured' {
+      if ($col -eq 'Exe') {
+        # Exe enforcement is most critical
+        Add-Finding -FindingList $script:Findings -Code "APPLOCK-$col-NotConfigured" -Severity 'High' `
+          -Message 'Exe rule collection has no rules in force. Executable allow-listing is not active.'
+      } else {
+        Add-Finding -FindingList $script:Findings -Code "APPLOCK-$col-NotConfigured" -Severity 'Low' `
+          -Message ("{0} rule collection has no rules in force." -f $col)
+      }
+    }
+    default {
+      Add-Finding -FindingList $script:Findings -Code "APPLOCK-$col-UnknownMode" -Severity 'Medium' `
+        -Message ("{0} collection has an unknown enforcement mode: {1}." -f $col, $Status.Mode)
+    }
   }
 }
 
@@ -175,13 +219,16 @@ function Get-AppLockerRuleCount {
 function Invoke-Capability51MainPhase01 {
   param([hashtable]$RunState)
   $script:Findings = Get-FindingsList
+  if ($ConfigPath) {
+    Add-Finding -FindingList $script:Findings -Code 'APPLOCK-ConfigPathIgnored' -Severity 'Medium' `
+      -Message 'This audit reads no configuration file; -ConfigPath was ignored.'
+  }
 
   $RunState.appIdSvcStatus       = 'Unknown'
-  $RunState.appLockerConfigured  = $false
+  $RunState.appLockerConfigured  = $null
   $RunState.collectionStatus     = @{}
   $RunState.enforceCount         = 0
   $RunState.auditOnlyCount       = 0
-  $RunState.notConfiguredCount   = 0
   $RunState.totalRuleCount       = 0
 
   # 1. Check Application Identity service (AppIDSvc)
@@ -189,76 +236,50 @@ function Invoke-Capability51MainPhase01 {
     $svc = Get-Service -Name 'AppIDSvc' -ErrorAction Stop
     $RunState.appIdSvcStatus = $svc.Status.ToString()
   } catch {
-    $RunState.appIdSvcStatus = 'NotFound'
+    if ($_.FullyQualifiedErrorId -like 'NoServiceFoundForGivenName*') {
+      $RunState.appIdSvcStatus = 'NotFound'
+    } else {
+      Add-Finding -FindingList $script:Findings -Code 'APPLOCK-AppIDSvcQueryFailed' -Severity 'Medium' `
+        -Message ("The Application Identity service could not be checked: {0}" -f $_.Exception.Message)
+    }
+  }
+}
+function Add-AppLockerEnforcementFindings {
+  param([hashtable]$RunState)
+
+  if ($RunState.appIdSvcStatus -notin 'Running', 'Unknown' -and $RunState.totalRuleCount -gt 0) {
+    Add-Finding -FindingList $script:Findings -Code 'APPLOCK-AppIDSvcStopped' -Severity 'High' `
+      -Message ("AppLocker rules exist but Application Identity service is {0}. Rules cannot be enforced." -f $RunState.appIdSvcStatus)
   }
 
-  # 2. Check if AppLocker SrpV2 key exists
-  $RunState.appLockerConfigured = Test-Path -LiteralPath $script:AppLockerRegPath
-}
-function Invoke-Capability51MainPhase02Step01 {
-  param([hashtable]$RunState)
-foreach ($col in $script:Collections) {
-      $mode      = Get-AppLockerEnforcementMode -Collection $col
-      $ruleCount = Get-AppLockerRuleCount      -Collection $col
-      $RunState.totalRuleCount += $ruleCount
-
-      $RunState.collectionStatus[$col] = [pscustomobject]@{
-        Collection    = $col
-        Mode          = $mode
-        RuleCount     = $ruleCount
-      }
-
-      switch ($mode) {
-        'Enforced' {
-          $RunState.enforceCount++
-          Add-Finding -FindingList $script:Findings -Code "APPLOCK-$col-Enforced" -Severity 'Low' `
-            -Message ("{0} collection is enforced ({1} rules)." -f $col, $ruleCount)
-        }
-        'AuditOnly' {
-          $RunState.auditOnlyCount++
-          $sev = if ($ruleCount -gt 0) { 'Medium' } else { 'Low' }
-          Add-Finding -FindingList $script:Findings -Code "APPLOCK-$col-AuditOnly" -Severity $sev `
-            -Message ("{0} collection is in AuditOnly mode ({1} rules). Rules are not enforced." -f $col, $ruleCount)
-        }
-        'NotConfigured' {
-          $RunState.notConfiguredCount++
-          if ($col -eq 'Exe') {
-            # Exe enforcement is most critical
-            Add-Finding -FindingList $script:Findings -Code "APPLOCK-$col-NotConfigured" -Severity 'High' `
-              -Message 'Exe rule collection is not configured. Executable allow-listing is not active.'
-          } else {
-            Add-Finding -FindingList $script:Findings -Code "APPLOCK-$col-NotConfigured" -Severity 'Low' `
-              -Message ("{0} rule collection is not configured." -f $col)
-          }
-        }
-      }
-    }
-}
-
-function Invoke-Capability51MainPhase02Step02 {
-  param([hashtable]$RunState)
-if ($RunState.appIdSvcStatus -ne 'Running' -and $RunState.totalRuleCount -gt 0) {
-      Add-Finding -FindingList $script:Findings -Code 'APPLOCK-AppIDSvcStopped' -Severity 'High' `
-        -Message ("AppLocker rules exist but Application Identity service is {0}. Rules cannot be enforced." -f $RunState.appIdSvcStatus)
-    }
-
-    # 5. All configured collections are AuditOnly, so no collection is enforced.
-    if ($RunState.enforceCount -eq 0 -and $RunState.auditOnlyCount -gt 0) {
-      Add-Finding -FindingList $script:Findings -Code 'APPLOCK-AllAuditOnly' -Severity 'High' `
-        -Message 'All configured AppLocker rule collections are in AuditOnly mode. No executable policy is enforced.'
-    }
+  # All configured collections are AuditOnly, so no collection is enforced.
+  if ($RunState.enforceCount -eq 0 -and $RunState.auditOnlyCount -gt 0) {
+    Add-Finding -FindingList $script:Findings -Code 'APPLOCK-AllAuditOnly' -Severity 'High' `
+      -Message 'All configured AppLocker rule collections are in AuditOnly mode. No executable policy is enforced.'
+  }
 }
 
 function Invoke-Capability51MainPhase02 {
   param([hashtable]$RunState)
+  $policy = Get-AppLockerEffectivePolicy
+  if ($null -eq $policy) { return }
+
+  # 2. Enforcement per collection
+  foreach ($col in $script:Collections) {
+    $RunState.collectionStatus[$col] = Get-AppLockerCollectionState -Policy $policy -Collection $col
+  }
+  $states = @($RunState.collectionStatus.Values)
+  $RunState.totalRuleCount = [int]($states | Measure-Object -Property RuleCount -Sum).Sum
+  $RunState.enforceCount = @($states | Where-Object { $_.Mode -eq 'Enforced' }).Count
+  $RunState.auditOnlyCount = @($states | Where-Object { $_.Mode -eq 'AuditOnly' }).Count
+  $RunState.appLockerConfigured = @($states | Where-Object { $_.Mode -ne 'NotConfigured' }).Count -gt 0
   if (-not $RunState.appLockerConfigured) {
     Add-Finding -FindingList $script:Findings -Code 'APPLOCK-NotConfigured' -Severity 'Medium' `
-      -Message 'AppLocker registry key (SrpV2) not found. No AppLocker policy is configured on this device.'
-  } else {
-    # 3. Check enforcement per collection
-    . Invoke-Capability51MainPhase02Step01 -RunState $RunState
-. Invoke-Capability51MainPhase02Step02 -RunState $RunState
+      -Message 'The effective policy holds no AppLocker rules. No AppLocker policy is configured on this device.'
+    return
   }
+  foreach ($col in $script:Collections) { Add-AppLockerCollectionFinding -Status $RunState.collectionStatus[$col] }
+  Add-AppLockerEnforcementFindings -RunState $RunState
 }
 function Invoke-Capability51MainPhase03 {
   param([hashtable]$RunState)
@@ -286,8 +307,6 @@ function Invoke-Capability51MainPhase03 {
     Write-KeyValue -Key 'AuditOnlyCollections' -Value ([string]$RunState.auditOnlyCount)
     Write-KeyValue -Key 'Findings'             -Value ([string]$findingsCount)
   }
-
-  $RunState.highFindings = @($Findings | Where-Object { $_.Severity -eq 'High' })
 }
 function Invoke-Capability51Main {
   param([hashtable]$RunState)
@@ -296,15 +315,7 @@ function Invoke-Capability51Main {
   . Invoke-Capability51MainPhase03 -RunState $RunState
 }
 . Invoke-Capability51Main -RunState $RunState
-function Get-Capability51ResultToken {
-  param([hashtable]$RunState)
-  $resultToken  = if ($Strict -and $findingsCount -gt 0) { 'FAIL' }
-    elseif ($RunState.highFindings.Count -gt 0) { 'FAIL' }
-    elseif ($findingsCount -gt 0) { 'WARN' }
-    else { 'OK' }
-  return $resultToken
-}
-$resultToken = Get-Capability51ResultToken -RunState $RunState
+$resultToken = Get-OpenFindingResultToken -Findings $Findings -Strict:$Strict -Failed:([bool]($Findings | Where-Object { $_.Severity -eq 'High' }))
 $v2Result = Get-V2ResultObject -ScriptName '51-AppLocker-Audit.ps1' -Mode $Mode `
   -Result $resultToken -Findings $Findings -Summary $RunState.summary `
   -Metadata @{ CollectionStatus = $RunState.collectionStatus }

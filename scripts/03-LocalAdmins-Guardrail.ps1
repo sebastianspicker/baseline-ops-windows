@@ -19,12 +19,15 @@ Safety / guardrails:
 - The built-in local Administrator account (RID 500) is never removed.
 - Domain-like principals (for example AD / Entra / Microsoft Account) are NOT removed unless -AllowDomainRemediation is specified.
 - If the allow-list is missing OR partially unresolved, removal actions are suppressed (fail-safe) to reduce lockout risk.
+- Nothing is removed when an allowed account could not be added, or adding it was declined.
+- Every unexpected or missing member is a finding, also when it may not be removed or there is no allow-list.
 - Supports -WhatIf and -Confirm via SupportsShouldProcess.
 
 Operational behavior:
 - Always writes a concise event log entry with the overall status (best effort).
 - Always prints a human-readable console summary (unless -Quiet).
-- Emits a single structured result object to the pipeline (unless -NoPipelineOutput).
+- Emits a single structured result object to the pipeline with -PassThru.
+- The result is FAIL when the group could not be checked or a change failed, WARN when findings remain.
 
 .PARAMETER AllowDomainRemediation
 When specified, the script is allowed to remove domain-like principals (for example AD / Entra / Microsoft Account) from the Administrators group if they are not in the allow-list.
@@ -36,7 +39,8 @@ Optional path to a JSON config file.
 
 If the config is present and contains a LocalAdmins.AllowListPath entry, that value is used as the default allow-list path unless -AllowListPath is explicitly provided.
 
-If the config file cannot be loaded, the script continues with safe defaults.
+A config file that was given but cannot be used ends the run with FAIL before any change. A network path in
+LocalAdmins.AllowListPath is refused; name a share with -AllowListPath instead.
 
 .PARAMETER AllowListPath
 Optional path to a JSON allow-list file.
@@ -45,7 +49,7 @@ Supported JSON shapes (either is accepted):
 - { "LocalAdmins": { "Allowed": [ "DOMAIN\User", "S-1-...", ".\LocalUser" ] } }
 - { "Allowed": [ "DOMAIN\User", "S-1-...", ".\LocalUser" ] }
 
-If the allow-list file cannot be loaded, the script continues with safe defaults and suppresses removals (fail-safe).
+An allow-list file that was given but cannot be used ends the run with FAIL before any change.
 
 .PARAMETER ExtraAllow
 One or more additional allow-list entries to append at runtime (strings).
@@ -57,11 +61,10 @@ Use this to temporarily allow accounts without modifying the central JSON.
 
 .PARAMETER Quiet
 Suppresses the formatted console summary.
-The script still writes the event log entry (best effort) and can still emit the structured pipeline result unless -NoPipelineOutput is used.
+The script still writes the event log entry (best effort) and can still emit the result with -PassThru.
 
 .PARAMETER NoPipelineOutput
-Suppresses the structured pipeline output object.
-Use this for interactive runs or scheduled executions where only console/event log output is desired.
+Has no effect; kept for compatibility. An object is emitted only with -PassThru.
 
 
 .PARAMETER Mode
@@ -85,7 +88,8 @@ Use this for interactive runs or scheduled executions where only console/event l
 .OUTPUTS
 LocalAdmins.Guardrail.Result (PSCustomObject)
 
-The script emits exactly one object (unless -NoPipelineOutput), containing:
+With -PassThru the script emits one v2 result object. Its Findings list the deviations, and its Summary is the
+LocalAdmins.Guardrail.Result, containing:
 - Execution metadata (Timestamp, ComputerName, GroupName)
 - Inputs and resolved allow-list (AllowInput, AllowResolved, AllowSIDs, UnresolvedAllowInput)
 - Safety flags (BuiltinAdminSid500, AlwaysKeepSIDs, FailSafeNoRemove)
@@ -119,14 +123,12 @@ All nested properties are structured to support filtering and exporting.
 .\scripts\03-LocalAdmins-Guardrail.ps1 -Mode Remediate -WhatIf
 
 .EXAMPLE
-# Automation: export the structured result to JSON
-.\scripts\03-LocalAdmins-Guardrail.ps1 | ConvertTo-Json -Depth 6
+# Automation: export the result, including the findings, to JSON
+.\scripts\03-LocalAdmins-Guardrail.ps1 -OutputFormat Json -OutputPath .\local-admins-guardrail.json
 
 .EXAMPLE
-# Automation: export a flattened view to CSV (example of selecting fields)
-.\scripts\03-LocalAdmins-Guardrail.ps1 |
-  Select-Object Timestamp,ComputerName,GroupName,DriftDetected,PostCompliant,FailSafeNoRemove,EventId,EventLevel |
-  Export-Csv -NoTypeInformation -Path .\local-admins-guardrail.csv
+# Automation: export the findings to CSV
+.\scripts\03-LocalAdmins-Guardrail.ps1 -OutputFormat Csv -OutputPath .\local-admins-guardrail.csv
 
 .NOTES
 - The script checks only direct members of the Administrators group (no recursive group expansion).
@@ -165,15 +167,9 @@ function Get-GuardrailUnsupportedSummary {
   return $summary
 }
 
-function Get-GuardrailTerminalToken {
-  param($Result, [switch]$Strict)
-  $resultToken = if ($Result.DriftDetected) { 'WARN' } else { 'OK' }
-  if ($Strict -and $resultToken -eq 'WARN') { $resultToken = 'FAIL' }
-  return $resultToken
-}
-
 . (Join-Path $PSScriptRoot '_lib/Bootstrap.ps1')
 Import-Module (Join-Path $script:LibPath 'Output.psm1') -Force
+Import-Module (Join-Path $script:LibPath 'Results.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'EventLog.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'Console.psm1') -Force
 Import-Module (Join-Path $script:LibPath Serialization.psm1) -Force
@@ -223,8 +219,8 @@ $runState = New-GuardrailRunState -Inputs @{ Remediate = $Remediate; AllowDomain
 . Invoke-LocalAdminsGuardrail -RunState $runState -DecisionContext $PSCmdlet
 
 # V2 output contract
-$resultToken = Get-GuardrailTerminalToken -Result $runState.result -Strict:$Strict
-$v2Result = Get-V2ResultObject -ScriptName '03-LocalAdmins-Guardrail.ps1' -Mode $Mode -Result $resultToken -Findings @() -Summary $runState.result -Metadata @{}
+$resultToken = Get-OpenFindingResultToken -Findings $runState.Findings.ToArray() -Strict:$Strict -Failed:(@($runState.result.Errors).Count -gt 0)
+$v2Result = Get-V2ResultObject -ScriptName '03-LocalAdmins-Guardrail.ps1' -Mode $Mode -Result $resultToken -Findings $runState.Findings.ToArray() -Summary $runState.result -Metadata @{}
 Write-ResultObject -ResultObject $v2Result -OutputFormat $OutputFormat -OutputPath $OutputPath
 if ($PassThru) { $v2Result }
 exit (Get-V2ExitCode -Result $resultToken)

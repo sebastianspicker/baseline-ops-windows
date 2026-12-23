@@ -4,10 +4,12 @@
 
 mod acl;
 mod authenticode;
+mod catalog;
 mod handle_path;
 mod protected_directory;
 pub(super) mod signer;
 
+pub(crate) use acl::verify_registry_writers;
 pub(crate) use protected_directory::{
     ProtectedRunDirectory, ProtectedRunLease, create_protected_run_directory,
     read_protected_run_artifacts,
@@ -68,6 +70,7 @@ pub(super) fn verify_protected_install(
 ) -> Result<VerifiedInstallPaths, PlatformError> {
     let root = handle_path::open_directory(&policy.root)?;
     let executable = handle_path::open_regular_file(executable)?;
+    handle_path::verify_single_link(&executable)?;
     let directories = verify_path_controls(&root, &executable, true, policy.validate_ancestors)?;
     authenticode::verify(
         executable.handle(),
@@ -82,11 +85,15 @@ pub(super) fn verify_protected_install(
     })
 }
 
+/// Accepts a Windows tool in System32.
+///
+/// Component files are hard-linked into `WinSxS`, and many carry their signature in a
+/// system catalog. All links share one owner and access list, which are checked here.
 pub(super) fn verify_windows_system_executable(path: &Path) -> Result<PathBuf, PlatformError> {
     let root = handle_path::open_directory(&system32_directory()?)?;
     let executable = handle_path::open_regular_file(path)?;
     let _ancestors = verify_path_controls(&root, &executable, false, true)?;
-    authenticode::verify_subject(
+    authenticode::verify_system_component(
         executable.handle(),
         executable.final_path(),
         WINDOWS_SYSTEM_PUBLISHER,
@@ -106,7 +113,7 @@ fn verify_path_controls(
     require_protected_root_dacl: bool,
     validate_ancestors: bool,
 ) -> Result<Vec<handle_path::OpenedPath>, PlatformError> {
-    verify_handle_invariants(root, executable)?;
+    handle_path::verify_containment(root, executable)?;
     let trusted_sids = acl::TrustedSids::new()?;
     verify_acls(root, executable, &trusted_sids, require_protected_root_dacl)?;
     let mut directories =
@@ -115,14 +122,6 @@ fn verify_path_controls(
         directories.extend(handle_path::verify_ancestors(root, &trusted_sids)?);
     }
     Ok(directories)
-}
-
-fn verify_handle_invariants(
-    root: &handle_path::OpenedPath,
-    executable: &handle_path::OpenedPath,
-) -> Result<(), PlatformError> {
-    handle_path::verify_containment(root, executable)?;
-    handle_path::verify_single_link(executable)
 }
 
 fn verify_acls(

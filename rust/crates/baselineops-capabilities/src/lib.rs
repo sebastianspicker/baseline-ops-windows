@@ -28,9 +28,17 @@ mod hardware_trust_policy;
 mod incident_artifact_grabber_policy;
 mod laps_hygiene_policy;
 mod local_admins_policy;
+mod local_path;
 mod missing_patch_policy;
 mod network_service_inventory_policy;
 mod office_browser_policy;
+mod parameter_merge;
+mod policy_audit;
+#[cfg(test)]
+mod policy_audit_tests;
+#[cfg(test)]
+mod policy_plan_tests;
+mod powershell_logging_audit;
 mod powershell_logging_policy;
 mod registry;
 mod remote_guardrails_policy;
@@ -53,7 +61,7 @@ mod winget_policy;
 pub use advanced_audit_policy::{
     AdvancedAuditObservation, AdvancedAuditPolicy, AdvancedAuditResult,
     AuditSubcategoryObservation, DesiredAuditSubcategory, MAX_AUDIT_SUBCATEGORIES,
-    evaluate_advanced_audit, parse_auditpol_csv, validate_advanced_audit_policy,
+    evaluate_advanced_audit, validate_advanced_audit_policy,
 };
 pub use amsi_policy::{AmsiAudit, AmsiObservation, AmsiPolicy, evaluate_amsi};
 pub use app_control_policy::{
@@ -133,7 +141,8 @@ pub use firewall_logging_policy::{
     FirewallLoggingField, FirewallLoggingParameters, FirewallLoggingPlan, FirewallObservation,
     FirewallPolicyModifyState, FirewallProfile, FirewallProfileObservation,
     MAX_LOG_FILE_PATH_BYTES, MAX_LOG_SIZE_KILOBYTES, MIN_LOG_SIZE_KILOBYTES,
-    build_firewall_logging_plan, fixed_profiles, resolve_firewall_logging_desired_state,
+    build_firewall_logging_plan, evaluate_firewall_logging, fixed_profiles,
+    resolve_firewall_logging_desired_state,
 };
 pub use hardware_trust_policy::{
     BitLockerAudit, BitLockerObservation, BitLockerPolicy, FirmwareType, HardwareTpmAudit,
@@ -149,8 +158,8 @@ pub use incident_artifact_grabber_policy::{
 };
 pub use laps_hygiene_policy::{
     LapsHygieneAudit, LapsHygieneObservation, LapsHygieneParameters, LapsOperationalEvent,
-    LapsPolicyEvidence, LapsPolicySource, MAX_EARLY_ROTATION_DAYS, RotationEligibility,
-    evaluate_laps_hygiene,
+    LapsPolicyEvidence, LapsPolicySource, MAX_EARLY_ROTATION_DAYS, MAX_LAPS_OPERATIONAL_EVENTS,
+    RotationEligibility, evaluate_laps_hygiene,
 };
 pub use local_admins_policy::{
     LocalAdministratorMember, LocalAdminsAudit, LocalAdminsObservation, LocalAdminsParameters,
@@ -170,9 +179,11 @@ pub use office_browser_policy::{
     EdgeConfig, MacrosMode, OfficeBrowserConfig, OfficeBrowserDesiredState, OfficeBrowserField,
     OfficeBrowserMutation, OfficeBrowserObservation, OfficeBrowserParameters, OfficeBrowserPlan,
     OfficeConfig, PolicyValueSnapshot, ProtectedViewConfig, TlsMinimum, TrackingPrevention,
-    build_plan as build_office_browser_plan,
+    build_plan as build_office_browser_plan, evaluate as evaluate_office_browser,
     resolve_desired_state as resolve_office_browser_desired_state,
 };
+pub use policy_audit::PolicyAudit;
+pub use powershell_logging_audit::evaluate as evaluate_powershell_logging;
 pub use powershell_logging_policy::{
     MAX_MODULE_NAMES, MAX_POLICY_STRING_BYTES, ModuleNamesSnapshot, PolicyField,
     PowerShellLoggingConfig, PowerShellLoggingDesiredState, PowerShellLoggingHiveSnapshot,
@@ -251,13 +262,14 @@ pub use wdag_readiness_policy::{
 pub use wef_time_policy::{
     Observation, ServiceObservation, ServiceStartMode, ServiceState, TimeSyncAudit,
     TimeSyncObservation, TimeSyncPolicy, WecutilQc, WefReadinessAudit, WefReadinessObservation,
-    WefReadinessPolicy, evaluate_time_sync, evaluate_wef_readiness, parse_w32tm_source,
-    parse_w32tm_status, parse_wecutil_qc,
+    WefReadinessPolicy, evaluate_time_sync, evaluate_wef_readiness, parse_w32tm_last_sync_error,
+    parse_w32tm_leap_indicator, parse_w32tm_status, parse_wecutil_qc,
 };
 pub use windows_update_policy::{
     Deferrals, DeliveryOptimization, DownloadMode, TargetRelease, UpdateSource,
     WindowsUpdateConfig, WindowsUpdateField, WindowsUpdateMutation, WindowsUpdateObservation,
     WindowsUpdateParameters, WindowsUpdatePlan, build_plan as build_windows_update_plan,
+    evaluate as evaluate_windows_update,
     resolve_desired_state as resolve_windows_update_desired_state,
 };
 pub use winget_policy::{

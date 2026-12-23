@@ -128,37 +128,55 @@ function Ensure-SysmonChannel {
   $name = 'Microsoft-Windows-Sysmon/Operational'; $ok = $true
   $messages = [System.Collections.Generic.List[string]]::new()
   try {
-    $glResult = Invoke-Wevtutil -Arguments @('gl', $name) -CaptureOutput
-    $q = if ($glResult -and $glResult.Output) { $glResult.Output } else { '' }
-    $queryText = @($q) -join "`n"
-    $enableResult = Set-SysmonChannelEnabled $name ([bool]($queryText -match 'enabled:\s*true')) ([bool]$DoIt) $Cmdlet
-    $ok = Merge-SysmonChannelResult $enableResult $messages $ok
-    $sizeResult = Set-SysmonChannelSize $name $queryText $MiB ([bool]$DoIt) $Cmdlet
-    $ok = Merge-SysmonChannelResult $sizeResult $messages $ok
+    $before = Get-SysmonChannelState $name
+    $enable = Set-SysmonChannelEnabled $name $before.Enabled ([bool]$DoIt) $Cmdlet
+    $size = Set-SysmonChannelSize $name $before.MaxSize $MiB ([bool]$DoIt) $Cmdlet
+    if ($enable.Changed -or $size.Changed) {
+      # A change counts only when the channel reports it afterwards.
+      $after = Get-SysmonChannelState $name
+      $enable = Confirm-SysmonChannelResult $enable $after.Enabled 'enable failed'
+      $size = Confirm-SysmonChannelResult $size ([bool]($after.MaxSize -ge [int64]$MiB * 1024 * 1024)) 'resize failed'
+    }
+    $ok = Merge-SysmonChannelResult $enable $messages $ok
+    $ok = Merge-SysmonChannelResult $size $messages $ok
   } catch { $ok = $false; [void]$messages.Add($_.Exception.Message) }
   return $ok, (@($messages) -join '; ')
+}
+function Get-SysmonChannelState([string]$Name) {
+  $result = Invoke-Wevtutil -Arguments @('gl', $Name) -CaptureOutput
+  if (-not $result -or -not $result.Success) { throw "The channel $Name could not be queried." }
+  $text = @($result.Output) -join "`n"
+  $size = [regex]::Match($text,'maxSize:\s*(\d+)')
+  return [pscustomobject]@{ Enabled=[bool]($text -match 'enabled:\s*true'); MaxSize=$(if ($size.Success) { [int64]$size.Groups[1].Value } else { $null }) }
+}
+function New-SysmonChannelResult([bool]$Ok,[string]$Message,[switch]$Changed) {
+  return [pscustomobject]@{ Ok=$Ok; Message=$Message; Changed=[bool]$Changed }
+}
+function Confirm-SysmonChannelResult($Result,[bool]$Proven,[string]$Failure) {
+  if (-not $Result.Changed -or $Proven) { return $Result }
+  return New-SysmonChannelResult $false $Failure
 }
 function Merge-SysmonChannelResult($Result,$Messages,[bool]$CurrentOk) {
   if ($Result.Message) { [void]$Messages.Add($Result.Message) }
   return $CurrentOk -and $Result.Ok
 }
 function Set-SysmonChannelEnabled([string]$Name,[bool]$Enabled,[bool]$DoIt,$CommandContext) {
-  if ($Enabled) { return [pscustomobject]@{ Ok=$true; Message=$null } }
-  if (-not $DoIt) { return [pscustomobject]@{ Ok=$false; Message=$null } }
-  if (-not $CommandContext.ShouldProcess($Name,'Enable Sysmon Operational event channel')) { return [pscustomobject]@{ Ok=$false; Message='enable skipped by ShouldProcess' } }
-  if (Invoke-Wevtutil -Arguments @('sl',$Name,'/e:true')) { return [pscustomobject]@{ Ok=$true; Message='enabled' } }
-  return [pscustomobject]@{ Ok=$false; Message='enable failed' }
+  if ($Enabled) { return New-SysmonChannelResult $true }
+  if (-not $DoIt) { return New-SysmonChannelResult $false 'disabled' }
+  if (-not $CommandContext.ShouldProcess($Name,'Enable Sysmon Operational event channel')) { return New-SysmonChannelResult $false 'enable skipped by ShouldProcess' }
+  if (Invoke-Wevtutil -Arguments @('sl',$Name,'/e:true')) { return New-SysmonChannelResult $true 'enabled' -Changed }
+  return New-SysmonChannelResult $false 'enable failed'
 }
-function Set-SysmonChannelSize([string]$Name,[string]$CurrentText,[int]$MiB,[bool]$DoIt,$CommandContext) {
-  if ($MiB -le 0) { return [pscustomobject]@{ Ok=$true; Message=$null } }
-  $match = [regex]::Match($CurrentText,'maximum size:\s*(\d+)')
-  $current = $(if ($match.Success) { [int64]$match.Groups[1].Value } else { 0 })
+# Only ever grows the log: a smaller size would discard events.
+function Set-SysmonChannelSize([string]$Name,$Current,[int]$MiB,[bool]$DoIt,$CommandContext) {
+  if ($MiB -le 0) { return New-SysmonChannelResult $true }
+  if ($null -eq $Current) { return New-SysmonChannelResult $false 'the current size could not be read' }
   $desired = [int64]$MiB * 1024 * 1024
-  if ($current -ge $desired) { return [pscustomobject]@{ Ok=$true; Message=$null } }
-  if (-not $DoIt) { return [pscustomobject]@{ Ok=$false; Message=$null } }
-  if (-not $CommandContext.ShouldProcess($Name,"Resize Sysmon Operational event channel to $MiB MiB")) { return [pscustomobject]@{ Ok=$false; Message='resize skipped by ShouldProcess' } }
-  if (Invoke-Wevtutil -Arguments @('sl',$Name,"/ms:$desired")) { return [pscustomobject]@{ Ok=$true; Message=("size=" + $MiB + 'MiB') } }
-  return [pscustomobject]@{ Ok=$false; Message='resize failed' }
+  if ($Current -ge $desired) { return New-SysmonChannelResult $true }
+  if (-not $DoIt) { return New-SysmonChannelResult $false "maximum size $Current bytes is below $MiB MiB" }
+  if (-not $CommandContext.ShouldProcess($Name,"Resize Sysmon Operational event channel to $MiB MiB")) { return New-SysmonChannelResult $false 'resize skipped by ShouldProcess' }
+  if (Invoke-Wevtutil -Arguments @('sl',$Name,"/ms:$desired")) { return New-SysmonChannelResult $true "size=${MiB}MiB (was $Current bytes)" -Changed }
+  return New-SysmonChannelResult $false 'resize failed'
 }
 function Get-SysmonStatePath {
   param([string]$RequestedPath,[Parameter(Mandatory)][string]$FileName)
@@ -204,7 +222,7 @@ function Write-State([string]$p,[hashtable]$obj){
     try {
       Assert-TrustedStateAcl -Path ($p + '.lock')
       $stage = Write-StagedSysmonState $directory $json
-      if (Test-Path -LiteralPath $p) { [IO.File]::Replace($stage, $p, $null) } else { [IO.File]::Move($stage, $p) }
+      if (Test-Path -LiteralPath $p) { [IO.File]::Replace($stage, $p, [NullString]::Value) } else { [IO.File]::Move($stage, $p) }
       Assert-TrustedStateAcl -Path $p
     } finally { if ($lock) { $lock.Dispose() }; if ($stage -and (Test-Path -LiteralPath $stage)) { Remove-Item -LiteralPath $stage -Force -ErrorAction SilentlyContinue } }
     return $true
@@ -232,18 +250,41 @@ function Write-StagedSysmonState([string]$Directory,[string]$Json) {
   Assert-TrustedStateAcl -Path $path
   return $path
 }
-function Get-SysmonCurrentConfigSha256 {
+function Get-SysmonCurrentConfigText {
   param([string]$Exe)
   # Sysmon: "-c" without file dumps current configuration.
   if (-not $Exe -or -not (Test-Path -LiteralPath $Exe)) { return $null }
   try {
     $native = Invoke-StagedSysmonCommand -Exe $Exe -Arguments @('-c')
     if (-not (Test-SysmonNativeApplySuccess $native)) { return $null }
-    $txt = [string]$native.Output
-    if ([string]::IsNullOrWhiteSpace($txt)) { return $null }
-    $norm  = ($txt -replace "`r`n","`n").Trim()
-    return Get-BytesSha256 -Bytes ([Text.Encoding]::UTF8.GetBytes($norm))
+    return $native.Output
   } catch {
     return $null
   }
+}
+function Get-SysmonCurrentConfigSha256 {
+  param([string]$Exe)
+  # The lines are joined as before (with a space), so stored hashes stay valid.
+  $txt = [string]@(Get-SysmonCurrentConfigText -Exe $Exe)
+  if ([string]::IsNullOrWhiteSpace($txt)) { return $null }
+  $norm  = ($txt -replace "`r`n","`n").Trim()
+  return Get-BytesSha256 -Bytes ([Text.Encoding]::UTF8.GetBytes($norm))
+}
+# Keeps what Sysmon reported before an update, in the administrators-only state directory.
+function Save-SysmonPreviousConfiguration {
+  param($State)
+  $text = @(Get-SysmonCurrentConfigText -Exe $State.Exe) -join "`r`n"
+  if ([string]::IsNullOrWhiteSpace($text)) { throw 'the current configuration could not be read, so it was not saved and nothing was changed' }
+  $directory = Split-Path -Parent $State.Summary.StatePath
+  $base = [Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)
+  [void](Initialize-ProtectedDirectory -Path $directory -Base $base)
+  $path = Join-Path $directory ('previous-config-' + (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssfff') + 'Z.txt')
+  $stream = Open-TrustedStateFile -Path $path -Mode CreateNew -Share ([IO.FileShare]::None)
+  try {
+    $bytes = (New-Object Text.UTF8Encoding($false)).GetBytes($text)
+    $stream.Write($bytes,0,$bytes.Length)
+    $stream.Flush($true)
+  } finally { $stream.Dispose() }
+  $State.Summary.PreviousConfigFile = $path
+  [void]$State.Actions.Add("Saved previous configuration: $path")
 }

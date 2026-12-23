@@ -1,8 +1,6 @@
 //! Capability-registry action derivation with exhaustive domain mappings.
 
 use crate::TrustedActionDeriver;
-#[cfg(test)]
-use baselineops_capabilities::Reversibility as RegistryReversibility;
 use baselineops_capabilities::{
     ImplementationMaturity, Operation as RegistryOperation, Privilege as RegistryPrivilege,
     Reboot as RegistryReboot, Risk as RegistryRisk, lookup,
@@ -78,7 +76,7 @@ fn planned_action(
     let native = facts
         .get("native_result")
         .ok_or("captured native result is absent")?;
-    let semantic = baselineops_capabilities::plan_observed(
+    let semantic = crate::result_bounds::semantic_plan(
         descriptor.id,
         &serde_json::to_value(&step.parameters).map_err(|error| error.to_string())?,
         native,
@@ -123,7 +121,7 @@ fn proposal_privilege(
     if changes && intent == ExecutionIntent::Apply {
         Privilege::Administrator
     } else {
-        domain_privilege(registry, ExecutionIntent::Audit)
+        domain_privilege(registry)
     }
 }
 
@@ -176,11 +174,9 @@ const fn registry_operation(intent: ExecutionIntent) -> RegistryOperation {
     }
 }
 
-const fn domain_privilege(value: RegistryPrivilege, intent: ExecutionIntent) -> Privilege {
+/// The privilege to observe or to propose; applying a change needs more, decided by the caller.
+const fn domain_privilege(value: RegistryPrivilege) -> Privilege {
     match value {
-        RegistryPrivilege::ElevatedForApply if matches!(intent, ExecutionIntent::Apply) => {
-            Privilege::Administrator
-        }
         RegistryPrivilege::StandardUser | RegistryPrivilege::ElevatedForApply => Privilege::User,
         RegistryPrivilege::AdministratorRequired => Privilege::Administrator,
     }
@@ -192,17 +188,6 @@ const fn domain_risk(value: RegistryRisk) -> RiskLevel {
         RegistryRisk::Medium => RiskLevel::Moderate,
         RegistryRisk::High => RiskLevel::High,
         RegistryRisk::Critical => RiskLevel::Critical,
-    }
-}
-
-#[cfg(test)]
-const fn domain_reversibility(value: RegistryReversibility) -> Reversibility {
-    match value {
-        RegistryReversibility::NotApplicable => Reversibility::NotApplicable,
-        RegistryReversibility::Reversible => Reversibility::Reversible,
-        RegistryReversibility::ManualRecovery | RegistryReversibility::NotReversible => {
-            Reversibility::Irreversible
-        }
     }
 }
 
@@ -223,16 +208,20 @@ mod tests {
     fn all_registry_vocabularies_have_explicit_domain_mappings() {
         assert_eq!(domain_risk(RegistryRisk::Medium), RiskLevel::Moderate);
         assert_eq!(
-            domain_reversibility(RegistryReversibility::ManualRecovery),
-            Reversibility::Irreversible
-        );
-        assert_eq!(
             domain_reboot(RegistryReboot::Possible),
             RebootRequirement::Recommended
         );
         assert_eq!(
-            domain_privilege(RegistryPrivilege::ElevatedForApply, ExecutionIntent::Apply),
+            proposal_privilege(
+                RegistryPrivilege::ElevatedForApply,
+                true,
+                ExecutionIntent::Apply
+            ),
             Privilege::Administrator
+        );
+        assert_eq!(
+            domain_privilege(RegistryPrivilege::ElevatedForApply),
+            Privilege::User
         );
     }
 

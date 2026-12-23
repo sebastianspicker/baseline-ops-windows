@@ -6,14 +6,28 @@
   Retains fail-safe membership decisions, explicit ShouldProcess authority, and result reporting.
 #>
 
+function Get-GuardrailConfiguredAllowListPath {
+  param($Config)
+  $section = $Config.PSObject.Properties['LocalAdmins']
+  if (-not $section) { return $null }
+  if ($section.Value -isnot [System.Management.Automation.PSCustomObject]) { throw 'Configuration file cannot be used: LocalAdmins must be an object.' }
+  $entry = $section.Value.PSObject.Properties['AllowListPath']
+  if (-not $entry) { return $null }
+  # A share's owner would decide who is administrator, so only the command line may name one.
+  if ($entry.Value -isnot [string] -or [string]::IsNullOrWhiteSpace($entry.Value) -or $entry.Value -match '^\s*[\\/]{2}') {
+    throw 'Configuration file cannot be used: LocalAdmins.AllowListPath must be a local file path.'
+  }
+  return $entry.Value
+}
+
 function Initialize-GuardrailAllowInput {
   param($RunState)
   # Load config (optional)
   $cfg = Get-Config -Path $RunState.ConfigPath
   if ($cfg) {
     $RunState.result.ConfigLoaded = $true
-    if (-not $RunState.AllowListPath -and $cfg.LocalAdmins -and $cfg.LocalAdmins.AllowListPath) {
-      $RunState.AllowListPath = [string]$cfg.LocalAdmins.AllowListPath
+    if (-not $RunState.AllowListPath) {
+      $RunState.AllowListPath = Get-GuardrailConfiguredAllowListPath -Config $cfg
     }
   }
   $RunState.result.AllowListPathUsed = $RunState.AllowListPath
@@ -85,19 +99,21 @@ function Get-GuardrailMemberDiff {
   }
 }
 
+function Test-GuardrailUnexpectedMember {
+  param($RunState, $Member)
+  if ($Member.SID -and ($allowSIDs -contains $Member.SID -or $RunState.result.AlwaysKeepSIDs -contains $Member.SID)) {
+    return $false
+  }
+  # The built-in account is recognised even when its lookup failed; a domain's Administrator also ends with 500.
+  return ([string]$Member.SID -notmatch '^S-1-5-21-[\d-]+-500$' -or (Is-DomainLikePrincipal -MemberRecord $Member))
+}
+
 function Test-GuardrailRemovalCandidate {
   param($RunState, $Member)
-  if (-not $Member.SID) {
+  if (-not $Member.SID -or -not (Test-GuardrailUnexpectedMember -RunState $RunState -Member $Member)) {
     return $false
   }
-  if ($allowSIDs -contains $Member.SID) {
-    return $false
-  }
-  if ($RunState.result.AlwaysKeepSIDs -contains $Member.SID) {
-    return $false
-  }
-  $isDomainLike = Is-DomainLikePrincipal -MemberRecord $Member
-  if (-not $RunState.AllowDomainRemediation -and $isDomainLike) {
+  if (-not $RunState.AllowDomainRemediation -and (Is-DomainLikePrincipal -MemberRecord $Member)) {
     return $false
   }
   return (-not $RunState.result.FailSafeNoRemove)
@@ -106,6 +122,7 @@ function Test-GuardrailRemovalCandidate {
 function Initialize-GuardrailMemberState {
   param($RunState)
   $membersBefore = @(Get-AdministratorsGroupMembers -GroupName $adminGroupName)
+  $RunState.MembersRead = $true
   $RunState.result.MembersBefore = $membersBefore
   $diff = Get-GuardrailMemberDiff -RunState $RunState -Members $membersBefore
   $toAddSIDs = $diff.Add
@@ -115,7 +132,7 @@ function Initialize-GuardrailMemberState {
   $RunState.result.DriftDetected = (
     (@($unresolvedAllow).Count -gt 0) -or
     (@($toAddSIDs).Count -gt 0) -or
-    (@($toRemove).Count -gt 0)
+    (@($membersBefore | Where-Object { Test-GuardrailUnexpectedMember -RunState $RunState -Member $_ }).Count -gt 0)
   )
 }
 
@@ -129,12 +146,27 @@ function Invoke-GuardrailAdditions {
         Add-LocalGroupMember -Group $adminGroupName -SID $sidObj -ErrorAction Stop
         $RunState.result.AddedSIDs += $sid
       }
+      elseif (-not $WhatIfPreference) {
+        $RunState.AdditionsIncomplete = $true
+      }
     }
     catch {
+      $RunState.AdditionsIncomplete = $true
       $RunState.result.Errors += "Add $sid failed: $($_.Exception.Message)"
     }
   }
+  Confirm-GuardrailAdditions -RunState $RunState
+}
 
+function Confirm-GuardrailAdditions {
+  param($RunState)
+  if (@($RunState.result.AddedSIDs).Count -eq 0) { return }
+  $present = @(Get-AdministratorsGroupMembers -GroupName $adminGroupName | ForEach-Object { $_.SID })
+  foreach ($sid in @($RunState.result.AddedSIDs | Where-Object { $present -notcontains $_ })) {
+    $RunState.AdditionsIncomplete = $true
+    $RunState.result.Errors += "Add $sid failed: the account is not a member afterwards."
+  }
+  $RunState.result.AddedSIDs = @($RunState.result.AddedSIDs | Where-Object { $present -contains $_ })
 }
 
 function Get-GuardrailRemovalIdentity {
@@ -184,27 +216,22 @@ function Set-GuardrailPostState {
   param($RunState)
   $membersAfter = @(Get-AdministratorsGroupMembers -GroupName $adminGroupName)
   $RunState.result.MembersAfter = $membersAfter
-  $postDiff = Get-GuardrailMemberDiff -RunState $RunState -Members $membersAfter
-  $RunState.result.PostCompliant = (
-    (@($unresolvedAllow).Count -eq 0) -and
-    (@($postDiff.Add).Count -eq 0) -and
-    (@($postDiff.Remove).Count -eq 0) -and
-    (@($RunState.result.Errors).Count -eq 0)
-  )
+  $present = @($membersAfter | ForEach-Object { $_.SID })
+  foreach ($id in @($RunState.result.RemovedIds | Where-Object { $present -contains $_ })) {
+    $RunState.result.Errors += "Remove $id failed: the account is still a member."
+  }
+  $RunState.result.RemovedIds = @($RunState.result.RemovedIds | Where-Object { $present -notcontains $_ })
 }
 
 function Set-GuardrailStatus {
   param($RunState)
-  # Status + event
-  $ok = $true
-  if (@($RunState.result.Errors).Count -gt 0) {
-    $ok = $false
-  }
-  elseif ((-not $RunState.Remediate) -and $RunState.result.DriftDetected) {
-    $ok = $false
-  }
-  elseif ($RunState.Remediate -and ($RunState.result.PostCompliant -ne $true)) {
-    $ok = $false
+  # Judged on the state after the change; status + event
+  $members = if ($RunState.Remediate) { $RunState.result.MembersAfter } else { $RunState.result.MembersBefore }
+  Add-GuardrailStateFindings -RunState $RunState -Members @($members)
+  Add-GuardrailErrorFindings -RunState $RunState
+  $ok = (@($RunState.Findings).Count -eq 0)
+  if ($RunState.Remediate) {
+    $RunState.result.PostCompliant = $ok
   }
 
   if ($ok) {
@@ -239,7 +266,7 @@ function Write-GuardrailEvent {
       }))
   ) -join "`r`n"
 
-  Write-HealthEvent -Id $RunState.result.EventId -Message $RunState.result.EventMessage -Level $RunState.result.EventLevel
+  Write-HealthEvent -Id $RunState.result.EventId -Message $RunState.result.EventMessage -Level $RunState.result.EventLevel -Source $script:EventSource
 }
 
 function Set-GuardrailFatalError {
@@ -262,8 +289,9 @@ function Set-GuardrailFatalError {
   $RunState.result.EventId = 3510
   $RunState.result.EventLevel = 'Error'
   $RunState.result.EventMessage = "Local Admins Guardrail error: $errMsg"
+  Add-GuardrailErrorFindings -RunState $RunState
 
-  Write-HealthEvent -Id 3510 -Message $RunState.result.EventMessage -Level 'Error'
+  Write-HealthEvent -Id 3510 -Message $RunState.result.EventMessage -Level 'Error' -Source $script:EventSource
 }
 
 function Write-GuardrailConsole {
@@ -273,7 +301,7 @@ function Write-GuardrailConsole {
     $summaryObj = [pscustomobject]@{ ComputerName = $RunState.result.ComputerName
       Timestamp = Get-Date
     }
-    Write-ConsoleSummary -Summary $summaryObj -Findings ([System.Collections.ArrayList]::new()) `
+    Write-ConsoleSummary -Summary $summaryObj -Findings ([System.Collections.ArrayList]@($RunState.Findings)) `
       -CustomFields ([ordered]@{
         Group = $RunState.result.GroupName
         Status = ("{0} (EventId {1})" -f $RunState.result.EventLevel, $RunState.result.EventId)
@@ -296,18 +324,23 @@ function Write-GuardrailConsole {
 
 function Invoke-LocalAdminsGuardrail {
   param($RunState, $DecisionContext)
-  if (-not (Ensure-EventSource -Source $script:EventSource -LogName $script:EventLogName)) {
-    Write-Warning "EventSource could not be registered. EventLog tracing will be unavailable."
-  }
   $RunState.result = $null
   try {
     $adminGroupName = Get-AdministratorsGroupName
     $RunState.result = Get-GuardrailResult -RunState $RunState -GroupName $adminGroupName
     . Initialize-GuardrailPolicy -RunState $RunState
+    # Registering the source is a change, so it waits until the input is known to be usable.
+    $null = Ensure-EventSource -Source $script:EventSource -LogName $script:EventLogName -Mode $Mode -WhatIf:$WhatIfPreference
     . Initialize-GuardrailMemberState -RunState $RunState
     if ($RunState.Remediate) {
       Invoke-GuardrailAdditions -RunState $RunState -DecisionContext $DecisionContext
-      Invoke-GuardrailRemovals -RunState $RunState -DecisionContext $DecisionContext
+      # Never remove administrators while the replacements are missing: that can lock everyone out.
+      if ($RunState.AdditionsIncomplete -and @($toRemove).Count -gt 0) {
+        $RunState.result.Errors += 'Removals were skipped because not every allowed account could be added.'
+      }
+      else {
+        Invoke-GuardrailRemovals -RunState $RunState -DecisionContext $DecisionContext
+      }
       Set-GuardrailPostState -RunState $RunState
     }
     Set-GuardrailStatus -RunState $RunState
@@ -331,6 +364,9 @@ function New-GuardrailRunState {
     AllowListPath = $null
     ExtraAllow = $null
     Quiet = $null
+    Findings = [System.Collections.Generic.List[object]]::new()
+    MembersRead = $false
+    AdditionsIncomplete = $false
   }
   foreach ($key in $Inputs.Keys) { $state[$key] = $Inputs[$key] }
   return $state

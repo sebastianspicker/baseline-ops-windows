@@ -24,6 +24,8 @@ function New-WinGetSelfHealState {
     SupportsSourceAgreement = $false
     OverallOk = $false
     ResultToken = 'FAIL'
+    Failed = $false
+    AddDeclined = $false
   }
 }
 
@@ -46,25 +48,18 @@ function New-WinGetSelfHealInputs {
 }
 
 function Initialize-WinGetSelfHealEventSource {
-  try {
-    if (-not (Ensure-EventSource -Source 'WinGet-SelfHeal' -LogName Application)) {
-      Write-Warning 'EventSource could not be registered. EventLog tracing will be unavailable.'
-    }
-  }
-  catch {
-    Write-Warning 'EventSource could not be registered. EventLog tracing will be unavailable.'
-  }
+  $null = Ensure-EventSource -Source 'WinGet-SelfHeal' -LogName Application -Mode $Mode -WhatIf:$WhatIfPreference
 }
 
 function Initialize-WinGetSelfHealConfiguration {
   param([hashtable]$RunState)
-  $config = Get-Config -Path $RunState.Inputs.ConfigPath
+  $config = Read-RequiredJsonFile -Path $RunState.Inputs.ConfigPath
   if ($config) {
     $RunState.ConfigLoaded = $true
     $RunState.PrivateName = Get-WinGetConfiguredPrivateSourceName -RunState $RunState -Config $config
   }
-  $status = if ($RunState.ConfigLoaded) { 'OK' } else { 'Warning' }
-  $message = if ($RunState.ConfigLoaded) { 'Loaded (path redacted).' } else { 'Not loaded. Using defaults/parameters.' }
+  $status = if ($RunState.ConfigLoaded) { 'OK' } else { 'Skipped' }
+  $message = if ($RunState.ConfigLoaded) { 'Loaded (path redacted).' } else { 'No configuration file given. Using defaults/parameters.' }
   Add-Record -List $RunState.Records -Record (Get-CheckRecord -Name Config -Status $status -Message $message -Data @{
     ConfigPath = if ($RunState.Inputs.ConfigPath) { '[configured path]' } else { '[not configured]' }
     RequirePrivateSource = $RunState.Inputs.RequirePrivateSource
@@ -75,8 +70,9 @@ function Get-WinGetConfiguredPrivateSourceName {
   param([hashtable]$RunState, $Config)
   if ($RunState.Inputs.Remediate -or $RunState.PrivateName) { return $RunState.PrivateName }
   $configuredName = Get-NestedPropValue -Object $Config -Path @('Winget', 'PrivateSourceName')
-  if ($configuredName) { return [string]$configuredName }
-  return $RunState.PrivateName
+  if ($null -eq $configuredName) { return $RunState.PrivateName }
+  if ($configuredName -isnot [string]) { throw 'Configuration file cannot be used: Winget.PrivateSourceName must be a string.' }
+  return $configuredName
 }
 
 function Add-WinGetVersionRecord {
@@ -100,8 +96,6 @@ function Add-WinGetVersionRecord {
     Version = $Version.Raw
     Path = $RunState.WingetPath
   })
-  [void](Add-Finding -FindingList $script:Findings -Code 'Winget-Found' -Severity Low `
-    -Message "WinGet version $($Version.Raw) located at $($RunState.WingetPath)")
 }
 
 function Test-WinGetSelfHealExecutable {
@@ -116,6 +110,8 @@ function Test-WinGetSelfHealExecutable {
   $version = Parse-Version $versionResult.StdOut
   $RunState.WingetVersionRaw = $versionResult.StdOut.Trim()
   Add-WinGetVersionRecord -RunState $RunState -VersionResult $versionResult -Version $version
+  # Only the source refresh of Remediate needs this probe.
+  if (-not $RunState.Inputs.Remediate) { return }
   $RunState.SupportsSourceAgreement = Test-WingetSupportsAcceptSourceAgreements -WingetPath $RunState.WingetPath
   Add-Record -List $RunState.Records -Record (Get-CheckRecord -Name WinGetSourceUpdateCapabilities -Status OK `
     -Message 'Capability probe done.' -Data @{ AcceptSourceAgreementsForSourceUpdate = $RunState.SupportsSourceAgreement })
@@ -127,9 +123,24 @@ function Add-VcRedistRemediationRecord {
   $status = 'Error'
   $message = 'Install failed.'
   if ($detail -eq 'Skipped by ShouldProcess') { $status = 'Skipped'; $message = $detail }
-  elseif ($installed) { $status = 'OK'; $message = 'Installed.' }
+  elseif ($installed) { $status, $message = Confirm-VcRedistInstallation -RunState $RunState -Architecture $Architecture -Detail $detail }
+  if ($status -eq 'Error') { $RunState.Failed = $true }
   Add-Record -List $RunState.Records -Record (Get-CheckRecord -Name "VcRedist$($Architecture.ToUpper())Remediation" `
     -Status $status -Message $message -Data @{ Detail = $detail; InstallerPath = $InstallerPath })
+}
+
+function Confirm-VcRedistInstallation {
+  param([hashtable]$RunState, [string]$Architecture, [string]$Detail)
+  $present, $version = Test-VcRedistInstalled -Arch $Architecture
+  if ($present) {
+    # The check after the installation replaces the earlier "missing" record.
+    $name = "VcRedist$($Architecture.ToUpper())"
+    foreach ($old in @($RunState.Records.ToArray() | Where-Object Name -eq $name)) { [void]$RunState.Records.Remove($old) }
+    Add-Record -List $RunState.Records -Record (Get-CheckRecord -Name $name -Status OK -Message 'OK.' -Data @{ Version = $version })
+  }
+  if ($Detail -eq 'RestartRequired') { return 'Warning', 'Installed; a restart is required.' }
+  if ($present) { return 'OK', 'Installed.' }
+  return 'Error', 'The installer ended without error, but the package is not detected.'
 }
 
 function Test-WinGetVcRedistX64 {
@@ -144,6 +155,7 @@ function Test-WinGetVcRedistX64 {
   if (-not $RunState.VcX64Path) {
     Add-Record -List $RunState.Records -Record (Get-CheckRecord -Name VcRedistX64Remediation -Status Error `
       -Message 'Remediation requested but installer path not configured.')
+    $RunState.Failed = $true
     return
   }
   Add-VcRedistRemediationRecord -RunState $RunState -Architecture x64 -InstallerPath $RunState.VcX64Path
@@ -172,15 +184,31 @@ function Test-WinGetPrivateSource {
     Add-Record -List $RunState.Records -Record (Get-CheckRecord -Name PrivateSource -Status Error -Message 'Skipped (winget missing).')
     return
   }
-  $authorized = $RunState.Inputs.Remediate -and
-    $RunState.Inputs.BoundParameters.ContainsKey('PrivateSourceName') -and
-    $RunState.Inputs.BoundParameters.ContainsKey('PrivateSourceUrl') -and
+  $authorized = (Test-WinGetAddRequested -RunState $RunState) -and
     $RunState.Inputs.DecisionContext.ShouldProcess("WinGet source '$($RunState.PrivateName)'", 'Add the source if it is missing')
   $present, $message = Ensure-PrivateSource -WingetPath $RunState.WingetPath -Name $RunState.PrivateName `
     -Url $RunState.PrivateUrl -Type $RunState.PrivateType -DoIt:$authorized
-  $status = if ($present) { 'OK' } else { 'Error' }
-  Add-Record -List $RunState.Records -Record (Get-CheckRecord -Name PrivateSource -Status $status -Message $message `
+  Add-WinGetPrivateSourceRecord -RunState $RunState -Present ([bool]$present) -Message $message -Authorized ([bool]$authorized)
+}
+
+function Add-WinGetPrivateSourceRecord {
+  param([hashtable]$RunState, [bool]$Present, [string]$Message, [bool]$Authorized)
+  $status = if ($Present) { 'OK' } else { 'Error' }
+  if (-not $Present -and $Authorized) { $RunState.Failed = $true }
+  # A declined or simulated addition is not an error of the run, but the source is still missing.
+  if (-not $Present -and -not $Authorized -and (Test-WinGetAddRequested -RunState $RunState)) {
+    $status = 'Skipped'
+    $RunState.AddDeclined = $true
+  }
+  Add-Record -List $RunState.Records -Record (Get-CheckRecord -Name PrivateSource -Status $status -Message $Message `
     -Data (Get-PrivateSourceResultMetadata -Name $RunState.PrivateName -Type $RunState.PrivateType))
+}
+
+function Test-WinGetAddRequested {
+  param([hashtable]$RunState)
+  return ($RunState.Inputs.Remediate -and
+    $RunState.Inputs.BoundParameters.ContainsKey('PrivateSourceName') -and
+    $RunState.Inputs.BoundParameters.ContainsKey('PrivateSourceUrl'))
 }
 
 function Add-WinGetSourceUpdateFailure {
@@ -190,6 +218,7 @@ function Add-WinGetSourceUpdateFailure {
     $diagnostic = Get-WingetErrorText -WingetPath $RunState.WingetPath -ExitCode $UpdateResult.ExitCode
   }
   $status = if ($RunState.Inputs.FailOnSourceUpdateError) { 'Error' } else { 'Warning' }
+  if ($status -eq 'Error') { $RunState.Failed = $true }
   Add-Record -List $RunState.Records -Record (Get-CheckRecord -Name SourceUpdate -Status $status -Message 'Failed.' -Data @{
     ExitCode = $UpdateResult.ExitCode
     ExitCodeHex = Convert-ExitCodeToHex32 -ExitCode $UpdateResult.ExitCode
@@ -274,25 +303,37 @@ function Get-WinGetSelfHealDisplayValues {
   }
 }
 
+function Add-WinGetSelfHealFindings {
+  param([hashtable]$RunState)
+  foreach ($record in @($RunState.Records.ToArray() | Where-Object Status -in 'Error', 'Warning')) {
+    $severity = if ($record.Status -eq 'Error') { 'High' } else { 'Medium' }
+    Add-Finding -FindingList $script:Findings -Code "WinGet-$($record.Name)" -Severity $severity -Message "$($record.Name): $($record.Message)"
+  }
+  if ($RunState.AddDeclined) {
+    Add-Finding -FindingList $script:Findings -Code 'WinGet-PrivateSourceMissing' -Severity 'High' -Message 'The private source is missing and was not added.'
+  }
+}
+
 function Complete-WinGetSelfHeal {
   param([hashtable]$RunState)
   if ($RunState.Records.Count -eq 0) {
     Add-Record -List $RunState.Records -Record (Get-CheckRecord -Name Runtime -Status Error `
       -Message 'No records were produced (early termination).')
+    $RunState.Failed = $true
   }
-  $RunState.OverallOk = Get-OverallOk -Records $RunState.Records.ToArray()
+  Add-WinGetSelfHealFindings -RunState $RunState
+  $RunState.OverallOk = (Get-OverallOk -Records $RunState.Records.ToArray()) -and -not $RunState.AddDeclined
   Write-WinGetSelfHealEvent -RunState $RunState
   Write-WinGetSelfHealSummary -RunState $RunState
-  $hasWarnings = @($RunState.Records.ToArray() | Where-Object Status -eq Warning).Count -gt 0
-  $RunState.ResultToken = if (-not $RunState.OverallOk) { 'FAIL' } elseif ($hasWarnings -or $script:Findings.Count -gt 0) { 'WARN' } else { 'OK' }
-  if ($RunState.Inputs.Strict -and $RunState.ResultToken -eq 'WARN') { $RunState.ResultToken = 'FAIL' }
+  $RunState.ResultToken = Get-OpenFindingResultToken -Findings $script:Findings.ToArray() -Strict:$RunState.Inputs.Strict -Failed:$RunState.Failed
 }
 
 function Invoke-WinGetSelfHeal {
   param([hashtable]$RunState)
   try {
-    Initialize-WinGetSelfHealEventSource
     Initialize-WinGetSelfHealConfiguration -RunState $RunState
+    # Registering the source is a change, so it waits until the input is known to be usable.
+    Initialize-WinGetSelfHealEventSource
     Test-WinGetSelfHealExecutable -RunState $RunState
     Test-WinGetVcRedistX64 -RunState $RunState
     Test-WinGetVcRedistX86 -RunState $RunState
@@ -300,6 +341,7 @@ function Invoke-WinGetSelfHeal {
     Update-WinGetSources -RunState $RunState
   }
   catch {
+    $RunState.Failed = $true
     Add-Record -List $RunState.Records -Record (Get-CheckRecord -Name UnhandledException -Status Error `
       -Message $_.Exception.Message -Data @{ Position = Get-TextOrEmpty $_.InvocationInfo.PositionMessage })
   }

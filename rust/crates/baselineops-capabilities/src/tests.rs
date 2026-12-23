@@ -18,7 +18,7 @@ fn registry_contains_exactly_the_legacy_leaf_scripts() {
         assert!(!descriptor.legacy_script.starts_with("00-"));
         assert_eq!(
             descriptor.maturity,
-            if matches!(descriptor.legacy_number, 9 | 11 | 12 | 21) {
+            if matches!(descriptor.legacy_number, 6 | 7 | 9 | 11 | 12 | 15 | 19 | 21) {
                 ImplementationMaturity::InDevelopment
             } else {
                 ImplementationMaturity::CodeComplete
@@ -42,6 +42,13 @@ fn code_complete_registry_has_no_production_mutation_authority() {
         descriptor.maturity != ImplementationMaturity::Implemented
             && descriptor.apply_eligibility == ApplyEligibility::EvidenceRequired
             && descriptor.apply_handler.is_none()
+    }));
+}
+
+#[test]
+fn partial_capabilities_advertise_no_apply() {
+    assert!(CAPABILITIES.iter().all(|descriptor| {
+        descriptor.maturity != ImplementationMaturity::InDevelopment || !descriptor.operations.apply
     }));
 }
 
@@ -81,14 +88,7 @@ fn app_control_descriptor_is_a_bounded_read_only_development_hook() {
 fn read_only_development_hooks_preserve_descriptor_invariants() {
     for (ids, wave) in [
         (&["v3.storage.reliability", "v3.backup.readiness"][..], 2),
-        (
-            &[
-                "v3.software.inventory",
-                "v3.patch.missing",
-                "v3.eventlog.fast-triage",
-            ][..],
-            5,
-        ),
+        (&["v3.patch.missing", "v3.eventlog.fast-triage"][..], 5),
         (
             &["v3.network.configuration", "v3.service-process.inventory"][..],
             2,

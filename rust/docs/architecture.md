@@ -8,8 +8,8 @@ dependency on Windows or presentation code.
 The capability registry is compiled into the binaries. It does not load plugins, libraries,
 scripts, or command text at runtime.
 
-JSON is the authoritative v3 representation. Console output, JSON Lines, and flattened CSV are
-views of `ResultV3`. Every input is read as bounded UTF-8 and validated against a closed schema.
+JSON is the only v3 result format: the command line prints one `ResultV3` document per audit. Every
+input is read as bounded UTF-8 and validated against a closed schema.
 Profiles contain typed parameters and dependencies, never raw command lines or arbitrary executable
 arguments.
 
@@ -17,7 +17,7 @@ arguments.
 
 BaselineOps separates observation, approval, and privileged changes:
 
-1. `audit` observes endpoint state. It writes only requested reports or evidence artifacts.
+1. `audit` observes endpoint state. It writes no file; the result goes to standard output.
 2. `plan` observes the same state and produces ordered typed actions. Each action records its
    preconditions, digests, expiry, host binding, required privilege, risk, reversibility, and reboot
    behavior.
@@ -38,6 +38,12 @@ signer. The standard-user and elevated processes communicate over a mutually aut
 ACL-restricted named pipe. The worker records actions in an append-only journal under the
 API-resolved `%ProgramData%\BaselineOps\Runs` directory.
 
+These checks identify the program at the other end of the pipe, not the person in front of it. A
+process that already runs as the same user can control the standard-user command line, read the
+proposed digest, and send the approval. Against such a process only the Windows elevation prompt
+protects. Its reach stays limited to the typed actions that the worker derives from a valid profile;
+it cannot choose paths, commands, or registry keys.
+
 The two-message approval protocol, pipe authentication, authenticated installed-package inventory,
 and subject-plus-SPKI signer pinning are implemented in code. They still need signed Windows UAC,
 DACL, package, and signer fixtures. The first sealed Windows Update action can create a protected
@@ -46,7 +52,9 @@ identity also remains unverified. Cancellation is checked only between actions, 
 first failure, and rollback is available only for capabilities with a tested reversible action.
 
 Protected-install checks keep handles to the package root, executable, and ancestor directories
-through launch. Before capability work, the bootstrap waits until the process belongs to a native
+through launch. The executable's handle has read access, so opening it fails while another program
+can still write to the file, and it blocks later writes, renames, and deletion. The directory handles
+only fix identity; owner and access list protect the directories. Before capability work, the bootstrap waits until the process belongs to a native
 Job Object configured with kill-on-close and no breakaway. Tests for exact launcher-job identity,
 Windows replacement and ACL races, and retained resource-handle transfer are still required.
 Resource metadata by itself cannot authorize input to the worker.
@@ -118,8 +126,10 @@ executable only when it supplies an exact token policy, deadline, output limits,
 parser, and mandatory source identity. Product and vendor tools must match an exact SHA-256 digest.
 
 Fixed tools from Windows System32 must stay under the API-resolved, protected System32 directory,
-have exactly one hard link, pass owner, DACL, ancestor, and WinVerifyTrust checks, and match the exact
-Microsoft Windows publisher subject. A timeout or truncated output is an error. Windows APIs are
+pass owner, DACL, ancestor, and WinVerifyTrust checks, and match the exact Microsoft Windows publisher
+subject. They may have several hard links, because Windows links its component files into WinSxS, and
+their signature may come from a Windows system catalog instead of the file. All other executables need
+exactly one link and an embedded signature. A timeout or truncated output is an error. Windows APIs are
 preferred. Any native-tool use, including localized or signed Windows fixtures, is recorded in the
 parity ledger.
 

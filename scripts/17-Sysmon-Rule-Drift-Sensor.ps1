@@ -64,7 +64,8 @@ This prevents unstable ratio decisions while the baseline is still "warming up" 
 If set, overwrites each baseline value with the current window count (no EMA smoothing for that run).
 Useful after known environment changes or after deploying a new Sysmon configuration.
 .PARAMETER TriggerReapply
-If set, triggers remediation when at least one rule is HARDZERO.
+If set together with -Mode Remediate, triggers remediation when at least one rule is HARDZERO.
+The updater applies the Sysmon configuration that -ConfigPath names.
 Remediation is only attempted if the remediation script passes policy checks (existence and optional signature requirement).
 .PARAMETER RemediationScriptPath
   Optional identity path for the remediation script. Only the canonical
@@ -79,9 +80,9 @@ If set, the remediation process is started with -ExecutionPolicy Bypass.
 Use only if you explicitly require it for your environment.
 .PARAMETER UseBuiltInDefaultRules
 If the catalog cannot be loaded, use a small built-in rule set instead of an empty catalog.
-If not set (default), catalog fallback uses an empty rule list to avoid false positives.
+If not set (default) and no catalog is given, no rule is configured: the status is NO_RULES and the result WARN.
 .PARAMETER AttemptEnableChannel
-If the Sysmon channel exists but is disabled, optionally attempt to enable it.
+If the Sysmon channel exists but is disabled, enable it. Needs -Mode Remediate; asks for confirmation.
 This requires elevated permissions. If the channel cannot be enabled, the script continues with CHANNEL_UNAVAILABLE.
 .PARAMETER MaxEvents
 Maximum number of event records retained for the entire run. If more records match, evidence is marked truncated and the result is FAIL.
@@ -94,13 +95,14 @@ Pipeline mode:
 .PARAMETER Mode
   Execution mode. 'Audit' reports only; 'Remediate' applies changes.
 .PARAMETER ConfigPath
-  Path to JSON configuration file.
+  Path to the Sysmon configuration XML file that -TriggerReapply hands to 16-Sysmon-Config-Updater.ps1.
+  A path that does not exist ends the run as FAIL.
 .PARAMETER OutputFormat
   Output format: Console, Json, Csv, or None.
 .PARAMETER OutputPath
   File path for Json/Csv output.
 .PARAMETER Strict
-  Treat warnings as failures.
+  Treat every open finding as a failure.
 .PARAMETER Quiet
   Suppress console output.
 .PARAMETER NoColor
@@ -112,7 +114,7 @@ A single PSCustomObject with these top-level properties (subject to minor extens
 - HostName (string)
 - WindowHours (int)
 - StartTime (string)
-- Status (string): OK | ANOMALIES_DETECTED | CHANNEL_UNAVAILABLE | ERROR
+- Status (string): OK | ANOMALIES_DETECTED | NO_RULES | CHANNEL_UNAVAILABLE | ERROR
 - CatalogSource (string): Path or DEFAULT
 - StatePath (string)
 - StateWriteOk (bool)
@@ -142,7 +144,7 @@ Force a full baseline reset (rebaseline):
 .\17-Sysmon-Rule-Drift-Sensor.ps1 -Rebaseline
 .EXAMPLE
 Run with remediation enabled (and require signed remediation script):
-.\17-Sysmon-Rule-Drift-Sensor.ps1 -TriggerReapply -RequireSignedRemediationScript
+.\17-Sysmon-Rule-Drift-Sensor.ps1 -Mode Remediate -TriggerReapply -ConfigPath $SysmonConfigPath -RequireSignedRemediationScript
 .EXAMPLE
 Run with a custom catalog. The state path remains fixed under CommonApplicationData:
 .\17-Sysmon-Rule-Drift-Sensor.ps1 -CatalogPath $CatalogPath
@@ -205,6 +207,7 @@ Import-Module (Join-Path $script:LibPath 'Output.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'EventLog.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'External.psm1') -Force -DisableNameChecking
 Import-Module (Join-Path $script:LibPath 'Validation.psm1') -Force
+Import-Module (Join-Path $script:LibPath 'Results.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'JsonCatalog.psm1') -Force
 Import-Module (Join-Path $script:LibPath Serialization.psm1) -Force
 Set-StrictMode -Version Latest
@@ -241,6 +244,7 @@ if ($EntryBoundParameters.ContainsKey('CatalogPath')) {
   $RunState.catalog = $null
   $RunState.catalogSource = 'DEFAULT'
 }
+$RunState.sysmonConfigPath = if ($EntryBoundParameters.ContainsKey('ConfigPath')) { Resolve-SysmonSensorConfigPath -Path $ConfigPath }
 $RunState.isWindowsHost = ($env:OS -eq 'Windows_NT')
   $script:RunState = $RunState
 }
@@ -274,25 +278,23 @@ if (-not $RunState.isWindowsHost) {
 function Invoke-Capability17MainPhase01 {
   param([hashtable]$RunState)
   $StatePath = Get-SysmonStatePath -RequestedPath $StatePath -FileName 'rule-drift-sensor-state.json'
-  if (-not (Ensure-EventSource -SourceName $script:EventSourceName -LogName $script:EventLogName)) {
-    Write-Warning "EventSource could not be registered. EventLog tracing will be unavailable."
-  }
+  $null = Ensure-EventSource -SourceName $script:EventSourceName -LogName $script:EventLogName -Mode $Mode -WhatIf:$WhatIfPreference
   $channel = Get-SysmonChannelStatus
   $channel = Enable-SysmonChannelIfRequested -ChannelStatus $channel
   $defaultCatalog = Get-DefaultCatalog -DefaultWindowHours $WindowHours -DefaultAlpha $RunState.Alpha -DefaultRatioFloor $RunState.RatioFloor -DefaultRatioUpper $RunState.RatioUpper -DefaultMinBaselineToCompare $RunState.MinBaselineToCompare -WithBuiltInRules:$UseBuiltInDefaultRules
   if ($null -eq $RunState.catalog) { $RunState.catalog = $defaultCatalog }
   # Apply catalog settings only if caller did not override
-  if ($RunState.catalog.PSObject.Properties.Name -contains 'WindowHours' -and -not $script:__EntryBoundParameters.ContainsKey('WindowHours')) { $WindowHours = [int]$RunState.catalog.WindowHours }
+  if ($null -ne $RunState.catalog.PSObject.Properties['WindowHours'] -and -not $script:__EntryBoundParameters.ContainsKey('WindowHours')) { $WindowHours = [int]$RunState.catalog.WindowHours }
 }
 function Invoke-Capability17MainPhase02 {
   param([hashtable]$RunState)
-  if ($RunState.catalog.PSObject.Properties.Name -contains 'Alpha' -and -not $script:__EntryBoundParameters.ContainsKey('Alpha')) { $RunState.Alpha = [double]$RunState.catalog.Alpha }
-  if ($RunState.catalog.PSObject.Properties.Name -contains 'RatioFloor' -and -not $script:__EntryBoundParameters.ContainsKey('RatioFloor')) { $RunState.RatioFloor = [double]$RunState.catalog.RatioFloor }
+  if ($null -ne $RunState.catalog.PSObject.Properties['Alpha'] -and -not $script:__EntryBoundParameters.ContainsKey('Alpha')) { $RunState.Alpha = [double]$RunState.catalog.Alpha }
+  if ($null -ne $RunState.catalog.PSObject.Properties['RatioFloor'] -and -not $script:__EntryBoundParameters.ContainsKey('RatioFloor')) { $RunState.RatioFloor = [double]$RunState.catalog.RatioFloor }
 }
 function Invoke-Capability17MainPhase03 {
   param([hashtable]$RunState)
-  if ($RunState.catalog.PSObject.Properties.Name -contains 'RatioUpper' -and -not $script:__EntryBoundParameters.ContainsKey('RatioUpper')) { $RunState.RatioUpper = [double]$RunState.catalog.RatioUpper }
-  if ($RunState.catalog.PSObject.Properties.Name -contains 'MinBaselineToCompare' -and -not $script:__EntryBoundParameters.ContainsKey('MinBaselineToCompare')) { $RunState.MinBaselineToCompare = [int]$RunState.catalog.MinBaselineToCompare }
+  if ($null -ne $RunState.catalog.PSObject.Properties['RatioUpper'] -and -not $script:__EntryBoundParameters.ContainsKey('RatioUpper')) { $RunState.RatioUpper = [double]$RunState.catalog.RatioUpper }
+  if ($null -ne $RunState.catalog.PSObject.Properties['MinBaselineToCompare'] -and -not $script:__EntryBoundParameters.ContainsKey('MinBaselineToCompare')) { $RunState.MinBaselineToCompare = [int]$RunState.catalog.MinBaselineToCompare }
   $RunState.startTime = (Get-Date).AddHours(-$WindowHours)
 }
 function Set-SysmonUnavailableResult {
@@ -321,7 +323,7 @@ function Initialize-SysmonRuleEvaluation {
 }
 function Get-SysmonRuleEvidence {
   param([hashtable]$RunState)
-    $activeRules = @($RunState.catalog.Rules | Where-Object { $_ -and $_.PSObject.Properties.Name -contains 'Id' -and -not ($_.PSObject.Properties.Name -contains 'Disabled' -and $_.Disabled -eq $true) })
+    $activeRules = @($RunState.catalog.Rules | Where-Object { $_ -and $null -ne $_.PSObject.Properties['Id'] -and -not ($null -ne $_.PSObject.Properties['Disabled'] -and $_.Disabled -eq $true) })
     $queryIds = @(@($activeRules | ForEach-Object { [int]$_.Id }) + 16 | Sort-Object -Unique)
     $workStopwatch = [Diagnostics.Stopwatch]::StartNew()
     $eventEvidence = Get-BoundedSysmonEventEvidence -EventIds $queryIds -StartTime $RunState.startTime -MaximumEvents $MaxEvents -MaximumSeconds $MaxQuerySeconds -RunState $RunState
@@ -330,7 +332,7 @@ function Get-SysmonRuleEvidence {
 }
 function Test-SysmonRulePropertyTruthy {
   param($Rule, [string]$Name)
-  return [bool](($Rule.PSObject.Properties.Name -contains $Name) -and ($Rule.$Name))
+  return [bool](($null -ne $Rule.PSObject.Properties[$Name]) -and ($Rule.$Name))
 }
 function Initialize-SysmonRuleIteration {
   param([hashtable]$RunState)
@@ -407,12 +409,9 @@ function Invoke-SysmonReapplyIfNeeded {
   param([hashtable]$RunState)
     $overallStatus = Resolve-SysmonOverallStatus -Rules $RunState.ruleResults -StateWriteOk $RunState.stateWriteOk -EvidenceComplete $evidenceComplete
     if ((Test-SysmonReapplyRequested -Mode $Mode -TriggerReapply $TriggerReapply) -and $evidenceComplete -and $overallStatus -ne 'ERROR') {
-        $hasHardZero = @($RunState.ruleResults | Where-Object { $_.Status -eq 'HARDZERO' }).Count -gt 0
-        if ($hasHardZero) {
-          $RunState.remediationResult = Invoke-RemediationScript -ScriptPath $RemediationScriptPath -RequireSignature:$RequireSignedRemediationScript -RunState $RunState
-          if (($RunState.remediationResult.Attempted) -and (-not $RunState.remediationResult.Success)) {
-            $overallStatus = 'ERROR'
-          }
+        $RunState.remediationResult = Invoke-SysmonHardZeroReapply -ScriptPath $RemediationScriptPath -RequireSignature:$RequireSignedRemediationScript -RunState $RunState
+        if ($RunState.remediationResult -and $RunState.remediationResult.Attempted -and -not $RunState.remediationResult.Success) {
+          $overallStatus = 'ERROR'
         }
     }
 }
@@ -475,16 +474,16 @@ function Invoke-Capability17Main {
   . Invoke-Capability17MainPhase02 -RunState $RunState
   . Invoke-Capability17MainPhase03 -RunState $RunState
   . Invoke-Capability17MainPhase04 -RunState $RunState
+  $RunState.findings = Get-SysmonSensorFindings -Final $final
 }
 . Invoke-Capability17Main -EntryBoundParameters $PSBoundParameters -RunState $RunState
 # V2 output contract
 function Get-Capability17ResultToken {
-  $resultToken = if ($final.Status -in @('FAIL', 'ERROR')) { 'FAIL' } elseif ($final.Status -ne 'OK') { 'WARN' } else { 'OK' }
-  if ($Strict -and $resultToken -eq 'WARN') { $resultToken = 'FAIL' }
-  return $resultToken
+  param($Findings)
+  return Get-OpenFindingResultToken -Findings $Findings -Strict:$Strict -Failed:($final.Status -in @('FAIL', 'ERROR'))
 }
-$resultToken = Get-Capability17ResultToken
-$v2Result = Get-V2ResultObject -ScriptName '17-Sysmon-Rule-Drift-Sensor.ps1' -Mode $Mode -Result $resultToken -Findings @() -Summary $final -Metadata @{}
+$resultToken = Get-Capability17ResultToken -Findings $RunState.findings
+$v2Result = Get-V2ResultObject -ScriptName '17-Sysmon-Rule-Drift-Sensor.ps1' -Mode $Mode -Result $resultToken -Findings $RunState.findings -Summary $final -Metadata @{}
 Write-ResultObject -ResultObject $v2Result -OutputFormat $OutputFormat -OutputPath $OutputPath
 if ($PassThru) { $v2Result }
 exit (Get-V2ExitCode -Result $resultToken)

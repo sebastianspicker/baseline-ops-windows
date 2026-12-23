@@ -19,7 +19,8 @@ use baselineops_capabilities::{
 #[cfg(any(windows, test))]
 const SYSMON_CHANNEL: &str = "Microsoft-Windows-Sysmon/Operational";
 #[cfg(any(windows, test))]
-const SYSMON_XPATH: &str = "*[System[Provider[@Name='Microsoft-Windows-Sysmon'] and (EventID=4 or EventID=16 or EventID=255)]]";
+// The last 24 hours: an older error must not fail every later run.
+const SYSMON_XPATH: &str = "*[System[Provider[@Name='Microsoft-Windows-Sysmon'] and (EventID=4 or EventID=16 or EventID=255) and TimeCreated[timediff(@SystemTime) <= 86400000]]]";
 #[cfg(windows)]
 const MAX_SYSMON_IMAGE_BYTES: u64 = 256 * 1024 * 1024;
 #[cfg(windows)]
@@ -375,6 +376,7 @@ mod tests {
     fn fixed_event_query_has_no_caller_controlled_channel_or_bounds() {
         let query = fixed_event_query();
         assert_eq!(query.channel, SYSMON_CHANNEL);
+        assert!(query.xpath.contains("timediff(@SystemTime) <= 86400000"));
         assert_eq!(query.max_records, MAX_SYSMON_EVENTS);
         assert_eq!(query.max_xml_bytes, MAX_SYSMON_EVENT_XML_BYTES);
     }

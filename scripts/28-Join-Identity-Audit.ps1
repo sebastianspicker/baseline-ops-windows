@@ -6,6 +6,7 @@ Audit device identity (hostname, domain/workgroup, domain role, OS base data).
 .DESCRIPTION
 Pipeline: emits exactly one structured object (no strings, no formatting objects).
 Console: prints a human-readable summary using Write-UiLine only (not the pipeline).
+This script only audits. -Mode Remediate changes nothing and adds the finding JOIN-ModeDowngradeToAudit.
 
 .PARAMETER ExpectedDomain
 Optional. If provided (or loaded from JSON), deviations are reported as findings.
@@ -14,14 +15,15 @@ Optional. If provided (or loaded from JSON), deviations are reported as findings
 Optional explicit destination for exporting the Summary to CSV. JSON ExportPath is ignored.
 
 .PARAMETER ConfigPath
-Optional JSON configuration file path supplied with $ConfigPath.
+Optional JSON configuration file with ExpectedDomain. A file that is given but cannot be used (missing, empty,
+invalid, wrong type) gives the result FAIL.
 
 .PARAMETER NoConsoleSummary
 Suppress the console summary output.
 
 
 .PARAMETER Mode
-  Execution mode. 'Audit' reports only; 'Remediate' applies changes.
+  'Audit' or 'Remediate'. This script only audits.
 
 .PARAMETER OutputFormat
   Output format: Console, Json, Csv, or None.
@@ -42,10 +44,7 @@ Suppress the console summary output.
   Disable colored output.
 
 .OUTPUTS
-PSCustomObject with:
-- Flattened top-level properties for a clean default view
-- Summary  (PSCustomObject)
-- Findings (object[])
+With -PassThru: the v2 result object with Summary and Findings.
 .EXAMPLE
   .\28-Join-Identity-Audit.ps1
 
@@ -72,8 +71,10 @@ param(
 Import-Module (Join-Path $script:LibPath 'Output.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'Console.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'Results.psm1') -Force
+Import-Module (Join-Path $script:LibPath 'Common.psm1') -Force -DisableNameChecking
 Import-Module (Join-Path $script:LibPath Serialization.psm1) -Force
 Import-Module (Join-Path $script:LibPath 'Validation.psm1')
+Import-Module (Join-Path $script:LibPath 'JsonCatalog.psm1') -Force
 
 Set-StrictMode -Version Latest
 $script:__V2Context = Initialize-V2Context -ScriptName '28-Join-Identity-Audit.ps1' -BoundParameters $PSBoundParameters `
@@ -98,10 +99,6 @@ if (-not $isWindowsHost) {
   exit (Get-V2ExitCode -Result $unsupportedResult)
 }
 
-# region Helpers
-
-$Findings = Get-FindingsList
-
 function Get-StringOrNull {
   [CmdletBinding()]
   param([AllowNull()][object]$Value)
@@ -121,296 +118,217 @@ function Resolve-DomainRoleText {
   return "Unknown($DomainRole)"
 }
 
-function Import-JsonConfig {
-  [CmdletBinding()]
-  param([string]$Path)
+# Throws when the given file or one of its values cannot be used.
+function Import-JoinSettings {
+  param([AllowNull()][AllowEmptyString()][string]$Path)
 
-  if ([string]::IsNullOrWhiteSpace($Path)) { return $null }
-  if (-not (Test-Path -LiteralPath $Path)) { return $null }
-
-  try {
-    $raw = Get-BoundedUtf8FileContent -Path $Path -MaximumBytes 1048576
-    if ([string]::IsNullOrWhiteSpace($raw)) { return $null }
-    $raw | ConvertFrom-Json
-  }
-  catch {
-    Add-Finding -FindingList $Findings -Code 'CONFIG-JsonInvalid' -Severity 'Medium' -Message ("Config JSON could not be loaded from '{0}': {1}" -f $Path, $_.Exception.Message) -TimestampLocal
-    $null
+  $json = Read-RequiredJsonFile -Path $Path
+  $expected = Get-OptionalProperty -Object $json -Name 'ExpectedDomain'
+  if ($null -ne $expected -and $expected -isnot [string]) { throw 'ExpectedDomain in the configuration file must be a string.' }
+  [pscustomobject]@{
+    ExpectedDomain = Get-StringOrNull $expected
+    ExportPath     = Get-OptionalProperty -Object $json -Name 'ExportPath'
   }
 }
 
+# Parameters win over the configuration file; the file never chooses the export destination.
+function Get-JoinEffectiveSettings {
+  param([Parameter(Mandatory)][System.Collections.IDictionary]$Bound, [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.List[object]]$Findings)
 
-
-# endregion Helpers
-
-# region Defaults + config overlay
-
-function Invoke-Capability28MainPhase01 {
-  $effective = [pscustomobject]@{
-    ExpectedDomain = $null
-    ExportPath     = $null
-    ConfigPathUsed = $ConfigPath
-    ConfigLoaded   = $false
-  }
-
-  $config = Import-JsonConfig -Path $ConfigPath
-  if ($config) {
-    $effective.ConfigLoaded = $true
-
-    $cfgExpectedDomain = Get-StringOrNull $config.ExpectedDomain
-    if ($cfgExpectedDomain) { $effective.ExpectedDomain = $cfgExpectedDomain }
-
-    $cfgExportPath = Get-StringOrNull $config.ExportPath
-    $effective.ExportPath = Resolve-OperatorControlledOutputPath -DefaultPath $null `
-      -ConfiguredPath $cfgExportPath -SettingName 'ExportPath'
-  }
-
-  # Parameters win
-  if ($script:__EntryBoundParameters.ContainsKey('ExpectedDomain')) {
-    $p = Get-StringOrNull $ExpectedDomain
-    if ($p) { $effective.ExpectedDomain = $p }
-  }
-}
-function Invoke-Capability28MainPhase02 {
-  param([hashtable]$RunState)
-  if ($script:__EntryBoundParameters.ContainsKey('ExportPath')) {
-    $p = Get-StringOrNull $ExportPath
-    if ($p) { $effective.ExportPath = $p }
-  }
-
-  # endregion Defaults + config overlay
-
-  # region Data collection
-
-  $RunState.ci = $null
+  $path = [string]$Bound['ConfigPath']
+  $effective = [pscustomobject]@{ ExpectedDomain = $null; ExportPath = $null; ConfigPathUsed = $path; ConfigLoaded = $false; ConfigUsable = $true }
+  $configuredExportPath = $null
   try {
-    $RunState.ci = Get-ComputerInfo -Property `
-      CsName, CsDomain, CsWorkgroup, CsDomainRole, CsDNSHostName, `
-      OsName, OsVersion, OsBuildNumber, WindowsProductName, WindowsVersion, TimeZone
+    $config = Import-JoinSettings -Path $path
+    $effective.ExpectedDomain = $config.ExpectedDomain
+    $configuredExportPath = $config.ExportPath
+    $effective.ConfigLoaded = -not [string]::IsNullOrWhiteSpace($path)
+  } catch {
+    $effective.ConfigUsable = $false
+    Add-Finding -FindingList $Findings -Code 'CONFIG-JsonInvalid' -Severity 'High' -Message $_.Exception.Message -TimestampLocal
   }
-  catch {
+  $effective.ExportPath = Resolve-OperatorControlledOutputPath -ExplicitPath (Get-StringOrNull $Bound['ExportPath']) `
+    -DefaultPath $null -ConfiguredPath $configuredExportPath -SettingName 'ExportPath'
+  $expected = Get-StringOrNull $Bound['ExpectedDomain']
+  if ($expected) { $effective.ExpectedDomain = $expected }
+  return $effective
+}
+
+function Get-JoinComputerInfo {
+  param([Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.List[object]]$Findings)
+
+  try {
+    return Get-ComputerInfo -Property CsName, CsDomain, CsWorkgroup, CsDomainRole, CsDNSHostName, `
+      OsName, OsVersion, OsBuildNumber, WindowsProductName, WindowsVersion, TimeZone -ErrorAction Stop
+  } catch {
     Add-Finding -FindingList $Findings -Code 'DATA-GetComputerInfo-Failed' -Severity 'High' -Message ("Get-ComputerInfo failed: {0}" -f $_.Exception.Message) -TimestampLocal
   }
+}
 
-  $RunState.cs = $null
+function Get-JoinComputerSystem {
+  param([Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.List[object]]$Findings)
+
   try {
-    $RunState.cs = Get-CimInstance -ClassName Win32_ComputerSystem
-  }
-  catch {
+    return Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop
+  } catch {
     Add-Finding -FindingList $Findings -Code 'DATA-CIM-Win32_ComputerSystem-Failed' -Severity 'High' -Message ("Get-CimInstance Win32_ComputerSystem failed: {0}" -f $_.Exception.Message) -TimestampLocal
   }
 }
-function Invoke-Capability28MainPhase03 {
-  param([hashtable]$RunState)
-  $domainRoleValue = if ($RunState.cs -and $null -ne $RunState.cs.DomainRole) { [int]$RunState.cs.DomainRole } else { $null }
-  $RunState.domainRoleText  = Resolve-DomainRoleText -DomainRole $domainRoleValue
-}
-function Invoke-Capability28MainPhase04 {
-  param([hashtable]$RunState)
-  if ($effective.ExpectedDomain) {
-    if (-not $RunState.cs) {
-      Add-Finding -FindingList $Findings -Code 'JOIN-Unknown' -Severity 'Medium' -Message 'Domain join status could not be determined (Win32_ComputerSystem not available).' -TimestampLocal
-    }
-    else {
-      if ($RunState.cs.PartOfDomain -ne $true) {
-        Add-Finding -FindingList $Findings -Code 'JOIN-NotDomainJoined' -Severity 'High' -Message 'System is not domain-joined (PartOfDomain is False/Null).' -TimestampLocal
-      }
-      else {
-        if ([string]::IsNullOrWhiteSpace([string]$RunState.cs.Domain)) {
-          Add-Finding -FindingList $Findings -Code 'JOIN-DomainEmpty' -Severity 'Medium' -Message 'PartOfDomain=True but Domain is empty/whitespace (unexpected).' -TimestampLocal
-        }
-        elseif ($RunState.cs.Domain.ToLowerInvariant() -ne $effective.ExpectedDomain.ToLowerInvariant()) {
-          Add-Finding -FindingList $Findings -Code 'JOIN-DomainMismatch' -Severity 'High' -Message ("Domain='{0}' differs from ExpectedDomain='{1}'." -f $RunState.cs.Domain, $effective.ExpectedDomain) -TimestampLocal
-        }
-      }
-    }
+
+function Add-JoinDomainFindings {
+  param([AllowNull()]$ComputerSystem, [Parameter(Mandatory)][string]$ExpectedDomain, [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.List[object]]$Findings)
+
+  if (-not $ComputerSystem) {
+    Add-Finding -FindingList $Findings -Code 'JOIN-Unknown' -Severity 'Medium' -Message 'Domain join status could not be determined (Win32_ComputerSystem not available).' -TimestampLocal
+  } elseif ((Get-OptionalProperty -Object $ComputerSystem -Name 'PartOfDomain') -ne $true) {
+    Add-Finding -FindingList $Findings -Code 'JOIN-NotDomainJoined' -Severity 'High' -Message 'System is not domain-joined (PartOfDomain is False/Null).' -TimestampLocal
+  } else {
+    Add-JoinDomainNameFinding -Domain ([string](Get-OptionalProperty -Object $ComputerSystem -Name 'Domain')) -ExpectedDomain $ExpectedDomain -Findings $Findings
   }
 }
-function Invoke-Capability28MainPhase05 {
-  param([hashtable]$RunState)
-  $RunState.summary = [pscustomobject]@{
-    ComputerName   = Get-JoinProperty -Object $RunState.ci -Name 'CsName' -Default $env:COMPUTERNAME
-    DNSHostName    = Get-JoinProperty -Object $RunState.ci -Name 'CsDNSHostName'
 
-    Domain         = Get-JoinDomain -ComputerSystem $RunState.cs -ComputerInfo $RunState.ci
-    Workgroup      = Get-JoinProperty -Object $RunState.ci -Name 'CsWorkgroup'
-    PartOfDomain   = Get-JoinProperty -Object $RunState.cs -Name 'PartOfDomain'
+function Add-JoinDomainNameFinding {
+  param([AllowEmptyString()][string]$Domain, [Parameter(Mandatory)][string]$ExpectedDomain, [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.List[object]]$Findings)
 
-    DomainRole     = $domainRoleValue
-    DomainRoleText = $RunState.domainRoleText
-
-    OSName         = Get-JoinProperty -Object $RunState.ci -Name 'OsName'
-    OSVersion      = Get-JoinProperty -Object $RunState.ci -Name 'OsVersion'
-    OSBuildNumber  = Get-JoinProperty -Object $RunState.ci -Name 'OsBuildNumber'
-    WindowsProduct = Get-JoinProperty -Object $RunState.ci -Name 'WindowsProductName'
-    WindowsVersion = Get-JoinProperty -Object $RunState.ci -Name 'WindowsVersion'
-    TimeZone       = Get-JoinProperty -Object $RunState.ci -Name 'TimeZone' -Raw
-
-    ExpectedDomain = $effective.ExpectedDomain
-    ExportPath     = $effective.ExportPath
-
-    FindingsCount  = $Findings.Count
-    Timestamp      = Get-Date
+  if ([string]::IsNullOrWhiteSpace($Domain)) {
+    Add-Finding -FindingList $Findings -Code 'JOIN-DomainEmpty' -Severity 'Medium' -Message 'PartOfDomain=True but Domain is empty/whitespace (unexpected).' -TimestampLocal
+  } elseif ($Domain -ne $ExpectedDomain) {
+    Add-Finding -FindingList $Findings -Code 'JOIN-DomainMismatch' -Severity 'High' -Message ("Domain='{0}' differs from ExpectedDomain='{1}'." -f $Domain, $ExpectedDomain) -TimestampLocal
   }
 }
+
 function Get-JoinProperty {
   param([AllowNull()]$Object, [string]$Name, [AllowNull()]$Default = $null, [switch]$Raw)
   if (-not $Object) { return $Default }
-  if ($Raw) { return $Object.$Name }
-  return Get-StringOrNull $Object.$Name
+  $value = Get-OptionalProperty -Object $Object -Name $Name
+  if ($Raw) { return $value }
+  return Get-StringOrNull $value
 }
+
 function Get-JoinDomain {
   param([AllowNull()]$ComputerSystem, [AllowNull()]$ComputerInfo)
-  if ($ComputerSystem) { return Get-StringOrNull $ComputerSystem.Domain }
+  if ($ComputerSystem) { return Get-JoinProperty -Object $ComputerSystem -Name 'Domain' }
   return Get-JoinProperty -Object $ComputerInfo -Name 'CsDomain'
 }
-function Invoke-Capability28MainPhase06 {
-  param([hashtable]$RunState)
-  if ($effective.ExportPath) {
-    try {
-      $dir = Split-Path -Path $effective.ExportPath -Parent
-      if ($dir -and -not (Test-Path -LiteralPath $dir)) {
-        New-Item -Path $dir -ItemType Directory -Force | Out-Null
-      }
-      $RunState.summary | Export-Csv -Path $effective.ExportPath -NoTypeInformation -Encoding UTF8
-    }
-    catch {
-      Add-Finding -FindingList $Findings -Code 'EXPORT-Csv-Failed' -Severity 'Medium' -Message ("Export-Csv failed: {0}" -f $_.Exception.Message) -TimestampLocal
 
-      $RunState.summary = [pscustomobject]@{
-        ComputerName   = $RunState.summary.ComputerName
-        DNSHostName    = $RunState.summary.DNSHostName
-        Domain         = $RunState.summary.Domain
-        Workgroup      = $RunState.summary.Workgroup
-        PartOfDomain   = $RunState.summary.PartOfDomain
-        DomainRole     = $RunState.summary.DomainRole
-        DomainRoleText = $RunState.summary.DomainRoleText
-        OSName         = $RunState.summary.OSName
-        OSVersion      = $RunState.summary.OSVersion
-        OSBuildNumber  = $RunState.summary.OSBuildNumber
-        WindowsProduct = $RunState.summary.WindowsProduct
-        WindowsVersion = $RunState.summary.WindowsVersion
-        TimeZone       = $RunState.summary.TimeZone
-        ExpectedDomain = $RunState.summary.ExpectedDomain
-        ExportPath     = $RunState.summary.ExportPath
-        FindingsCount  = $Findings.Count
-        Timestamp      = $RunState.summary.Timestamp
-      }
-    }
+function Get-JoinSummary {
+  param([AllowNull()]$ComputerInfo, [AllowNull()]$ComputerSystem, [Parameter(Mandatory)]$Settings)
+
+  $role = Get-JoinProperty -Object $ComputerSystem -Name 'DomainRole' -Raw
+  if ($null -ne $role) { $role = [int]$role }
+  [pscustomobject]@{
+    ComputerName   = Get-JoinProperty -Object $ComputerInfo -Name 'CsName' -Default $env:COMPUTERNAME
+    DNSHostName    = Get-JoinProperty -Object $ComputerInfo -Name 'CsDNSHostName'
+
+    Domain         = Get-JoinDomain -ComputerSystem $ComputerSystem -ComputerInfo $ComputerInfo
+    Workgroup      = Get-JoinProperty -Object $ComputerInfo -Name 'CsWorkgroup'
+    PartOfDomain   = Get-JoinProperty -Object $ComputerSystem -Name 'PartOfDomain'
+
+    DomainRole     = $role
+    DomainRoleText = Resolve-DomainRoleText -DomainRole $role
+
+    OSName         = Get-JoinProperty -Object $ComputerInfo -Name 'OsName'
+    OSVersion      = Get-JoinProperty -Object $ComputerInfo -Name 'OsVersion'
+    OSBuildNumber  = Get-JoinProperty -Object $ComputerInfo -Name 'OsBuildNumber'
+    WindowsProduct = Get-JoinProperty -Object $ComputerInfo -Name 'WindowsProductName'
+    WindowsVersion = Get-JoinProperty -Object $ComputerInfo -Name 'WindowsVersion'
+    TimeZone       = Get-JoinProperty -Object $ComputerInfo -Name 'TimeZone' -Raw
+
+    ExpectedDomain = $Settings.ExpectedDomain
+    ExportPath     = $Settings.ExportPath
+
+    FindingsCount  = 0
+    Timestamp      = Get-Date
   }
 }
-function Invoke-Capability28MainPhase07 {
-  param([hashtable]$RunState)
-  $result = [pscustomobject]@{
-    ComputerName   = $RunState.summary.ComputerName
-    Domain         = $RunState.summary.Domain
-    Workgroup      = $RunState.summary.Workgroup
-    PartOfDomain   = $RunState.summary.PartOfDomain
-    DomainRoleText = $RunState.summary.DomainRoleText
-    OSVersion      = $RunState.summary.OSVersion
-    OSBuildNumber  = $RunState.summary.OSBuildNumber
-    FindingsCount  = $Findings.Count
-    Timestamp      = $RunState.summary.Timestamp
 
-    Summary        = $RunState.summary
-    Findings       = $Findings.ToArray()
-  }
+function Write-JoinIdentityLines {
+  param([Parameter(Mandatory)]$Summary)
 
-  $defaultProps = 'ComputerName','Domain','Workgroup','PartOfDomain','DomainRoleText','OSVersion','OSBuildNumber','FindingsCount','Timestamp'
-  $displaySet = New-Object System.Management.Automation.PSPropertySet('DefaultDisplayPropertySet',[string[]]$defaultProps)
-  $result | Add-Member -MemberType MemberSet -Name PSStandardMembers -Value ([System.Management.Automation.PSMemberInfo[]]@($displaySet)) -Force
-}
-function Invoke-Capability28MainPhase08Step01 {
-  param([hashtable]$RunState)
-$statusColor = if ($Findings.Count -gt 0) { 'Yellow' } else { 'Green' }
-    $statusText  = if ($Findings.Count -gt 0) { 'ATTENTION' } else { 'OK' }
+  Write-KeyValue -Key 'Computer' -Value $Summary.ComputerName -ValueColor 'Cyan'
+  Write-KeyValue -Key 'DNS'      -Value $Summary.DNSHostName -ValueColor 'Gray'
 
-    Write-UiLine '' 'Gray'
-    Write-UiLine '========================================' 'DarkGray'
-    Write-UiLine (' Identity Audit - {0}' -f $statusText) $statusColor
-    Write-UiLine '========================================' 'DarkGray'
+  $domainColor = if ($Summary.PartOfDomain -eq $true) { 'Green' } else { 'Yellow' }
+  $domainDisplay = if ([string]::IsNullOrWhiteSpace($Summary.Domain)) { '<none>' } else { $Summary.Domain }
+  Write-KeyValue -Key 'Domain' -Value $domainDisplay -ValueColor $domainColor
 
-    Write-KeyValue -Key 'Computer' -Value $RunState.summary.ComputerName -ValueColor 'Cyan'
-    Write-KeyValue -Key 'DNS'      -Value $RunState.summary.DNSHostName -ValueColor 'Gray'
-
-    if ($RunState.summary.PartOfDomain -eq $true) {
-      Write-KeyValue -Key 'Domain' -Value $RunState.summary.Domain -ValueColor 'Green'
-    }
-    else {
-      $domainDisplay = if ([string]::IsNullOrWhiteSpace($RunState.summary.Domain)) { '<none>' } else { $RunState.summary.Domain }
-      Write-KeyValue -Key 'Domain' -Value $domainDisplay -ValueColor 'Yellow'
-    }
-
-    Write-KeyValue -Key 'Workgroup' -Value $RunState.summary.Workgroup -ValueColor 'Gray'
-    Write-KeyValue -Key 'Role'      -Value $RunState.summary.DomainRoleText -ValueColor 'Gray'
-    Write-KeyValue -Key 'OS'        -Value $RunState.summary.WindowsProduct -ValueColor 'Gray'
-    Write-KeyValue -Key 'Build'     -Value ("{0} ({1})" -f $RunState.summary.OSVersion, $RunState.summary.OSBuildNumber) -ValueColor 'Gray'
-    Write-KeyValue -Key 'TimeZone'  -Value $RunState.summary.TimeZone -ValueColor 'Gray'
-    Write-KeyValue -Key 'Findings'  -Value $Findings.Count -ValueColor $statusColor
+  Write-KeyValue -Key 'Workgroup' -Value $Summary.Workgroup -ValueColor 'Gray'
+  Write-KeyValue -Key 'Role'      -Value $Summary.DomainRoleText -ValueColor 'Gray'
+  Write-KeyValue -Key 'OS'        -Value $Summary.WindowsProduct -ValueColor 'Gray'
+  Write-KeyValue -Key 'Build'     -Value ("{0} ({1})" -f $Summary.OSVersion, $Summary.OSBuildNumber) -ValueColor 'Gray'
+  Write-KeyValue -Key 'TimeZone'  -Value $Summary.TimeZone -ValueColor 'Gray'
 }
 
-function Invoke-Capability28MainPhase08Step02 {
-  param([hashtable]$RunState)
-if ($effective.ExpectedDomain) {
-      $match = ($RunState.summary.PartOfDomain -eq $true -and -not [string]::IsNullOrWhiteSpace($RunState.summary.Domain) -and ($RunState.summary.Domain.ToLowerInvariant() -eq $effective.ExpectedDomain.ToLowerInvariant()))
-      Write-KeyValue -Key 'Expected' -Value $effective.ExpectedDomain -ValueColor $(if ($match) { 'Green' } else { 'Yellow' })
-    }
+function Write-JoinSummary {
+  param([Parameter(Mandatory)]$Summary, [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.List[object]]$Findings)
 
-    if ($effective.ExportPath) {
-      Write-KeyValue -Key 'CSV' -Value $effective.ExportPath -ValueColor 'Gray'
-    }
+  $statusColor = if ($Findings.Count -gt 0) { 'Yellow' } else { 'Green' }
+  $statusText  = if ($Findings.Count -gt 0) { 'ATTENTION' } else { 'OK' }
+
+  Write-UiLine '' 'Gray'
+  Write-UiLine '========================================' 'DarkGray'
+  Write-UiLine (' Identity Audit - {0}' -f $statusText) $statusColor
+  Write-UiLine '========================================' 'DarkGray'
+  Write-JoinIdentityLines -Summary $Summary
+  Write-KeyValue -Key 'Findings' -Value $Findings.Count -ValueColor $statusColor
+  if ($Summary.ExpectedDomain) { Write-KeyValue -Key 'Expected' -Value $Summary.ExpectedDomain -ValueColor 'Gray' }
+  if ($Summary.ExportPath) { Write-KeyValue -Key 'CSV' -Value $Summary.ExportPath -ValueColor 'Gray' }
+  Write-JoinFindingLines -Findings $Findings
+  Write-UiLine '' 'Gray'
 }
 
-function Invoke-Capability28MainPhase08Step03 {
-if ($Findings.Count -gt 0) {
-      Write-UiLine '' 'Gray'
-      Write-UiLine 'Findings:' 'Yellow'
-      foreach ($f in ($Findings | Sort-Object @{Expression={ Get-SeverityRank -Severity $_.Severity }; Descending = $true }, Code)) {
-        $c = switch ($f.Severity) { 'High' { 'Red' } 'Medium' { 'Yellow' } default { 'Gray' } }
-        Write-UiLine ("- [{0}] {1}: {2}" -f $f.Severity, $f.Code, $f.Message) $c
-      }
-    }
+function Write-JoinFindingLines {
+  param([Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.List[object]]$Findings)
 
-    Write-UiLine '' 'Gray'
-}
-
-function Invoke-Capability28MainPhase08 {
-  param([hashtable]$RunState)
-  if (-not $NoConsoleSummary) {
-
-    . Invoke-Capability28MainPhase08Step01 -RunState $RunState
-. Invoke-Capability28MainPhase08Step02 -RunState $RunState
-. Invoke-Capability28MainPhase08Step03
+  if ($Findings.Count -eq 0) { return }
+  Write-UiLine '' 'Gray'
+  Write-UiLine 'Findings:' 'Yellow'
+  foreach ($f in ($Findings | Sort-Object @{Expression={ Get-SeverityRank -Severity $_.Severity }; Descending = $true }, Code)) {
+    $c = switch ($f.Severity) { 'High' { 'Red' } 'Medium' { 'Yellow' } default { 'Gray' } }
+    Write-UiLine ("- [{0}] {1}: {2}" -f $f.Severity, $f.Code, $f.Message) $c
   }
 }
-function Invoke-Capability28Main {
-  param($EntryBoundParameters)
-  $RunState = @{
 
+function Export-JoinSummary {
+  param([Parameter(Mandatory)]$Summary, [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.List[object]]$Findings)
+
+  try {
+    Save-Csv -InputObject $Summary -Path $Summary.ExportPath
+  } catch {
+    Add-Finding -FindingList $Findings -Code 'EXPORT-Csv-Failed' -Severity 'Medium' -Message ("Export-Csv failed: {0}" -f $_.Exception.Message) -TimestampLocal
   }
-  $script:__EntryBoundParameters = $EntryBoundParameters
-  . Invoke-Capability28MainPhase01
-  . Invoke-Capability28MainPhase02 -RunState $RunState
-  . Invoke-Capability28MainPhase03 -RunState $RunState
-  . Invoke-Capability28MainPhase04 -RunState $RunState
-  . Invoke-Capability28MainPhase05 -RunState $RunState
-  . Invoke-Capability28MainPhase06 -RunState $RunState
-  . Invoke-Capability28MainPhase07 -RunState $RunState
-  . Invoke-Capability28MainPhase08 -RunState $RunState
-  $script:RunState = $RunState
 }
 
-. Invoke-Capability28Main -EntryBoundParameters $PSBoundParameters
+function Invoke-JoinIdentityAudit {
+  param(
+    [Parameter(Mandatory)][System.Collections.IDictionary]$Bound,
+    [Parameter(Mandatory)][string]$Mode,
+    [switch]$Strict,
+    [switch]$ShowSummary
+  )
 
-# endregion Formatted console output
+  $findings = Get-FindingsList
+  if ($Mode -eq 'Remediate') {
+    Add-Finding -FindingList $findings -Code 'JOIN-ModeDowngradeToAudit' -Severity 'Medium' -Message 'Remediate mode is not supported by this script; nothing was changed.'
+  }
+  $effective = Get-JoinEffectiveSettings -Bound $Bound -Findings $findings
+  $computerInfo = Get-JoinComputerInfo -Findings $findings
+  $computerSystem = Get-JoinComputerSystem -Findings $findings
+  if ($effective.ExpectedDomain) { Add-JoinDomainFindings -ComputerSystem $computerSystem -ExpectedDomain $effective.ExpectedDomain -Findings $findings }
 
-# V2 output contract
-function Get-Capability28ResultToken {
-  $resultToken = if ($Strict -and $Findings.Count -gt 0) { 'FAIL' } elseif ($Findings.Count -gt 0) { 'WARN' } else { 'OK' }
-  return $resultToken
+  $summary = Get-JoinSummary -ComputerInfo $computerInfo -ComputerSystem $computerSystem -Settings $effective
+  $summary.FindingsCount = $findings.Count
+  if ($summary.ExportPath) { Export-JoinSummary -Summary $summary -Findings $findings }
+  $summary.FindingsCount = $findings.Count
+  if ($ShowSummary) { Write-JoinSummary -Summary $summary -Findings $findings }
+
+  # V2 output contract
+  $resultToken = Get-OpenFindingResultToken -Findings $findings -Strict:$Strict -Failed:(-not $effective.ConfigUsable -or -not ($computerInfo -or $computerSystem))
+  return Get-V2ResultObject -ScriptName '28-Join-Identity-Audit.ps1' -Mode $Mode -Result $resultToken -Findings (ConvertTo-ObjectArray -InputObject $findings) -Summary $summary -Metadata @{}
 }
-$resultToken = Get-Capability28ResultToken
-$v2Result = Get-V2ResultObject -ScriptName '28-Join-Identity-Audit.ps1' -Mode $Mode -Result $resultToken -Findings (ConvertTo-ObjectArray -InputObject $Findings.ToArray()) -Summary $result.Summary -Metadata @{}
+
+$v2Result = Invoke-JoinIdentityAudit -Bound $PSBoundParameters -Mode $Mode -Strict:$Strict -ShowSummary:(-not ($NoConsoleSummary -or $Quiet))
 Write-ResultObject -ResultObject $v2Result -OutputFormat $OutputFormat -OutputPath $OutputPath
 if ($PassThru) { $v2Result }
+$resultToken = $v2Result.Result
 exit (Get-V2ExitCode -Result $resultToken)

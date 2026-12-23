@@ -57,35 +57,27 @@ function Load-Catalog {
     [string]$DefaultCatalogJson
   )
 
-  $State = @{ CatalogPath = $CatalogPath
-    ConfigPath = $ConfigPath
+  $default = $DefaultCatalogJson | ConvertFrom-Json -ErrorAction Stop
+  $notes = New-Object System.Collections.Generic.List[string]
+  $loadedFrom = 'CatalogPath'
+  $catalog = Read-RequiredJsonFile -Path $CatalogPath -Label 'Office/browser catalog'
+  if ($null -eq $catalog) {
+    $loadedFrom = 'ConfigPath->OfficeBrowser.CatalogPath'
+    $catalog = Read-ConfiguredCatalog -ConfigPath $ConfigPath -Section 'OfficeBrowser'
   }
-  $State.Notes = New-Object System.Collections.Generic.List[string]
-  $State.Catalog = $null
-  $State.LoadedFrom = $null
-
-  $default = $null
-  try {
-    $default = $DefaultCatalogJson | ConvertFrom-Json -ErrorAction Stop
-  }
-  catch {
-    throw "Embedded default catalog JSON is invalid: $($_.Exception.Message)"
+  if ($null -eq $catalog) {
+    $loadedFrom = 'EmbeddedDefaults'
+    $catalog = $DefaultCatalogJson | ConvertFrom-Json -ErrorAction Stop
   }
 
-  Read-OfficeBrowserExplicitCatalog -State $State
-  Read-OfficeBrowserConfiguredCatalog -State $State
-  if (-not $State.Catalog) {
-    $State.Catalog = $default
-    $State.LoadedFrom = 'EmbeddedDefaults'
-  }
-
-  Complete-OfficeBrowserCatalogSections -State $State -Default $default
+  Complete-OfficeBrowserCatalogSections -Catalog $catalog -Default $default -Notes $notes
+  Assert-OfficeBrowserCatalog -Catalog $catalog
 
   [pscustomobject]@{
-    Catalog = $State.Catalog
+    Catalog = $catalog
     Defaults = $default
-    LoadedFrom = $State.LoadedFrom
-    Notes = @($State.Notes)
+    LoadedFrom = $loadedFrom
+    Notes = @($notes)
   }
 }
 
@@ -96,102 +88,77 @@ function Load-Catalog {
 # Evaluates and optionally remediates the supported Office policy set while
 # emitting one proof item per decision for later aggregation.
 
-function Read-OfficeBrowserExplicitCatalog {
-  param($State)
-  $p = Get-TextOrNull $State.CatalogPath
-  if ($p) {
-    if (Test-Path -LiteralPath $p) {
-      try {
-        $State.Catalog = Get-BoundedUtf8FileContent -Path $p -MaximumBytes 1048576 | ConvertFrom-Json -ErrorAction Stop
-        $State.LoadedFrom = 'CatalogPath'
-      }
-      catch {
-        $State.Notes.Add('CatalogPath JSON parse failed; using embedded defaults.') | Out-Null
-      }
-    }
-    else {
-      $State.Notes.Add('CatalogPath not found; using embedded defaults.') | Out-Null
-    }
-  }
-
-}
-
-function Read-OfficeBrowserConfiguredCatalog {
-  param($State)
-  if ($State.Catalog) {
-    return
-  }
-  $cp = Get-TextOrNull $State.ConfigPath
-  if (-not $cp) {
-    return
-  }
-  if (-not (Test-Path -LiteralPath $cp)) {
-    $State.Notes.Add('ConfigPath not found; using embedded defaults.') | Out-Null
-    return
-  }
-  try {
-    $cfg = Get-BoundedUtf8FileContent -Path $cp -MaximumBytes 1048576 | ConvertFrom-Json -ErrorAction Stop
-    $cfgCat = Get-OfficeBrowserReferencedCatalogPath -Config $cfg
-    if ($cfgCat) {
-      Read-OfficeBrowserReferencedCatalog -State $State -Path $cfgCat
-    }
-    else {
-      $State.Notes.Add('ConfigPath present but OfficeBrowser.CatalogPath not set; using embedded defaults.') | Out-Null
-    }
-  }
-  catch {
-    $State.Notes.Add('ConfigPath JSON parse failed; using embedded defaults.') | Out-Null
-  }
-}
-
-function Get-OfficeBrowserReferencedCatalogPath {
-  param($Config)
-  $cfg = $Config
-  $cfgCat = $null
-
-  if ($cfg -and $cfg.PSObject.Properties['OfficeBrowser']) {
-    $ob = $cfg.OfficeBrowser
-    if ($ob -and $ob.PSObject.Properties['CatalogPath']) {
-      $cfgCat = Get-TextOrNull $ob.CatalogPath
-    }
-  }
-
-  return $cfgCat
-}
-
-function Read-OfficeBrowserReferencedCatalog {
-  param($State, [string]$Path)
-  if (Test-Path -LiteralPath $Path) {
-    try {
-      $State.Catalog = Get-BoundedUtf8FileContent -Path $Path -MaximumBytes 1048576 | ConvertFrom-Json -ErrorAction Stop
-      $State.LoadedFrom = 'ConfigPath->OfficeBrowser.CatalogPath'
-    }
-    catch {
-      $State.Notes.Add('Config-referenced catalog JSON parse failed; using embedded defaults.') | Out-Null
-    }
-  }
-  else {
-    $State.Notes.Add('Config-referenced catalog not found; using embedded defaults.') | Out-Null
+function Add-OfficeBrowserMissingKey {
+  # A missing key is read as null, which the hardeners take as "their default" or "not managed".
+  param($Section, $Default)
+  foreach ($key in $Default.PSObject.Properties) {
+    if (-not $Section.PSObject.Properties[$key.Name]) { $Section | Add-Member -NotePropertyName $key.Name -NotePropertyValue $null }
   }
 }
 
 function Complete-OfficeBrowserCatalogSections {
-  param($State, $Default)
-  if (-not $State.Catalog.Office) {
-    $State.Catalog | Add-Member -MemberType NoteProperty -Name Office  -Value $default.Office  -Force
-    $State.Notes.Add('Office section missing; defaults applied.')  | Out-Null
+  param($Catalog, $Default, $Notes)
+  foreach ($name in @('Office', 'Edge', 'Firefox', 'Proof')) {
+    $property = $Catalog.PSObject.Properties[$name]
+    if (-not $property -or $null -eq $property.Value) {
+      $Catalog | Add-Member -NotePropertyName $name -NotePropertyValue $Default.$name -Force
+      $Notes.Add("$name section missing; defaults applied.") | Out-Null
+      continue
+    }
+    if ($property.Value -isnot [System.Management.Automation.PSCustomObject]) { throw "Office/browser catalog section is not an object: $name" }
+    Add-OfficeBrowserMissingKey -Section $property.Value -Default $Default.$name
   }
-  if (-not $State.Catalog.Edge) {
-    $State.Catalog | Add-Member -MemberType NoteProperty -Name Edge    -Value $default.Edge    -Force
-    $State.Notes.Add('Edge section missing; defaults applied.')    | Out-Null
-  }
-  if (-not $State.Catalog.Firefox) {
-    $State.Catalog | Add-Member -MemberType NoteProperty -Name Firefox -Value $default.Firefox -Force
-    $State.Notes.Add('Firefox section missing; defaults applied.') | Out-Null
-  }
-  if (-not $State.Catalog.Proof) {
-    $State.Catalog | Add-Member -MemberType NoteProperty -Name Proof   -Value $default.Proof   -Force
-    $State.Notes.Add('Proof section missing; defaults applied.')   | Out-Null
-  }
+  $view = $Catalog.Office.ProtectedView
+  if ($null -eq $view) { return }
+  if ($view -isnot [System.Management.Automation.PSCustomObject]) { throw 'Office/browser catalog value is not an object: Office.ProtectedView' }
+  Add-OfficeBrowserMissingKey -Section $view -Default $Default.Office.ProtectedView
+}
 
+function Test-OfficeBrowserInteger {
+  param($Value, [int]$Minimum, [int]$Maximum)
+  return ($Value -is [int] -or $Value -is [long]) -and $Value -ge $Minimum -and $Value -le $Maximum
+}
+
+function Get-OfficeBrowserCatalogRules {
+  $flag = { param($v) $v -is [bool] }
+  $text = { param($v) $v -is [string] }
+  $list = { param($v) @(@($v) | Where-Object { $_ -isnot [string] }).Count -eq 0 }
+  return @{
+    Office = @{ VersionMajor = { param($v) Test-OfficeBrowserInteger -Value $v -Minimum 11 -Maximum 30 }
+      MacrosMode = { param($v) $v -in @('SignedOnly', 'DisableAll') }
+      BlockMacrosFromInternet = $flag; DisableTrustedLocations = $flag; AccessVBOM = $flag
+    }
+    ProtectedView = @{ Internet = $flag; UnsafeLocations = $flag; Outlook = $flag }
+    Edge = @{ PolicyHive = { param($v) $v -in @('Mandatory', 'Recommended') }
+      SmartScreen = $flag; PUA = $flag; PasswordManager = $flag; AutofillAddress = $flag; AutofillCreditCard = $flag; SyncDisabled = $flag
+      TrackingPrevention = { param($v) $v -in @('Basic', 'Balanced', 'Strict') }
+      SSLVersionMin = { param($v) $v -in @('tls1', 'tls1.1', 'tls1.2', 'tls1.3') }
+      HomePageURL = $text; StartupURLs = $list
+      RestoreOnStartup = { param($v) (Test-OfficeBrowserInteger -Value $v -Minimum 1 -Maximum 6) -and $v -notin 2, 3 }
+    }
+    Firefox = @{ Enable = $flag; DisableAppUpdate = $flag; DisableTelemetry = $flag; PasswordManagerEnabled = $flag
+      TrackingProtection = { param($v) $v -in @('strict', 'standard') }
+      TLSMin = { param($v) Test-OfficeBrowserInteger -Value $v -Minimum 1 -Maximum 4 }
+      BlockAllAddonsExcept = $list; InstallAddons = $list
+    }
+  }
+}
+
+function Assert-OfficeBrowserCatalog {
+  # Checked before the first change: an unknown value is never replaced by a default.
+  param($Catalog)
+  $rules = Get-OfficeBrowserCatalogRules
+  $sections = @{ Office = $Catalog.Office; ProtectedView = $Catalog.Office.ProtectedView; Edge = $Catalog.Edge; Firefox = $Catalog.Firefox }
+  foreach ($name in $rules.Keys) {
+    if ($null -ne $sections[$name]) { Assert-OfficeBrowserSection -Name $name -Section $sections[$name] -Rules $rules[$name] }
+  }
+  if ($Catalog.Firefox.DistributionDir) { [void](Get-FirefoxDistDir -FirefoxCfg $Catalog.Firefox) }
+}
+
+function Assert-OfficeBrowserSection {
+  param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)]$Section, [Parameter(Mandatory)][hashtable]$Rules)
+  foreach ($key in $Rules.Keys) {
+    $value = Get-OptionalProperty -Object $Section -Name $key
+    if ($null -ne $value -and -not (& $Rules[$key] $value)) { throw "Office/browser catalog value is not allowed: $Name.$key = '$value'" }
+  }
 }

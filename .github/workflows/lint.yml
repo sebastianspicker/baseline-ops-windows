@@ -51,9 +51,9 @@ jobs:
             .github/ISSUE_TEMPLATE/config.yml
           ruby <<'RUBY'
           failures = []
-          Dir['.github/workflows/*.{yml,yaml}'].sort.each do |path|
+          Dir['.github/{workflows,actions}/**/*.{yml,yaml}'].sort.each do |path|
             File.foreach(path).with_index(1) do |line, line_number|
-              match = line.match(/^\s*uses:\s*([^\s#]+)(?:\s+#.*)?$/)
+              match = line.match(/^\s*(?:-\s*)?uses:\s*([^\s#]+)(?:\s+#.*)?$/)
               next unless match
               action = match[1]
               next if action.start_with?('./')
@@ -97,4 +97,4 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git diff --check -- .
+          git diff --check "$(git hash-object -t tree /dev/null)" HEAD -- .

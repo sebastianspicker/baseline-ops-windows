@@ -11,7 +11,7 @@
 
   The script produces two kinds of output:
   - Human-readable console output (status blocks, warnings, and a final summary).
-  - Machine-readable pipeline output: a list of structured objects (one object per check) suitable for Export-Csv, ConvertTo-Json, filtering, etc.
+  - With -PassThru, one v2 result object with a finding per non-compliant check.
 
   A proof JSON file is written at the end, containing:
   - Execution metadata (time, host, mode flags).
@@ -20,30 +20,31 @@
 
   Catalog loading behavior:
   - If -CatalogPath is provided, it is used as the catalog source.
-  - Otherwise, the script tries to read -ConfigPath and uses OfficeBrowser.CatalogPath if present.
-  - If no catalog can be loaded or parsing fails, embedded defaults are used.
+  - Otherwise, -ConfigPath names it in OfficeBrowser.CatalogPath.
+  - Without both, embedded defaults are used.
+  - A given catalog or config that cannot be used (missing, invalid, unknown value) gives FAIL before anything
+    is checked or changed.
   - Missing sections (Office/Edge/Firefox/Proof) are automatically filled with embedded defaults.
+  - An Edge section without StartupURLs leaves the startup URL list alone; an empty list removes it.
 
   Permissions / scope:
-  - Office settings are written under HKCU (current user).
+  - Office settings are written under HKCU (current user). A run as LocalSystem checks no user and says so.
   - Edge settings are written under HKLM (system-wide).
-  - Firefox policies are written to a policies.json under the Firefox distribution directory (usually under Program Files).
+  - Firefox policies are merged into policies.json in the distribution folder below Program Files. Other policies stay,
+    and the old file is copied first.
   When not running elevated, write operations for system-wide locations may fail; audit mode still works.
 
 .PARAMETER CatalogPath
   Path to the catalog JSON file that defines the desired Office, Edge, and Firefox baseline.
-  The legacy Proof.OutFile field is ignored.
-  If the file is missing or invalid, embedded defaults are used.
+  The legacy Proof.OutFile field is ignored. Firefox.DistributionDir may only name the folder below Program Files.
 
 .PARAMETER ConfigPath
-  Path to an optional configuration JSON.
-  If present, the script looks for:
+  Path to an optional configuration JSON:
     { "OfficeBrowser": { "CatalogPath": "[configured path]" } }
-  If the config file is missing or invalid, it is ignored and embedded defaults are used.
 
 .PARAMETER Strict
-  Switch. Enables strict compliance evaluation.
-
+  Without -Strict, non-compliant checks give WARN; with -Strict they give FAIL.
+  A failed write or an error always gives FAIL.
 
 .PARAMETER Mode
   Execution mode. 'Audit' reports only; 'Remediate' applies changes.
@@ -65,21 +66,8 @@
 
 .OUTPUTS
   System.Management.Automation.PSCustomObject
-
-  One output object per check is written to the pipeline at the end of the script.
-  Each object contains these core fields:
-  - Time: Timestamp (ISO-like string).
-  - Product: 'Office', 'Edge', or 'Firefox'.
-  - Area: Sub-area / component (for grouping).
-  - Policy: Logical policy name.
-  - Target: Registry path or file path.
-  - Name: Registry value name or file name.
-  - Type: 'DWord', 'String', or 'File'.
-  - Expected: Expected value (or expected file state).
-  - Actual: Detected value (or detected file state).
-  - Compliant: True if actual matches expected after evaluation (and remediation if enabled).
-  - Changed: True if the script changed something during this run.
-  - Message: Optional human-readable status (e.g. drift detected, write failed, set applied).
+  With -PassThru, one v2 result object. The per-check records (Product, Area, Policy, Target, Name, Type,
+  Expected, Actual, Compliant, Changed, Message) are in the proof JSON.
 
 .NOTES
   Proof file location:
@@ -98,7 +86,7 @@
   .\04-OfficeBrowser-Hardening-Proof.ps1
 
   Runs in audit mode using the embedded defaults (or a catalog resolved via ConfigPath if available).
-  Writes a proof JSON file and outputs per-check objects to the pipeline.
+  Writes a proof JSON file and a console summary.
 
 .EXAMPLE
   .\04-OfficeBrowser-Hardening-Proof.ps1 -CatalogPath $CatalogPath
@@ -118,15 +106,10 @@
   Useful for CI-style compliance enforcement.
 
 .EXAMPLE
-  $results = .\04-OfficeBrowser-Hardening-Proof.ps1
-  $results | Where-Object { -not $_.Compliant } | Format-Table -AutoSize
+  $result = .\04-OfficeBrowser-Hardening-Proof.ps1 -PassThru
+  $result.Findings | Format-Table Code, Severity, Message -AutoSize
 
-  Runs the script and filters the pipeline output for non-compliant items.
-
-.EXAMPLE
-  .\04-OfficeBrowser-Hardening-Proof.ps1 | Export-Csv -NoTypeInformation -Path $OutputPath
-
-  Runs the script and exports the per-check results to CSV for reporting.
+  Runs the script and lists the non-compliant checks.
 #>
 
 
@@ -154,6 +137,7 @@ Import-Module (Join-Path $script:LibPath 'EventLog.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'Console.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'Results.psm1') -Force
 Import-Module (Join-Path $script:LibPath Serialization.psm1) -Force
+Import-Module (Join-Path $script:LibPath 'JsonCatalog.psm1') -Force
 
 
 }
@@ -221,20 +205,6 @@ if (-not $Quiet) {
 
 $script:Findings = Get-FindingsList
 
-function Get-OfficeBrowserResultToken {
-  param($RunState)
-  $resultToken = if (-not $RunState.overallOk) {
-    'FAIL'
-  }
-  elseif ($script:Findings.Count -gt 0) {
-    'WARN'
-  }
-  else {
-    'OK'
-  }
-  return $resultToken
-}
-
 function Write-OfficeBrowserV2Result {
   param($RunState, [string]$ResultToken)
   $v2Result = Get-V2ResultObject -ScriptName '04-OfficeBrowser-Hardening-Proof.ps1' -Mode $Mode -Result $resultToken -Findings (ConvertTo-ObjectArray -InputObject $script:Findings) -Summary ([pscustomobject]@{ ComputerName = $env:COMPUTERNAME
@@ -252,11 +222,12 @@ $runState = New-OfficeBrowserRunState -Inputs @{ CatalogPath = $CatalogPath
   ConfigPath = $ConfigPath
   Remediate = $Remediate
   Strict = $Strict
+  DecisionContext = $PSCmdlet
 }
 Invoke-OfficeBrowserProof -RunState $runState
 
 # V2 output contract
-$resultToken = Get-OfficeBrowserResultToken -RunState $runState
+$resultToken = Get-OpenFindingResultToken -Findings $script:Findings.ToArray() -Strict:$Strict -Failed:$runState.failed
 Write-OfficeBrowserV2Result -RunState $runState -ResultToken $resultToken
 
 exit (Get-V2ExitCode -Result $resultToken)

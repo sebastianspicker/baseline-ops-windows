@@ -19,16 +19,20 @@
   - Current state: local Defender preferences retrieved at runtime.
 
 .PARAMETER ConfigPath
-  Path to an optional configuration JSON file that can contain the path to the allowlist JSON.
-  This is a convenience input for centralized deployments.
+  Path to an optional configuration JSON file that can contain the path to the allowlist JSON (DefenderAllowlistPath).
+  This is a convenience input for centralized deployments. A network path named there is refused.
+  A file that was given but cannot be used ends the run with FAIL before any change.
 
 .PARAMETER ExceptionsPath
   Path to the allowlist JSON file that defines the desired state.
   If provided, it takes precedence over any path discovered via -ConfigPath.
+  A list that was asked for but cannot be used ends the run with FAIL before any change.
 
 .PARAMETER AuditPath
-  Path to a JSON file that will receive an audit record of the run.
-  If the directory does not exist, it is created.
+  Path to a local JSON file that will receive an audit record of the run.
+  If the directory does not exist, it is created. A failed write is a finding.
+  Before Remediate removes entries, the current lists are also saved below
+  %ProgramData%\BaselineOpsForWindows\DefenderAllowlist; when that fails nothing is removed.
 
 .PARAMETER PassThru
   If specified, outputs exactly one structured object to the pipeline containing:
@@ -39,17 +43,16 @@
   If omitted, nothing is written to the pipeline (console output only).
 
 .PARAMETER StrictJson
-  If specified, the script fails if the allowlist JSON cannot be loaded or parsed.
-  If omitted, the script falls back to the selected -BaselineMode.
-  In Remediate mode the fallback is refused unless -BaselineMode is passed explicitly (see -BaselineMode).
+  Also fail when no allowlist JSON was given at all.
 
 .PARAMETER BaselineMode
-  Determines the fallback behavior when the allowlist JSON is missing, empty, or invalid (and -StrictJson is not set):
+  Determines the desired state when no allowlist JSON is given (and -StrictJson is not set). Such a run reports a
+  finding, because no list was compared:
   - Current : Desired state is set to the current local configuration (no drift, no changes).
   - Minimum : Desired state keeps the current Defender path/process/extension exclusions and is empty for ASR-only exclusions,
               CFA allowed applications and CFA protected folders. In Remediate mode this REMOVES the current ASR-only exclusions,
               CFA allowed applications and CFA protected folders.
-  Remediate mode needs the allowlist JSON to load, or an explicitly passed -BaselineMode; otherwise the run stops with FAIL before any change.
+  Remediate mode needs the allowlist JSON, or an explicitly passed -BaselineMode; otherwise the run stops with FAIL before any change.
 
   The baseline mode used is shown in the console summary and included in the structured output.
 
@@ -113,7 +116,10 @@
 
 .NOTES
   Safety and behavior notes:
-  - Entries flagged as risky are excluded from remediation and counted as Rejected.
+  - Entries flagged as risky are neither added nor removed, and counted as Rejected. Paths are judged after
+    resolving environment variables, "/", ".." and trailing separators. Protected folders are not filtered this way.
+  - Without elevation the exclusion lists cannot be read; they are not compared and the run reports a finding.
+  - Added and Removed list only what Defender reports after the change.
   - In audit-only mode the script reports drift but performs no system changes.
   - A console summary is always printed; it is intended for humans and is not written to the pipeline.
   - The pipeline output (when enabled) is always a single structured object to support downstream automation.
@@ -153,7 +159,9 @@ Import-Module (Join-Path $script:LibPath 'EventLog.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'Common.psm1') -Force -DisableNameChecking
 Import-Module (Join-Path $script:LibPath 'Results.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'Console.psm1') -Force
+Import-Module (Join-Path $script:LibPath 'Validation.psm1') -Force
 Import-Module (Join-Path $script:LibPath Serialization.psm1) -Force
+Import-Module (Join-Path $script:LibPath 'JsonCatalog.psm1') -Force
 
 
 Set-StrictMode -Version Latest
@@ -191,9 +199,7 @@ if ($env:OS -ne 'Windows_NT') {
 
 function Get-AllowlistTerminalToken {
   param($Summary)
-$resultToken = if ($Summary.Result -in @('FAILED','REMEDIATION_ERRORS')) { 'FAIL' } elseif ($script:Findings.Count -gt 0) { 'WARN' } else { 'OK' }
-if ($Strict -and $resultToken -eq 'WARN') { $resultToken = 'FAIL' }
-  return $resultToken
+  return Get-OpenFindingResultToken -Findings $script:Findings.ToArray() -Strict:$Strict -Failed:($Summary.Result -in @('FAILED','REMEDIATION_ERRORS'))
 }
 
 . (Join-Path $PSScriptRoot 'internal/01-ASR-Defender-Allowlist.helpers.ps1')
@@ -201,13 +207,6 @@ if ($Strict -and $resultToken -eq 'WARN') { $resultToken = 'FAIL' }
 # ----------------------------- Main ------------------------------------------------
 $script:Findings = Get-FindingsList
 $runState = New-AllowlistRunState -Inputs @{ ConfigPath = $ConfigPath; ExceptionsPath = $ExceptionsPath; AuditPath = $AuditPath; StrictJson = $StrictJson; BaselineMode = $BaselineMode; BaselineExplicit = $PSBoundParameters.ContainsKey('BaselineMode'); Remediate = $Remediate }
-Initialize-AllowlistEventSource
-
-if ($env:OS -ne 'Windows_NT') {
-  . Write-AllowlistUnsupported -RunState $runState
-  exit (Get-V2ExitCode -Result $unsupportedResult)
-}
-
 
 . Invoke-AllowlistRun -RunState $runState
 

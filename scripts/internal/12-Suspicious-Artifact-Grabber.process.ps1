@@ -25,7 +25,7 @@ function Collect-Processes {
     }
     $hashUserlandOnly = Safe-ToBool $cat.Process.HashUserlandOnly $true
 
-    $procs = Get-CimInstance Win32_Process
+    $procs = Get-CimInstance Win32_Process -ErrorAction Stop
     $rows = foreach ($p in $procs) {
       Get-ArtifactProcessRow -p $p -rxList $rxList -hashAll:$hashAll -hashUserlandOnly:$hashUserlandOnly
     }
@@ -117,7 +117,7 @@ function Get-FileSignatureInfo([string]$File) {
     if (-not (Test-Path -LiteralPath $File)) {
       return $o
     }
-    $sig = Get-AuthenticodeSignature -FilePath $File -ErrorAction Stop
+    $sig = Get-AuthenticodeSignature -LiteralPath $File -ErrorAction Stop
     $o.SignatureStatus = [string]$sig.Status
     $o.Signed = ($sig.Status -eq 'Valid')
     if ($sig.SignerCertificate) {

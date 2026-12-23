@@ -48,7 +48,7 @@ function Add-FindingToCanonical {
   Add-Finding -FindingList $script:Findings -Code $LegacyFinding.Area -Severity $c10Sev -Message $LegacyFinding.Message -Extra @{ Time = $LegacyFinding.Time }
 }
 function Get-LegacyAction {
-  param([string]$Target,[string]$Operation,[ValidateSet('Success','Failed')][string]$Result,[string]$Message)
+  param([string]$Target,[string]$Operation,[ValidateSet('Success','Failed','Skipped')][string]$Result,[string]$Message)
   [pscustomobject]@{
     Time      = (Get-Date).ToString('s')
     Target    = $Target
@@ -67,6 +67,14 @@ function Add-ArrayListMany {
   foreach($i in @($Items)) { [void]$List.Add($i) }
 }
 # -------------------------------- Service/Tasks helpers -----------------------------
+function Get-ServiceStartName {
+  # Get-Service reports "Automatic" for a delayed start too; only the registry holds that flag.
+  param($Service)
+  $start = $Service.StartType.ToString()
+  if ($start -eq 'Automatic' -and (Get-RegDwordOrNull -Path "HKLM:\SYSTEM\CurrentControlSet\Services\$($Service.Name)" -Name 'DelayedAutostart') -eq 1) { return 'AutomaticDelayedStart' }
+  return $start
+}
+
 function Invoke-ServiceStartTypeChange {
   [CmdletBinding(SupportsShouldProcess = $true)]
   param([string]$Name, [string]$StartType)
@@ -87,14 +95,21 @@ function Set-ServiceStartType {
   [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'High')]
   param([string]$Name, [ValidateSet('Disabled','Manual','Automatic','AutomaticDelayedStart')][string]$StartType)
   $actions = New-Object System.Collections.ArrayList
-  try { Add-ArrayList $actions (Invoke-ServiceStartTypeChange -Name $Name -StartType $StartType) }
+  try {
+    $action = Invoke-ServiceStartTypeChange -Name $Name -StartType $StartType
+    if ($action.Result -eq 'Success') {
+      $now = Get-ServiceStartName (Get-Service -Name $Name -ErrorAction Stop)
+      if ($now -ne $StartType) { throw "The start type reads back as $now." }
+    }
+    Add-ArrayList $actions $action
+  }
   catch { Add-ArrayList $actions (Get-LegacyAction -Target $Name -Operation SetStartupType -Result Failed -Message $_.Exception.Message) }
   return $actions
 }
 
 function Add-ServiceStartupDrift {
   param($Result, $Service, [string]$Name, [string]$ExpectedStart, [bool]$Remediate)
-  $actual = $Service.StartType.ToString()
+  $actual = Get-ServiceStartName $Service
   if ($actual -eq $ExpectedStart) { return }
   $Result.Ok = $false
   Add-ArrayList $Result.Drift (Get-LegacyFinding -Area ("Service:{0}" -f $Name) -Severity Warning -Message ("StartType={0} expected={1}" -f $actual,$ExpectedStart))
@@ -116,6 +131,8 @@ function Add-ServiceStatusDrift {
     }
     if ($ExpectedState -eq 'Running') { Start-Service -Name $Name -ErrorAction Stop }
     else { Stop-Service -Name $Name -Force -ErrorAction Stop }
+    $now = (Get-Service -Name $Name -ErrorAction Stop).Status.ToString()
+    if ($now -ne $ExpectedState) { throw "The service state reads back as $now." }
     Add-ArrayList $Result.Actions (Get-LegacyAction -Target $Name -Operation SetState -Result Success -Message $ExpectedState)
   }
   catch { Add-ArrayList $Result.Actions (Get-LegacyAction -Target $Name -Operation SetState -Result Failed -Message $_.Exception.Message) }
@@ -148,13 +165,10 @@ function Get-TaskInfoUnder {
   try {
     $tasks = Get-ScheduledTask -TaskPath $Folder -ErrorAction Stop
     foreach($t in $tasks){
-      $state = "Unknown"
-      try { $state = (Get-ScheduledTaskInfo -TaskName $t.TaskName -TaskPath $t.TaskPath -ErrorAction Stop).State.ToString() } catch {
-        Write-Verbose ("Scheduled task state read failed for '{0}{1}': {2}" -f $t.TaskPath,$t.TaskName,$_.Exception.Message)
-      }
+      $state = [string]$t.State
       Add-ArrayList $list ([pscustomobject]@{
         Path    = ($t.TaskPath + $t.TaskName)
-        Enabled = [bool]$t.Enabled
+        Enabled = ($state -ne 'Disabled')
         State   = $state
       })
     }
@@ -162,6 +176,17 @@ function Get-TaskInfoUnder {
     Write-Verbose ("Scheduled task enumeration failed for folder '{0}': {1}" -f $Folder,$_.Exception.Message)
   }
   return $list
+}
+function Enable-UpdateHealthTask {
+  [CmdletBinding(SupportsShouldProcess = $true)]
+  param([Parameter(Mandatory)]$Task)
+  $action = @{ Target = '{0}{1}' -f $Task.TaskPath,$Task.TaskName; Operation = 'EnableTask' }
+  if (-not $PSCmdlet.ShouldProcess($action.Target, 'Enable scheduled task')) { return Get-LegacyAction @action -Result 'Skipped' -Message 'ShouldProcess declined' }
+  try {
+    [void](Enable-ScheduledTask -TaskName $Task.TaskName -TaskPath $Task.TaskPath -ErrorAction Stop)
+    if ([string](Get-ScheduledTask -TaskName $Task.TaskName -TaskPath $Task.TaskPath -ErrorAction Stop).State -eq 'Disabled') { throw 'The task is still disabled.' }
+    return Get-LegacyAction @action -Result 'Success' -Message 'Enabled'
+  } catch { return Get-LegacyAction @action -Result 'Failed' -Message $_.Exception.Message }
 }
 function Ensure-TasksEnabled {
   [CmdletBinding(SupportsShouldProcess = $true)]
@@ -172,22 +197,10 @@ function Ensure-TasksEnabled {
   try {
     $tasks = Get-ScheduledTask -TaskPath $Folder -ErrorAction Stop
     foreach($t in $tasks){
-      if (-not $t.Enabled) {
+      if ([string]$t.State -eq 'Disabled') {
         $ok = $false
         Add-ArrayList $drift (Get-LegacyFinding -Area ("Task:{0}{1}" -f $t.TaskPath,$t.TaskName) -Severity 'Warning' -Message 'Disabled')
-        if ($Remediate) {
-          $taskTarget = '{0}{1}' -f $t.TaskPath,$t.TaskName
-          if (-not $PSCmdlet.ShouldProcess($taskTarget, 'Enable scheduled task')) {
-            Add-ArrayList $actions (Get-LegacyAction -Target $taskTarget -Operation 'EnableTask' -Result 'Skipped' -Message 'ShouldProcess declined')
-            continue
-          }
-          try {
-            Enable-ScheduledTask -TaskName $t.TaskName -TaskPath $t.TaskPath -ErrorAction Stop
-            Add-ArrayList $actions (Get-LegacyAction -Target ("{0}{1}" -f $t.TaskPath,$t.TaskName) -Operation 'EnableTask' -Result 'Success' -Message 'Enabled')
-          } catch {
-            Add-ArrayList $actions (Get-LegacyAction -Target ("{0}{1}" -f $t.TaskPath,$t.TaskName) -Operation 'EnableTask' -Result 'Failed' -Message $_.Exception.Message)
-          }
-        }
+        if ($Remediate) { Add-ArrayList $actions (Enable-UpdateHealthTask -Task $t) }
       }
     }
   } catch {
@@ -222,58 +235,59 @@ function Get-DefaultUpdateHealthCatalog {
 "@ | ConvertFrom-Json
 }
 
-function Read-UpdateHealthJson {
-  param([string]$Path)
-  if (-not (Test-Path -LiteralPath $Path)) { return [pscustomobject]@{ Found = $false; Value = $null; Error = $null } }
-  try {
-    $value = Get-BoundedUtf8FileContent -Path $Path -MaximumBytes 1048576 | ConvertFrom-Json -ErrorAction Stop
-    return [pscustomobject]@{ Found = $true; Value = $value; Error = $null }
+function Get-UpdateHealthSection {
+  # A missing section stays missing; a present one gets every key, so that strict mode can read it.
+  param($Catalog, [string]$Name, [string[]]$Key)
+  $property = $Catalog.PSObject.Properties[$Name]
+  if (-not $property -or $null -eq $property.Value) { return $null }
+  if ($property.Value -isnot [System.Management.Automation.PSCustomObject]) { throw "Update health catalog section is not an object: $Name" }
+  foreach ($item in $Key) {
+    if (-not $property.Value.PSObject.Properties[$item]) { $property.Value | Add-Member -NotePropertyName $item -NotePropertyValue $null }
   }
-  catch { return [pscustomobject]@{ Found = $true; Value = $null; Error = $_.Exception.Message } }
+  return $property.Value
 }
 
-function Get-ExplicitUpdateHealthCatalog {
-  param([string]$CatalogPath)
-  $read = Read-UpdateHealthJson -Path $CatalogPath
-  if (-not $read.Found) { return [pscustomobject]@{ Catalog = $null; Source = $null; Error = 'CatalogPath not found.' } }
-  if ($read.Error) { return [pscustomobject]@{ Catalog = $null; Source = $null; Error = ('CatalogPath JSON parse failed: {0}' -f $read.Error) } }
-  return [pscustomobject]@{ Catalog = $read.Value; Source = 'CatalogPath'; Error = $null }
+function Assert-UpdateHealthValue {
+  param([string]$Name, $Value, [scriptblock]$Valid)
+  if ($null -ne $Value -and -not (& $Valid $Value)) { throw "Update health catalog value is not allowed: $Name = '$Value'" }
 }
 
-function Get-UpdateHealthCatalogReference {
-  param([string]$ConfigPath)
-  $configRead = Read-UpdateHealthJson -Path $ConfigPath
-  if (-not $configRead.Found) { return [pscustomobject]@{ Path = $null; Error = 'ConfigPath not found.' } }
-  if ($configRead.Error) { return [pscustomobject]@{ Path = $null; Error = ('Config JSON parse failed: {0}' -f $configRead.Error) } }
-  $path = $(if ($configRead.Value -and $configRead.Value.UpdateHealth -and $configRead.Value.UpdateHealth.CatalogPath) { [string]$configRead.Value.UpdateHealth.CatalogPath } else { $null })
-  if (-not $path) { return [pscustomobject]@{ Path = $null; Error = 'Config JSON has no UpdateHealth.CatalogPath.' } }
-  return [pscustomobject]@{ Path = $path; Error = $null }
+function Assert-UpdateHealthToolsSection {
+  param($Section)
+  $version = { param($v) $v -is [string] -and $v -match '^\d+(\.\d+){1,3}$' }
+  Assert-UpdateHealthValue -Name 'Require' -Value $Section.Require -Valid { param($v) $v -is [bool] }
+  Assert-UpdateHealthValue -Name 'EnsureTasksEnabled' -Value $Section.EnsureTasksEnabled -Valid { param($v) $v -is [bool] }
+  Assert-UpdateHealthValue -Name 'MinVersion' -Value $Section.MinVersion -Valid $version
+  Assert-UpdateHealthValue -Name 'ServiceDesiredState' -Value $Section.ServiceDesiredState -Valid { param($v) $v -in @('Running', 'Stopped') }
+  foreach ($start in @($Section.ServiceStartAllowed)) {
+    Assert-UpdateHealthValue -Name 'ServiceStartAllowed' -Value $start -Valid { param($v) $v -in @('Automatic', 'AutomaticDelayedStart', 'Manual', 'Disabled') }
+  }
+  # The folder decides which tasks are enabled, so data cannot choose another one.
+  Assert-UpdateHealthValue -Name 'TaskFolder' -Value $Section.TaskFolder -Valid { param($v) $v -eq '\Microsoft\UpdateHealthService\' }
 }
 
-function Get-ConfiguredUpdateHealthCatalog {
-  param([string]$ConfigPath)
-  $reference = Get-UpdateHealthCatalogReference -ConfigPath $ConfigPath
-  if ($reference.Error) { return [pscustomobject]@{ Catalog = $null; Source = $null; Error = $reference.Error } }
-  $catalogRead = Read-UpdateHealthJson -Path $reference.Path
-  if (-not $catalogRead.Found) { return [pscustomobject]@{ Catalog = $null; Source = $null; Error = 'Config points to catalog path, but it was not found.' } }
-  if ($catalogRead.Error) { return [pscustomobject]@{ Catalog = $null; Source = $null; Error = ('Config JSON parse failed: {0}' -f $catalogRead.Error) } }
-  return [pscustomobject]@{ Catalog = $catalogRead.Value; Source = 'ConfigPath->CatalogPath'; Error = $null }
+function Assert-UpdateHealthCatalog {
+  param($Catalog)
+  $tools = Get-UpdateHealthSection -Catalog $Catalog -Name 'UpdateHealthTools' -Key 'Require', 'MinVersion', 'ServiceStartAllowed', 'ServiceDesiredState', 'EnsureTasksEnabled', 'TaskFolder'
+  if ($tools) { Assert-UpdateHealthToolsSection -Section $tools }
+  $stack = Get-UpdateHealthSection -Catalog $Catalog -Name 'ServicingStack' -Key 'MinVersion'
+  if ($stack) { Assert-UpdateHealthValue -Name 'ServicingStack.MinVersion' -Value $stack.MinVersion -Valid { param($v) $v -is [string] -and $v -match '^\d+(\.\d+){1,3}$' } }
+  $null = Get-UpdateHealthSection -Catalog $Catalog -Name 'Proof' -Key 'OutFile'
 }
 
 function Load-Catalog {
   param([string]$CatalogPath,[string]$ConfigPath,[object]$FallbackCatalog)
-  $meta = [pscustomobject]@{ CatalogLoaded = $false; CatalogSource = 'Default'; Errors = @() }
-  if ($CatalogPath) {
-    $explicit = Get-ExplicitUpdateHealthCatalog -CatalogPath $CatalogPath
-    if ($explicit.Catalog) { $meta.CatalogLoaded = $true; $meta.CatalogSource = $explicit.Source; return [pscustomobject]@{ Catalog = $explicit.Catalog; Meta = $meta } }
-    $meta.Errors += $explicit.Error
+  $source = 'CatalogPath'
+  $catalog = Read-RequiredJsonFile -Path $CatalogPath -Label 'Update health catalog'
+  if ($null -eq $catalog) {
+    $source = 'ConfigPath->CatalogPath'
+    $catalog = Read-ConfiguredCatalog -ConfigPath $ConfigPath -Section 'UpdateHealth'
   }
-  if ($ConfigPath) {
-    $configured = Get-ConfiguredUpdateHealthCatalog -ConfigPath $ConfigPath
-    if ($configured.Catalog) { $meta.CatalogLoaded = $true; $meta.CatalogSource = $configured.Source; return [pscustomobject]@{ Catalog = $configured.Catalog; Meta = $meta } }
-    $meta.Errors += $configured.Error
+  if ($null -eq $catalog) {
+    return [pscustomobject]@{ Catalog = $FallbackCatalog; Meta = [pscustomobject]@{ CatalogLoaded = $false; CatalogSource = 'Default' } }
   }
-  return [pscustomobject]@{ Catalog = $FallbackCatalog; Meta = $meta }
+  Assert-UpdateHealthCatalog -Catalog $catalog
+  return [pscustomobject]@{ Catalog = $catalog; Meta = [pscustomobject]@{ CatalogLoaded = $true; CatalogSource = $source } }
 }
 
 # ------------------------------------ Probes ---------------------------------------
@@ -282,10 +296,14 @@ function Find-UhtRegistryPackage {
     try {
       foreach ($item in Get-ChildItem -LiteralPath $key -ErrorAction Stop) {
         $properties = Get-ItemProperty -LiteralPath $item.PSPath -ErrorAction SilentlyContinue
-        if ($properties.DisplayName -match 'Microsoft Update Health Tools') { return $properties }
+        # Many uninstall keys have no DisplayName.
+        if ((Get-OptionalProperty -Object $properties -Name 'DisplayName') -match 'Microsoft Update Health Tools') { return $properties }
       }
     }
-    catch { Write-Verbose ("Update Health Tools registry probe failed for '{0}': {1}" -f $key,$_.Exception.Message) }
+    catch {
+      if ($_.CategoryInfo.Category -ne 'ObjectNotFound') { throw }
+      Write-Verbose ("Update Health Tools registry key is missing: {0}" -f $key)
+    }
   }
   return $null
 }
@@ -311,17 +329,19 @@ function Set-UhtFileMetadata {
 function Get-UhtServiceInfo {
   try {
     $service = Get-Service -Name uhssvc -ErrorAction Stop
-    return [ordered]@{ Name = $service.Name; StartType = $service.StartType.ToString(); Status = $service.Status.ToString() }
+    return [ordered]@{ Name = $service.Name; StartType = (Get-ServiceStartName $service); Status = $service.Status.ToString() }
   }
   catch { return [ordered]@{ Name = 'uhssvc'; StartType = 'N/A'; Status = 'N/A' } }
 }
 
 function Get-UHT-Info {
-  $result = [ordered]@{ Installed = $false; DisplayName = $null; DisplayVersion = $null; InstallDate = $null; InstallLocation = $null; Service = $null; Tasks = @(); FileVersion = $null }
-  $package = Find-UhtRegistryPackage
+  $result = [ordered]@{ Installed = $false; DisplayName = $null; DisplayVersion = $null; InstallDate = $null; InstallLocation = $null; Service = $null; Tasks = @(); FileVersion = $null; ProbeError = $null }
+  $package = $null
+  try { $package = Find-UhtRegistryPackage }
+  catch { $result.ProbeError = $_.Exception.Message }
   if ($package) {
-    $result.Installed = $true; $result.DisplayName = $package.DisplayName; $result.DisplayVersion = $package.DisplayVersion
-    $result.InstallDate = $package.InstallDate; $result.InstallLocation = $package.InstallLocation
+    $result.Installed = $true
+    foreach ($name in @('DisplayName', 'DisplayVersion', 'InstallDate', 'InstallLocation')) { $result[$name] = Get-OptionalProperty -Object $package -Name $name }
   }
   Set-UhtFileMetadata -Result $result
   $result.Service = Get-UhtServiceInfo
@@ -354,16 +374,37 @@ function Get-SsuPackageIdentity {
   return $identity
 }
 
+function ConvertTo-ServicingStackBuild {
+  # 10.0.22621.3800 and the package version 22621.3800.1.1 both mean build 22621, revision 3800.
+  param([string]$Version)
+  $parsed = $null
+  if (-not [version]::TryParse($Version, [ref]$parsed)) { return $null }
+  if ($parsed.Major -eq 10 -and $parsed.Minor -eq 0) {
+    return [version]::new([Math]::Max(0, $parsed.Build), [Math]::Max(0, $parsed.Revision))
+  }
+  return [version]::new($parsed.Major, $parsed.Minor)
+}
+
+function Get-NewestInstalledSsuPackage {
+  param($Output)
+  $packages = foreach ($line in @($Output -split "`r?`n" | Where-Object { $_ -match 'Package_for_ServicingStack.*\|\s*Installed\s*\|' })) {
+    $identity = Get-SsuPackageIdentity -Line $line
+    $version = $null
+    if ([version]::TryParse(($identity -split '~')[-1], [ref]$version)) { [pscustomobject]@{ Identity = $identity; Version = $version } }
+  }
+  return ($packages | Sort-Object Version -Descending | Select-Object -First 1)
+}
+
 function Get-SsuDismInfo {
   $result = [ordered]@{ Version = $null; Source = $null; PackageIdentity = $null; InstalledOn = $null }
   try {
-    $dism = Invoke-NativeCommand -Command dism.exe -Arguments @('/online','/get-packages','/format:table') -CaptureOutput -TimeoutSeconds 180 -MaxOutputBytes 1048576
+    # /english keeps the state column readable on every display language.
+    $dism = Invoke-NativeCommand -Command dism.exe -Arguments @('/english','/online','/get-packages','/format:table') -CaptureOutput -TimeoutSeconds 180 -MaxOutputBytes 1048576
     Assert-CompleteSsuDismResult -Result $dism
-    $line = $dism.Output -split "`r?`n" | Where-Object { $_ -match 'Package_for_ServicingStack' } | Select-Object -First 1
-    if (-not $line) { return $result }
-    $result.PackageIdentity = Get-SsuPackageIdentity -Line $line
-    $version = Normalize-VersionString $result.PackageIdentity
-    if ($version) { $result.Version = $version.ToString() }
+    $package = Get-NewestInstalledSsuPackage -Output $dism.Output
+    if (-not $package) { return $result }
+    $result.PackageIdentity = $package.Identity
+    $result.Version = $package.Version.ToString()
     $result.Source = 'DISM:Get-Packages'
   }
   catch { Write-Verbose ('DISM SSU detection failed: {0}' -f $_.Exception.Message) }

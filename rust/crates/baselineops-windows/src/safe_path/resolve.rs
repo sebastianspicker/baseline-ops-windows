@@ -43,6 +43,10 @@ pub(super) fn reject_reparse_chain(path: &Path) -> Result<(), PlatformError> {
     let mut current = PathBuf::new();
     for component in path.components() {
         current.push(component.as_os_str());
+        // `\\?\C:` alone names the volume, not a folder. The check starts at its root.
+        if matches!(component, std::path::Component::Prefix(_)) {
+            continue;
+        }
         let metadata = match fs::symlink_metadata(&current) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -72,11 +76,10 @@ pub(super) fn reject_lexical_escape(path: &Path) -> Result<(), PlatformError> {
 }
 
 pub(super) fn reject_unc(path: &Path) -> Result<(), PlatformError> {
-    let text = path.as_os_str().to_string_lossy();
-    if text.starts_with("\\\\") || text.starts_with("//") {
+    if crate::trust::is_network_or_device_path(path) {
         return Err(PlatformError::UntrustedPath {
             path: path.to_path_buf(),
-            reason: "UNC paths are forbidden".into(),
+            reason: "UNC and device paths are forbidden".into(),
         });
     }
     Ok(())

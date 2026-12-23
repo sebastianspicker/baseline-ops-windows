@@ -3,6 +3,8 @@ name: Rust v3 CI
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
   pull_request:
 
 permissions: {}
@@ -12,11 +14,12 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  portable:
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]')
-    name: Portable contracts and tooling
+  # Separate job: a metric finding must not hide the portable or Windows tests.
+  quality:
+    if: github.event_name != 'pull_request' || github.event.pull_request.user.login == 'dependabot[bot]'
+    name: Code quality limits
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     permissions:
       contents: read
     env:
@@ -44,15 +47,6 @@ jobs:
         shell: bash
         run: rustup toolchain install 1.96.0 --profile minimal --component clippy,rustfmt
 
-      - name: Cache Rust compilation
-        uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            rust/target
-          key: rust-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust/rust-toolchain.toml', 'rust/Cargo.lock') }}
-
       - name: Cache quality analyzer dependencies
         uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
         with:
@@ -62,6 +56,37 @@ jobs:
       - name: Verify Rust v3 code quality
         shell: pwsh
         run: ./dev/quality/Test-CodeQuality.ps1 -ReleaseLine Rust
+
+  portable:
+    if: github.event_name != 'pull_request' || github.event.pull_request.user.login == 'dependabot[bot]'
+    name: Portable contracts and tooling
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        shell: bash
+        run: rustup toolchain install 1.96.0 --profile minimal --component clippy,rustfmt
+
+      - name: Cache Rust compilation
+        uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: rust-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust/rust-toolchain.toml', 'rust/Cargo.lock') }}
 
       - name: Verify workspace
         working-directory: rust
@@ -92,7 +117,7 @@ jobs:
           cargo deny check
 
   windows-x64:
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]')
+    if: github.event_name != 'pull_request' || github.event.pull_request.user.login == 'dependabot[bot]'
     name: Windows x64 compile and contract tests
     runs-on: windows-latest
     timeout-minutes: 30
@@ -122,20 +147,12 @@ jobs:
             rust/target
           key: rust-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust/rust-toolchain.toml', 'rust/Cargo.lock') }}
 
-      - name: Cache quality analyzer dependencies
-        uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
-        with:
-          path: .cache/quality
-          key: quality-${{ runner.os }}-${{ runner.arch }}-rust-${{ hashFiles('rust/rust-toolchain.toml', 'dev/quality/tool-versions.psd1', 'dev/quality/requirements-lizard.txt', 'dev/quality/jscpd/package-lock.json') }}
-
-      - name: Verify Rust v3 code quality
-        shell: pwsh
-        run: ./dev/quality/Test-CodeQuality.ps1 -ReleaseLine Rust
-
       - name: Build and test Windows boundary
         working-directory: rust
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           cargo clippy --workspace --all-targets --all-features --target x86_64-pc-windows-msvc -- -D warnings
           cargo test --workspace --all-features --target x86_64-pc-windows-msvc
           cargo build --release --target x86_64-pc-windows-msvc `

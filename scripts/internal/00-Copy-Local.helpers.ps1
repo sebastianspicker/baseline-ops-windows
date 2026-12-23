@@ -228,6 +228,10 @@ function Restore-CopyLocalDeploymentSwaps {
   $residue = New-Object System.Collections.Generic.List[object]
   for ($swapIndex = $Swaps.Count - 1; $swapIndex -ge 0; $swapIndex--) {
     $swap = $Swaps[$swapIndex]
+    if (-not $swap.Installed -and -not (Test-Path -LiteralPath $swap.Backup)) {
+      # Stopped before the first rename: the target is as it was.
+      continue
+    }
     $errors = New-Object System.Collections.Generic.List[string]
     Remove-CopyLocalInstalledSwapTarget -Swap $swap -Errors $errors
     $restoredOriginal = Restore-CopyLocalOriginalSwapTarget -Swap $swap -Errors $errors

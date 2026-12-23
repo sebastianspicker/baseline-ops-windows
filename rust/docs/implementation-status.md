@@ -34,8 +34,8 @@ with kill-on-close and no breakaway. This check does not yet authenticate that t
 one created by the launcher.
 
 Broker threads use the standard owned Windows handle type for protected-file handles. ACL checks
-distinguish read and traverse permissions from permissions that can modify data. Inheritance-only
-ACEs can still cause conservative rejection and therefore remain an availability concern. The worker
+distinguish read and traverse permissions from permissions that can modify data. An allow entry that
+only new children inherit is ignored for the object itself; every child is checked on its own. The worker
 rejects resource metadata without an authenticated retained handle, and the handle-transfer protocol
 has not been implemented.
 
@@ -48,7 +48,10 @@ rejected and retained for manual recovery. They are never converted into authori
 
 The protected-output API resolves the machine ProgramData known folder, creates a new run ID, uses
 fixed product, run, and artifact names, creates private DACLs atomically, and retains directory
-handles. It rejects an existing untrusted root instead of changing its ACL. The protected journal
+handles. ProgramData itself may let users create new children, as Windows does by default, but nobody
+outside SYSTEM, Administrators, and TrustedInstaller may delete, replace, or take over an existing
+child. From the product directory down, no other account may write, and an existing untrusted root is
+rejected instead of having its ACL changed. The protected journal
 sink holds the directory lease and enforces an 8 MiB quota. `Journal::create_protected` adds framing,
 lifecycle, and record limits.
 
@@ -59,7 +62,10 @@ behavior for creation, replacement, handle retention, durability, and failures h
 The capability registry and parity ledger distinguish unavailable state acquisition from available
 code. Capabilities 09, 11, and 12 still use unconditional acquisition stubs. Capability 21 reads the
 fixed firewall profile defaults but does not yet cover managed isolation or the protected break-glass
-resource. All four remain `in_development`; partial acquisition does not change their maturity.
+resource. Capabilities 06, 07, 15, and 19 read most of their state, but not the servicing stack and
+Update Health Tools versions (06), risky tasks (07), TPM readiness (15), or a software catalog (19);
+each missing check is a finding of its own. All eight remain `in_development`: partial acquisition
+does not change their maturity, and the planner refuses profiles that contain them.
 
 ## Required implementation work
 
@@ -90,18 +96,6 @@ promoted.
 
 ## Local performance measurements
 
-The portable scheduler comparison covers independent, chained, and layered graphs with 32, 256,
-and 1,024 actions. The current algorithm uses a dependency index instead of repeatedly scanning the
-graph. It preserves the first-ready input order, error behavior, sequential execution, and
-cancellation. Tests compare its order with the original algorithm for every four-node DAG and every
-input permutation.
-
-The release-mode benchmark alternates the two algorithms in the same process. The indexed version
-had lower observed median and p95 preparation times for all nine workloads. Shared-host contention
-limits conclusions about absolute latency. Memory was measured for the whole process, so the data
-does not compare memory use between the two algorithms or say anything about Windows performance.
-See [the scheduler measurements](performance/scheduler.md).
-
 Separate portable processes measure journal, evidence, and package round trips. The workloads retain
 synchronous writes, hashes, quotas, and integrity checks. Their test-only protection and signature
 ports omit the cost of Windows security APIs. See [the I/O measurements](performance/io-costs.md).
@@ -125,7 +119,7 @@ registry path segment is checked for owner, DACL, and the name reported by the k
 run again before mutation and after the flush. Readback checks the retained leaf, then opens the
 fixed path independently and checks it again.
 
-Inheritance-only writer ACEs can still cause a conservative rejection. Windows tests for ACLs,
+Allow entries that only new subkeys inherit do not count for the key itself. Windows tests for ACLs,
 registry links, kernel-reported names, flushing, replacement races, and readback have not been run.
 Portable tests and Windows-target compilation cannot satisfy those requirements.
 

@@ -1,19 +1,25 @@
 use super::WorkerExchange;
 use anyhow::{Context, Result, bail};
-use baselineops_domain::PlanV3;
+use baselineops_domain::{PlanV3, WORKER_LIFETIME};
 use baselineops_engine::{InstalledPackageExpectation, PackageError, verify_installed_package};
 use baselineops_windows::ipc::{ProcessTokenIdentity, inspect_process};
 use baselineops_windows::{
     ElevatedLaunchPolicy, ElevatedLaunchResult, InstallationTrustPolicy, PeerIdentity,
     ReplayNonceCache, TrustedInstallation, launch_elevated, verify_protected_install,
 };
-use std::{path::Path, sync::Arc, thread, time::Duration};
+use std::{
+    path::Path,
+    sync::Arc,
+    thread,
+    time::{Duration, Instant},
+};
 
 pub(super) fn start_worker(plan: &PlanV3) -> Result<WorkerExchange> {
     let (signer, installation) = authenticated_installation(plan)?;
     let cli_identity = inspect_process(std::process::id())?;
     let session = uuid::Uuid::new_v4();
     let pipe_name = session.as_simple().to_string();
+    let started = Instant::now();
     let launch = launch_worker(Arc::clone(&installation), session);
     let (client, launch) = super::connect(&pipe_name, launch)?;
     authenticate_worker_server(
@@ -27,6 +33,7 @@ pub(super) fn start_worker(plan: &PlanV3) -> Result<WorkerExchange> {
         replays: ReplayNonceCache::new(Duration::from_mins(2), 4)?,
         pipe_name,
         launch,
+        started,
     })
 }
 
@@ -48,7 +55,7 @@ fn launch_worker(
             installation.as_ref(),
             &ElevatedLaunchPolicy {
                 arguments,
-                timeout: Duration::from_mins(2),
+                timeout: WORKER_LIFETIME,
             },
         )
     })

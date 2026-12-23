@@ -1,4 +1,5 @@
-//! Shell-free, bounded support-bundle archive parser.
+//! Shell-free, bounded support-bundle archive parser. Nothing is extracted: the two JSON files are
+//! read into memory and every other member is taken from the central directory.
 
 use baselineops_capabilities::{
     BundleArtifact, CapabilityDescriptor, CapabilityExecutor, CapabilityOutcome, CapabilityRequest,
@@ -7,13 +8,15 @@ use baselineops_capabilities::{
     SupportBundleSummary, evaluate_support_bundle_parser,
 };
 use baselineops_windows::{
-    ArchivePolicy, PathPolicy, PlatformError, extract_zip_safely, read_bounded_utf8,
+    ArchiveMember, ArchivePolicy, PathPolicy, PlatformError, inspect_zip_safely,
 };
 use std::{
     fs,
     fs::File,
+    io::Read,
     path::{Path, PathBuf},
 };
+use zip::ZipArchive;
 
 const MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_ARCHIVE_ENTRIES: usize = 2_048;
@@ -21,11 +24,10 @@ const MAX_MEMBER_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_COMPRESSION_RATIO: u64 = 100;
 const MAX_PATH_BYTES: usize = 4_096;
+/// Smaller members may compress further: nearly empty event logs are mostly zero bytes.
+const RATIO_CHECK_ABOVE_BYTES: u64 = 10 * 1024 * 1024;
 
 /// Native executor for capability 10.
-///
-/// The protected extraction root is fixed by the installed runtime. It must
-/// already exist and be provisioned outside this standard-user audit path.
 pub struct SupportBundleParserExecutor;
 
 impl CapabilityExecutor for SupportBundleParserExecutor {
@@ -44,8 +46,7 @@ impl CapabilityExecutor for SupportBundleParserExecutor {
                         "invalid support-bundle parameters: {error}"
                     ))
                 })?;
-            let root = installed_extract_root()?;
-            serde_json::to_value(parse_support_bundle(&parameters, &root)?)
+            serde_json::to_value(parse_support_bundle(&parameters)?)
                 .map_err(|error| PlatformError::TrustFailure(error.to_string()))
         })();
         match result {
@@ -55,112 +56,146 @@ impl CapabilityExecutor for SupportBundleParserExecutor {
     }
 }
 
-/// Parses the newest local bundle below a fixed, pre-provisioned extraction root.
+/// Parses the newest local bundle without writing anything.
 ///
-/// No archive content is executed. A temporary extraction directory is removed
-/// before return, so a later run cannot consume stale sidecar evidence.
+/// No archive content is executed or extracted.
 ///
 /// # Errors
 ///
-/// Returns an error when a path, ZIP member, quota, or strict JSON contract is
+/// Returns an error when a path, ZIP member, quota, or the summary is
 /// untrusted, malformed, incomplete, or unavailable.
 pub fn parse_support_bundle(
     parameters: &SupportBundleParserParameters,
-    protected_extract_root: &Path,
 ) -> Result<SupportBundleParserAudit, PlatformError> {
-    let prepared = prepare_bundle(parameters, protected_extract_root)?;
-    let (extraction, paths) = extract_bundle(&prepared)?;
-    let observation = observe_bundle(&prepared, extraction.path(), &paths)?;
+    let support_dir = canonical_directory(&parameters.support_dir, "support directory")?;
+    let bundle = newest_bundle(&support_dir, &PathPolicy::new(&support_dir)?)?;
+    let mut opened = open_archive(&bundle)?;
+    let observation = observe_bundle(&bundle, &mut opened)?;
     Ok(evaluate_support_bundle_parser(observation))
 }
 
-struct PreparedBundle {
-    bundle: PathBuf,
+struct OpenedArchive {
+    archive: ZipArchive<File>,
     archive_bytes: u64,
-    extract_root: PathBuf,
+    members: Vec<ArchiveMember>,
 }
 
-fn prepare_bundle(
-    parameters: &SupportBundleParserParameters,
-    protected_extract_root: &Path,
-) -> Result<PreparedBundle, PlatformError> {
-    let support_dir = canonical_directory(&parameters.support_dir, "support directory")?;
-    let extract_root = canonical_directory(protected_extract_root, "protected extraction root")?;
-    let bundle = newest_bundle(&support_dir, &PathPolicy::new(&support_dir)?)?;
-    let archive_bytes = fs::metadata(&bundle)?.len();
-    preflight_archive(&bundle, archive_bytes)?;
-    Ok(PreparedBundle {
-        bundle,
+fn open_archive(path: &Path) -> Result<OpenedArchive, PlatformError> {
+    let file = File::open(path)?;
+    let archive_bytes = file.metadata()?.len();
+    check_archive_size(archive_bytes)?;
+    let mut archive = ZipArchive::new(file).map_err(|error| rejected(error.to_string()))?;
+    let members = checked_members(&mut archive)?;
+    Ok(OpenedArchive {
+        archive,
         archive_bytes,
-        extract_root,
+        members,
     })
 }
 
-fn extract_bundle(
-    prepared: &PreparedBundle,
-) -> Result<(tempfile::TempDir, Vec<PathBuf>), PlatformError> {
-    let extraction = tempfile::Builder::new()
-        .prefix("support-bundle-")
-        .tempdir_in(&prepared.extract_root)
-        .map_err(PlatformError::Io)?;
+fn checked_members(archive: &mut ZipArchive<File>) -> Result<Vec<ArchiveMember>, PlatformError> {
+    if archive.len() > MAX_ARCHIVE_ENTRIES {
+        return Err(rejected("archive has too many entries"));
+    }
+    preflight_members(archive)?;
     let policy = ArchivePolicy {
         max_files: MAX_ARCHIVE_ENTRIES,
         max_file_bytes: MAX_MEMBER_BYTES,
         max_total_bytes: MAX_TOTAL_BYTES,
         max_depth: 16,
     };
-    let paths = extract_zip_safely(File::open(&prepared.bundle)?, extraction.path(), policy)?;
-    Ok((extraction, paths))
+    inspect_zip_safely(archive, policy)
 }
 
 fn observe_bundle(
-    prepared: &PreparedBundle,
-    extraction_root: &Path,
-    paths: &[PathBuf],
+    bundle: &Path,
+    opened: &mut OpenedArchive,
 ) -> Result<SupportBundleParserObservation, PlatformError> {
-    let summary = read_summary(extraction_root)?;
-    let members = retain_members(extraction_root, paths)?;
-    let kb_status = find_kb_status(extraction_root, &members)?;
-    bundle_observation(prepared, summary, &members, kb_status)
-}
-
-fn read_summary(extraction_root: &Path) -> Result<SupportBundleSummary, PlatformError> {
-    let summary_path = PathPolicy::new(extraction_root)?
-        .existing_file("Summary.json")
-        .map_err(|_| PlatformError::ArchiveRejected("archive lacks a root Summary.json".into()))?;
-    let summary = parse_json::<SupportBundleSummary>(&summary_path, "Summary.json")?;
-    validate_summary(&summary)?;
-    Ok(summary)
-}
-
-fn bundle_observation(
-    prepared: &PreparedBundle,
-    summary: SupportBundleSummary,
-    members: &[BundleArtifact],
-    kb_status: Option<KbStatus>,
-) -> Result<SupportBundleParserObservation, PlatformError> {
+    let summary = read_summary(opened)?;
+    let (kb_status, kb_status_rejection) = match read_kb_status(opened) {
+        Ok(status) => (status, None),
+        Err(error) => (None, Some(error.to_string())),
+    };
+    let members = bundle_members(&opened.members);
     Ok(SupportBundleParserObservation {
-        bundle_name: bundle_name(&prepared.bundle)?,
-        bundle_path: prepared.bundle.clone(),
-        archive_bytes: prepared.archive_bytes,
-        proofs: observe_proofs(&summary, members),
-        event_logs: event_logs(members),
-        artifacts: artifacts(members),
+        bundle_name: bundle_name(bundle)?,
+        bundle_path: bundle.to_path_buf(),
+        archive_bytes: opened.archive_bytes,
+        proofs: observe_proofs(&summary, &members),
+        event_logs: event_logs(&members),
+        artifacts: artifacts(&members),
         kb_status,
+        kb_status_rejection,
         summary,
     })
 }
 
-fn installed_extract_root() -> Result<PathBuf, PlatformError> {
-    let program_data = std::env::var_os("ProgramData").ok_or_else(|| {
-        PlatformError::TrustFailure(
-            "ProgramData is unavailable for the fixed extraction root".into(),
-        )
-    })?;
-    Ok(PathBuf::from(program_data)
-        .join("BaselineOpsForWindows")
-        .join("SupportBundles")
-        .join("_extracted"))
+fn read_summary(opened: &mut OpenedArchive) -> Result<SupportBundleSummary, PlatformError> {
+    let member = opened
+        .members
+        .iter()
+        .find(|member| member.path.eq_ignore_ascii_case("Summary.json"))
+        .ok_or_else(|| rejected("archive lacks a root Summary.json"))?;
+    let summary = read_json(&mut opened.archive, member, "Summary.json")?;
+    validate_summary(&summary)?;
+    Ok(summary)
+}
+
+fn read_kb_status(opened: &mut OpenedArchive) -> Result<Option<KbStatus>, PlatformError> {
+    opened
+        .members
+        .iter()
+        .find(|member| leaf(&member.path).eq_ignore_ascii_case("KBStatus.json"))
+        .map(|member| read_json(&mut opened.archive, member, "KBStatus.json"))
+        .transpose()
+}
+
+fn read_json<T>(
+    archive: &mut ZipArchive<File>,
+    member: &ArchiveMember,
+    label: &str,
+) -> Result<T, PlatformError>
+where
+    T: for<'de> serde::Deserialize<'de>,
+{
+    read_member(archive, member)
+        .and_then(|bytes| parse_object(&bytes))
+        .map_err(|reason| rejected(format!("invalid {label}: {reason}")))
+}
+
+fn read_member(archive: &mut ZipArchive<File>, member: &ArchiveMember) -> Result<Vec<u8>, String> {
+    if member.size_bytes > MAX_JSON_BYTES {
+        return Err("it exceeds the byte limit".into());
+    }
+    let mut bytes = Vec::new();
+    archive
+        .by_index(member.index)
+        .map_err(|error| error.to_string())?
+        .take(MAX_JSON_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if u64::try_from(bytes.len()).ok() != Some(member.size_bytes) {
+        return Err("its size differs from the archive directory".into());
+    }
+    Ok(bytes)
+}
+
+fn parse_object<T>(bytes: &[u8]) -> Result<T, String>
+where
+    T: for<'de> serde::Deserialize<'de>,
+{
+    let text = std::str::from_utf8(bytes).map_err(|_| "it is not UTF-8")?;
+    // Windows PowerShell 5.1 starts UTF-8 files with a byte-order mark.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    // serde would also fill a structure from an array.
+    if !text.trim_start().starts_with('{') {
+        return Err("it is not a JSON object".into());
+    }
+    serde_json::from_str(text).map_err(|error| error.to_string())
+}
+
+fn rejected(reason: impl Into<String>) -> PlatformError {
+    PlatformError::ArchiveRejected(reason.into())
 }
 
 fn canonical_directory(path: &Path, label: &str) -> Result<PathBuf, PlatformError> {
@@ -235,18 +270,6 @@ fn bundle_name(path: &Path) -> Result<String, PlatformError> {
         .ok_or_else(|| PlatformError::TrustFailure("selected bundle name is not Unicode".into()))
 }
 
-fn preflight_archive(path: &Path, archive_bytes: u64) -> Result<(), PlatformError> {
-    check_archive_size(archive_bytes)?;
-    let mut archive = zip::ZipArchive::new(File::open(path)?)
-        .map_err(|error| PlatformError::ArchiveRejected(error.to_string()))?;
-    if archive.len() > MAX_ARCHIVE_ENTRIES {
-        return Err(PlatformError::ArchiveRejected(
-            "archive has too many entries".into(),
-        ));
-    }
-    preflight_members(&mut archive)
-}
-
 fn preflight_members<R: std::io::Read + std::io::Seek>(
     archive: &mut zip::ZipArchive<R>,
 ) -> Result<(), PlatformError> {
@@ -300,7 +323,7 @@ fn checked_total(total: u64, size: u64) -> Result<u64, PlatformError> {
 }
 
 fn check_compression_ratio(size: u64, compressed_size: u64) -> Result<(), PlatformError> {
-    if size == 0 {
+    if size <= RATIO_CHECK_ABOVE_BYTES {
         return Ok(());
     }
     if compressed_size == 0 || size / compressed_size > MAX_COMPRESSION_RATIO {
@@ -311,17 +334,13 @@ fn check_compression_ratio(size: u64, compressed_size: u64) -> Result<(), Platfo
     Ok(())
 }
 
-fn parse_json<T>(path: &Path, label: &str) -> Result<T, PlatformError>
-where
-    T: for<'de> serde::Deserialize<'de>,
-{
-    let text = read_bounded_utf8(path, MAX_JSON_BYTES)?;
-    serde_json::from_str(&text)
-        .map_err(|error| PlatformError::ArchiveRejected(format!("invalid {label}: {error}")))
-}
-
 fn validate_summary(summary: &SupportBundleSummary) -> Result<(), PlatformError> {
-    let lists = [&summary.errors, &summary.notes, &summary.outputs];
+    let lists = [
+        summary.errors.as_slice(),
+        summary.notes.as_slice(),
+        summary.outputs.as_slice(),
+        summary.expected_proofs.as_deref().unwrap_or_default(),
+    ];
     if lists.iter().any(|items| items.len() > MAX_SUMMARY_ITEMS)
         || summary.records.len() > MAX_SUMMARY_ITEMS
     {
@@ -341,52 +360,38 @@ fn validate_summary(summary: &SupportBundleSummary) -> Result<(), PlatformError>
     Ok(())
 }
 
-fn retain_members(root: &Path, paths: &[PathBuf]) -> Result<Vec<BundleArtifact>, PlatformError> {
-    paths
+fn bundle_members(members: &[ArchiveMember]) -> Vec<BundleArtifact> {
+    members
         .iter()
-        .map(|path| {
-            let relative = path.strip_prefix(root).map_err(|_| {
-                PlatformError::ArchiveRejected("extracted member escaped temporary root".into())
-            })?;
-            Ok(BundleArtifact {
-                kind: "archive_member".into(),
-                relative_path: relative.to_string_lossy().replace('\\', "/"),
-                size_bytes: fs::metadata(path)?.len(),
-            })
+        .map(|member| BundleArtifact {
+            kind: "archive_member".into(),
+            relative_path: member.path.clone(),
+            size_bytes: member.size_bytes,
         })
         .collect()
 }
 
-fn find_kb_status(
-    root: &Path,
-    members: &[BundleArtifact],
-) -> Result<Option<KbStatus>, PlatformError> {
-    let Some(member) = members
-        .iter()
-        .find(|member| leaf(&member.relative_path) == "KBStatus.json")
-    else {
-        return Ok(None);
-    };
-    let path = root.join(
-        member
-            .relative_path
-            .replace('/', std::path::MAIN_SEPARATOR_STR),
-    );
-    Ok(Some(parse_json(&path, "KBStatus.json")?))
+/// A bundle's own list narrows the fixed proofs to those its collector was configured for.
+fn expected_proofs(summary: &SupportBundleSummary) -> impl Iterator<Item = &'static str> {
+    EXPECTED_PROOFS.into_iter().filter(|proof| {
+        summary
+            .expected_proofs
+            .as_ref()
+            .is_none_or(|listed| listed.iter().any(|name| name == proof))
+    })
 }
 
 fn observe_proofs(
     summary: &SupportBundleSummary,
     members: &[BundleArtifact],
 ) -> Vec<ProofObservation> {
-    EXPECTED_PROOFS
-        .iter()
+    expected_proofs(summary)
         .map(|expected| {
             let member = members
                 .iter()
-                .find(|member| leaf(&member.relative_path) == *expected);
+                .find(|member| leaf(&member.relative_path) == expected);
             ProofObservation {
-                file_name: (*expected).into(),
+                file_name: expected.into(),
                 present_by_file: member.is_some(),
                 present_by_output: summary
                     .outputs
@@ -439,118 +444,5 @@ fn failed(descriptor: &'static CapabilityDescriptor, message: &str) -> Capabilit
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::{Cursor, Write};
-    use zip::write::SimpleFileOptions;
-
-    fn summary() -> &'static [u8] {
-        br#"{"Hostname":"host","Outputs":["SysmonState.json"],"Records":[]}"#
-    }
-
-    fn bundle(root: &Path, members: &[(&str, &[u8], u32)]) -> PathBuf {
-        let path = root.join("SupportBundle-fixture.zip");
-        let mut bytes = Cursor::new(Vec::new());
-        {
-            let mut zip = zip::ZipWriter::new(&mut bytes);
-            for (name, content, mode) in members {
-                zip.start_file(*name, SimpleFileOptions::default().unix_permissions(*mode))
-                    .expect("member");
-                zip.write_all(content).expect("content");
-            }
-            zip.finish().expect("finish");
-        }
-        fs::write(&path, bytes.into_inner()).expect("write fixture");
-        path
-    }
-
-    fn parse(root: &Path, extract: &Path) -> Result<SupportBundleParserAudit, PlatformError> {
-        parse_support_bundle(
-            &SupportBundleParserParameters {
-                support_dir: root.into(),
-            },
-            extract,
-        )
-    }
-
-    fn fixture_roots() -> (tempfile::TempDir, tempfile::TempDir) {
-        (
-            tempfile::tempdir().expect("source"),
-            tempfile::tempdir().expect("extract"),
-        )
-    }
-
-    #[test]
-    fn parses_only_archive_evidence_and_marks_missing_evidence() {
-        let (source, extract) = fixture_roots();
-        bundle(
-            source.path(),
-            &[
-                ("Summary.json", summary(), 0o100_644),
-                ("eventlogs/System.evtx", b"evtx", 0o100_644),
-                ("KBStatus.json", br#"{"Installed":[]}"#, 0o100_644),
-            ],
-        );
-        fs::write(source.path().join("Summary.json"), b"not JSON").expect("stale sidecar");
-        let audit = parse(source.path(), extract.path()).expect("parse archive");
-        assert_eq!(audit.observation.summary.hostname.as_deref(), Some("host"));
-        assert!(
-            audit
-                .findings
-                .iter()
-                .any(|finding| finding.code == "SB-MissingProof")
-        );
-    }
-
-    #[test]
-    fn rejects_adversarial_zip_members_and_json() {
-        for (name, content, mode) in [
-            ("../Summary.json", summary(), 0o100_644),
-            ("CON.json", b"{}".as_slice(), 0o100_644),
-            ("link", b"target".as_slice(), 0o120_777),
-        ] {
-            let (source, extract) = fixture_roots();
-            bundle(source.path(), &[(name, content, mode)]);
-            assert!(parse(source.path(), extract.path()).is_err(), "{name}");
-        }
-        let (source, extract) = fixture_roots();
-        bundle(
-            source.path(),
-            &[("Summary.json", br#"{"Unknown":true}"#, 0o100_644)],
-        );
-        assert!(parse(source.path(), extract.path()).is_err());
-    }
-
-    #[test]
-    fn preflight_rejects_duplicates_case_collisions_and_limits() {
-        let (source, extract) = fixture_roots();
-        bundle(
-            source.path(),
-            &[
-                ("Summary.json", summary(), 0o100_644),
-                ("summary.JSON", summary(), 0o100_644),
-            ],
-        );
-        assert!(parse(source.path(), extract.path()).is_err());
-
-        let source = tempfile::tempdir().expect("source");
-        let oversized_summary = vec![0; 32 * 1024];
-        let path = bundle(
-            source.path(),
-            &[("Summary.json", &oversized_summary, 0o100_644)],
-        );
-        assert!(preflight_archive(&path, fs::metadata(&path).expect("metadata").len()).is_err());
-
-        let source = tempfile::tempdir().expect("source");
-        let path = source.path().join("SupportBundle-many.zip");
-        let file = File::create(&path).expect("archive");
-        let mut zip = zip::ZipWriter::new(file);
-        for index in 0..=MAX_ARCHIVE_ENTRIES {
-            zip.start_file(format!("proofs/{index}.json"), SimpleFileOptions::default())
-                .expect("member");
-            zip.write_all(b"{}").expect("content");
-        }
-        zip.finish().expect("finish");
-        assert!(preflight_archive(&path, fs::metadata(&path).expect("metadata").len()).is_err());
-    }
-}
+#[path = "support_bundle_parser_tests.rs"]
+mod tests;

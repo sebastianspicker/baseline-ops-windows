@@ -8,6 +8,8 @@ fn interface(dns: Vec<&str>, gateways: Vec<&str>) -> NetworkInterfaceObservation
         ipv6_addresses: vec![],
         ipv4_gateways: gateways.into_iter().map(str::to_owned).collect(),
         ipv6_gateways: vec![],
+        if_type: 6,
+        oper_status: 1,
         dns_servers: dns.into_iter().map(str::to_owned).collect(),
     }
 }
@@ -110,6 +112,16 @@ fn incomplete_finding(
     }
 }
 
+fn unreadable_processes_finding(count: u32) -> PolicyFinding {
+    PolicyFinding {
+        code: "INV-ProcessDetailsUnavailable",
+        status: FindingStatus::Info,
+        severity: Severity::Info,
+        message: format!("Details of {count} processes could not be read."),
+        evidence: JsonMap::from([("unreadable_processes".into(), json!(count))]),
+    }
+}
+
 fn enumeration_incomplete_finding() -> PolicyFinding {
     PolicyFinding {
         code: "INV-EnumerationIncomplete",
@@ -157,17 +169,8 @@ fn service_process_findings_keep_record_and_pass_order() {
 }
 
 fn expected_mixed_inventory_findings() -> Vec<PolicyFinding> {
-    let mut findings = incomplete_findings(&[
-        (
-            "INV-ProcessImageIncomplete",
-            "process image",
-            "access_denied",
-        ),
-        ("INV-ProcessCpuIncomplete", "process CPU", "timed_out"),
-        ("INV-ProcessMemoryIncomplete", "process memory", "missing"),
-        ("INV-ProcessImageIncomplete", "process image", "unparsed"),
-        ("INV-ProcessCpuIncomplete", "process CPU", "failed"),
-        ("INV-ProcessMemoryIncomplete", "process memory", "truncated"),
+    let mut findings = vec![unreadable_processes_finding(2)];
+    findings.extend(incomplete_findings(&[
         (
             "INV-ServiceConfigIncomplete",
             "service configuration",
@@ -194,7 +197,7 @@ fn expected_mixed_inventory_findings() -> Vec<PolicyFinding> {
         ),
         ("INV-ServiceImageIncomplete", "service image", "unparsed"),
         ("INV-ServiceAccountIncomplete", "service account", "not_run"),
-    ]);
+    ]));
     findings.push(enumeration_incomplete_finding());
     findings
 }
@@ -249,4 +252,37 @@ fn oversized_process_or_service_inventory_is_incomplete_after_the_retained_bound
             }
         );
     }
+}
+
+#[test]
+fn a_normal_windows_process_list_yields_no_finding() {
+    let kernel = |process_id| ProcessInventoryRecord {
+        process_id,
+        name: "System".into(),
+        cpu_time_100ns: Observation::NotRun,
+        working_set_bytes: Observation::NotRun,
+        image_path: Observation::NotRun,
+    };
+    let audit = evaluate_service_process_inventory(ServiceProcessInventoryObservation {
+        processes: vec![kernel(0), kernel(4), complete_process()],
+        services: vec![Observation::Present(complete_service())],
+        process_enumeration_complete: true,
+        service_enumeration_complete: true,
+    });
+    assert_eq!(audit.findings, vec![]);
+}
+
+#[test]
+fn loopback_tunnel_and_down_adapters_are_not_judged() {
+    let interfaces = [(24, 1), (131, 1), (6, 2)].map(|(if_type, oper_status)| {
+        let mut adapter = interface(vec![], vec![]);
+        adapter.if_type = if_type;
+        adapter.oper_status = oper_status;
+        Observation::Present(adapter)
+    });
+    let audit = evaluate_network_inventory(NetworkInventoryObservation {
+        interfaces: interfaces.into(),
+        enumeration_complete: true,
+    });
+    assert!(audit.findings.is_empty());
 }

@@ -190,13 +190,20 @@ public sealed class NativeProcessJob : IDisposable {
 .SYNOPSIS
   Gets the trusted PowerShell host path for native workers.
 .DESCRIPTION
-  Fails closed when the current host executable cannot be resolved.
+  Uses the engine executable below PSHOME when the current process is another host, such as
+  wsmprovhost.exe in a remote session, because only the engine accepts an encoded command.
+  Fails closed when the executable cannot be resolved.
 #>
 function Get-NativePowerShellHostPath {
   [OutputType([string])]
-  param()
+  param([string]$ProcessPath = $(try { (Get-Process -Id $PID -ErrorAction Stop).Path } catch { $null }))
 
-  $hostPath = try { (Get-Process -Id $PID -ErrorAction Stop).Path } catch { $null }
+  $hostPath = $ProcessPath
+  if ([IO.Path]::GetFileNameWithoutExtension([string]$hostPath) -notin 'pwsh', 'powershell') {
+    $engine = if ($PSVersionTable.PSEdition -eq 'Core') { 'pwsh' } else { 'powershell' }
+    if ($script:IsWindowsHost) { $engine += '.exe' }
+    $hostPath = Join-Path $PSHOME $engine
+  }
   if ([string]::IsNullOrWhiteSpace($hostPath) -or -not (Test-Path -LiteralPath $hostPath -PathType Leaf)) {
     throw 'Unable to resolve the current trusted PowerShell host for native process isolation.'
   }
@@ -342,6 +349,11 @@ function New-NativeWorkerStartInfo {
   $startInfo.CreateNoWindow = $true
   $startInfo.RedirectStandardOutput = $true
   $startInfo.RedirectStandardError = $true
+  # The worker passes bytes through unchanged. These tools write UTF-8, not the console code page.
+  if ([IO.Path]::GetFileNameWithoutExtension($ResolvedCommand) -in 'git', 'winget') {
+    $startInfo.StandardOutputEncoding = New-Object Text.UTF8Encoding($false)
+    $startInfo.StandardErrorEncoding = New-Object Text.UTF8Encoding($false)
+  }
   Set-NativeProcessArguments -StartInfo $startInfo -Arguments @(
     '-NoLogo',
     '-NoProfile',

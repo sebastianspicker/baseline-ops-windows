@@ -63,7 +63,15 @@ The selection list contains numbered capabilities only; it excludes all `00-*`
 control scripts. Advanced arguments cannot override the mode, toolkit root,
 target, output, confirmation, signature, or hash policy. Quoted values and the
 literals `$true` and `$false` are accepted. Executable PowerShell syntax is
-rejected.
+rejected. `-ConfigPath` is refused as well, so `25-WinGet-Config-Baseline-Runner.ps1`,
+which requires it, runs only from the command line. A value in quotes cannot
+start with `-`; write `-Name:-value` instead.
+
+An elevated launcher also checks every input file that the arguments name, for
+example with `-CatalogPath` or `-ExceptionsPath`. The file must exist, and only
+Administrators, SYSTEM or TrustedInstaller may be able to change it; it stays
+locked until the run ends. Keep such files in the toolkit's `examples` folder or
+in another protected folder. The toolkit itself must be on a local drive.
 
 Audit is the default mode. An audit can still write evidence when the selected
 script collects or exports data.

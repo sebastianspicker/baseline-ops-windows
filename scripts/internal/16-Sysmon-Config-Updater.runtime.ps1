@@ -12,7 +12,7 @@ function New-SysmonUpdaterState {
     Ok=$false; Remediate=$Options.Remediate; EnsureChannel=$Options.EnsureChannel; IsAdmin=$false
     ConfigFile=$null; DesiredSha256=$null; PrevDesiredSha256=$null; SysmonService=$null; SysmonExe=$null
     EngineVersion=$null; MinEngineRequired=$null; CurrentDumpSha256=$null; DriftDetected=$false
-    InstalledNow=$false; Actions=@(); Warnings=@(); StateWritten=$false; StatePath=$Options.StatePath
+    InstalledNow=$false; Actions=@(); Warnings=@(); StateWritten=$false; StatePath=$Options.StatePath; PreviousConfigFile=$null
     PolicyBlocked=$false; ObservedDesiredSha256=$null; LastAppliedSha256=$null
   }
   return [pscustomobject]@{
@@ -256,6 +256,7 @@ function Invoke-SysmonConfigurationApply {
   try {
     $stage = New-StagedConfigFile -Bytes $State.ConfigSnapshot.Bytes
     Assert-SysmonConfigSnapshotHash $State
+    if ($Arguments -contains '-c') { Save-SysmonPreviousConfiguration $State }
     $native = Invoke-StagedSysmonCommand -Exe $State.Exe -Arguments @($Arguments + $stage.Path)
     if (Test-SysmonNativeApplySuccess $native) { return [pscustomobject]@{ Success=$true; Skipped=$false; Reason=$null } }
     return [pscustomobject]@{ Success=$false; Skipped=$false; Reason=(Get-SysmonNativeFailureReason $native) }
@@ -287,22 +288,36 @@ function Complete-SysmonConfigApply($State) {
   $State.Summary.LastAppliedSha256 = $State.LastAppliedHash
 }
 
+function Test-SysmonDumpReadable($State) {
+  return [bool]($State.ServiceName -and $State.Exe -and -not $State.PreviewOnly -and ($State.ConfigAppliedThisRun -or -not $State.ExplicitExeHint))
+}
+
+function Update-SysmonCurrentDumpHash($State) {
+  # A dump from before an apply must never become the new baseline.
+  if ($State.ConfigAppliedThisRun) { $State.CurrentDumpSha256 = $null }
+  if (Test-SysmonDumpReadable $State) { $State.CurrentDumpSha256 = Get-SysmonCurrentConfigSha256 -Exe $State.Exe }
+  if ($State.ConfigAppliedThisRun -and $State.CurrentDumpSha256) {
+    [void]$State.Warnings.RemoveAll([Predicate[string]] { param($warning) $warning -like 'Runtime drift:*' -or $warning -like 'Legacy state*' -or $warning -like 'Runtime config dump skipped for explicitly*' })
+  }
+}
+
 function Refresh-SysmonRuntimeState($State,$Options) {
   $State.Exe = Resolve-SysmonExe -Hint $Options.SysmonExePath
   $State.ServiceName = Get-SysmonServiceName
   $State.Engine = Get-SysmonEngineVersion -Exe $State.Exe
-  if ($State.ServiceName -and $State.Exe -and -not $State.PreviewOnly -and -not $State.ExplicitExeHint) { $State.CurrentDumpSha256 = Get-SysmonCurrentConfigSha256 -Exe $State.Exe }
+  Update-SysmonCurrentDumpHash $State
   $State.Summary.CurrentDumpSha256 = $State.CurrentDumpSha256
   Update-SysmonEngineSummary $State
 }
 
-# The stored dump hash is the tamper baseline: only a verified apply (post-apply dump) or the first-ever
-# observation may set it; a drifted or missing dump never replaces an existing value.
+# The stored dump hash is the tamper baseline: only an apply (with its post-apply dump) or the first-ever
+# observation may set it; a drifted or missing dump never replaces an existing value otherwise.
 function Get-SysmonDumpHashToPersist($State) {
+  # After an apply the old hash describes another configuration, also when the new one could not be read.
+  if ($State.ConfigAppliedThisRun) { return $State.CurrentDumpSha256 }
   $previous = Get-SysmonPreviousDumpHash $State.PersistedState
-  if (-not $State.CurrentDumpSha256) { return $previous }
-  if ($State.ConfigAppliedThisRun -or -not $previous) { return $State.CurrentDumpSha256 }
-  return $previous
+  if ($previous) { return $previous }
+  return $State.CurrentDumpSha256
 }
 
 function Save-SysmonUpdaterState {
@@ -332,16 +347,29 @@ function Get-SysmonConfigSourceLabel($Options) {
 function Complete-SysmonUpdaterRun {
   param($State,$Options)
   $State.Summary.InstalledNow = $State.Installed
+  Test-SysmonServiceHealth $State
   Add-SysmonAuditDriftWarning $State $Options.Remediate
   $State.Summary.DriftDetected = $State.NeedUpdate
   if ($State.Warnings.Count -gt 0) { [void]$State.Lines.Add('Warnings: ' + (@($State.Warnings) -join ' | ')) }
   if ($State.Actions.Count -gt 0) { [void]$State.Lines.Add('Actions: ' + (@($State.Actions) -join '; ')) }
   $eventId = $(if ($State.Ok) { 4700 } else { 4710 })
   $level = $(if ($State.Ok) { 'Information' } else { 'Warning' })
-  Write-HealthEvent $eventId (@($State.Lines) -join "`r`n") $level
+  Write-HealthEvent $eventId (@($State.Lines) -join "`r`n") $level -Source 'Sysmon-Config-Updater'
   $State.Summary.Ok = $State.Ok
   $State.Summary.Actions = @($State.Actions)
   $State.Summary.Warnings = @($State.Warnings)
+}
+# A saved hash says what was applied once, not that Sysmon still runs.
+function Test-SysmonServiceHealth($State) {
+  if ($State.PolicyBlocked) { return }
+  $problem = if (-not $State.ServiceName) { 'Sysmon is not installed: no Sysmon service exists.' } else { Get-SysmonServiceProblem $State.ServiceName }
+  if ($problem) { $State.Ok = $false; [void]$State.Warnings.Add($problem) }
+  if ($State.ServiceName -and -not $State.Exe) { $State.Ok = $false; [void]$State.Warnings.Add('Sysmon executable could not be resolved, so its running configuration was not checked.') }
+}
+function Get-SysmonServiceProblem([string]$Name) {
+  try { $status = [string](Get-Service -Name $Name -ErrorAction Stop).Status }
+  catch { return "The state of Sysmon service $Name could not be checked: $($_.Exception.Message)" }
+  if ($status -ne 'Running') { return "Sysmon service $Name is not running (status: $status)." }
 }
 function Add-SysmonAuditDriftWarning($State,[bool]$Remediate) {
   if (-not $State.NeedUpdate -or $Remediate) { return }
@@ -370,14 +398,14 @@ function Invoke-SysmonUpdaterPhases {
 
 function Invoke-SysmonUpdater {
   param($State,$Options,$CommandContext)
-  if (-not (Ensure-EventSource)) { Write-Warning 'EventSource could not be registered. EventLog tracing will be unavailable.' }
+  $null = Ensure-EventSource -Source 'Sysmon-Config-Updater' -Mode $Mode -WhatIf:$WhatIfPreference
   try { Invoke-SysmonUpdaterPhases $State $Options $CommandContext }
   catch {
     $State.FatalError = $_.Exception.Message
     $State.Ok = $false; $State.Summary.Ok = $false
     [void]$State.Warnings.Add('Fatal: ' + $State.FatalError)
     $State.Summary.Warnings = @($State.Warnings)
-    Write-HealthEvent 4710 ('Sysmon Config Updater: error ' + $State.FatalError) Error
+    Write-HealthEvent 4710 ('Sysmon Config Updater: error ' + $State.FatalError) Error -Source 'Sysmon-Config-Updater'
   } finally {
     if (-not $Options.NoConsoleSummary) {
       $pretty = Get-SysmonConsoleSummary $State.Summary $Options.SanitizeConsoleOutput
@@ -418,7 +446,10 @@ function Get-SysmonFindingClassification([string]$Warning) {
       @{ Pattern='Channel';Code='SYSMON-Channel';Severity='Low' },
       @{ Pattern='Channel not compliant: .*resize failed';Code='Sysmon-ChannelResizeFailed';Severity='Medium' },
       @{ Pattern='Channel not compliant: .*enable failed';Code='Sysmon-ChannelEnableFailed';Severity='Medium' },
-      @{ Pattern='not elevated';Code='SYSMON-NoAdmin';Severity='Medium' }
+      @{ Pattern='not elevated';Code='SYSMON-NoAdmin';Severity='Medium' },
+      @{ Pattern='Sysmon is not installed';Code='SYSMON-NotInstalled';Severity='High' },
+      @{ Pattern='Sysmon service .*(is not running|could not be checked)';Code='SYSMON-NotRunning';Severity='High' },
+      @{ Pattern='executable could not be resolved';Code='SYSMON-NoExecutable';Severity='Medium' }
     )) { if ($Warning -match $rule.Pattern) { $code=$rule.Code; $severity=$rule.Severity } }
   return [pscustomobject]@{ Code=$code; Severity=$severity }
 }

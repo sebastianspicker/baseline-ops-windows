@@ -1,12 +1,9 @@
-use super::{
-    NativeActionPhase, NativeActionProgress, NativeExecutionError, action::ActionPort,
-    bounded_detail,
-};
+use super::{NativeActionPhase, NativeActionProgress, NativeExecutionError, action::ActionPort};
 use crate::{Journal, JournalEvent, VerifiedPlan};
 use baselineops_capabilities::{PolicyValueSnapshot, WindowsUpdateField, WindowsUpdateObservation};
 use baselineops_domain::{
-    ActionId, ArtifactId, ArtifactKind, ArtifactV3, ExitCode, JsonMap, PlanId, ResultId,
-    ResultStatus, Sha256Digest, WorkerResultV3, canonical_json_bytes,
+    ActionId, ArtifactId, ArtifactKind, ArtifactV3, JsonMap, PlanId, ResultId, Sha256Digest,
+    WorkerResultV3, canonical_json_bytes,
 };
 use baselineops_windows::{ProtectedRunArtifactKind, ProtectedRunDirectory};
 use chrono::{DateTime, Utc};
@@ -14,7 +11,9 @@ use serde::Serialize;
 
 mod finalization;
 
-use finalization::{FinalizationPort, append_run_finished, finalize_result};
+use finalization::{
+    FinalizationPort, append_run_finished, finalize_result, mark_finalization_failed,
+};
 
 pub(super) struct NativeActionPort {
     run: ProtectedRunDirectory,
@@ -62,12 +61,7 @@ impl NativeActionPort {
         reboot_possible: bool,
     ) -> Result<WorkerResultV3, NativeExecutionError> {
         if may_finish_run && let Err(error) = self.finalize_document(&result, reboot_possible) {
-            result.final_status = ResultStatus::ExecutionFailed;
-            result.exit_code = ExitCode::ExecutionFailure.as_i32();
-            result.reason = Some(format!(
-                "Result finalization failed: {}. Preserve the run for manual recovery; no further action was attempted.",
-                bounded_detail(&error.to_string())
-            ));
+            mark_finalization_failed(&mut result, &error);
         }
         result.artifact_manifest = self.artifacts;
         result.journal_terminal_hash = Some(self.journal.terminal_hash());

@@ -3,9 +3,14 @@
 use crate::{PlatformError, SignerSpkiSha256};
 use sha2::{Digest, Sha256};
 use windows::Win32::Security::Cryptography::{
-    CERT_CONTEXT, CERT_X500_NAME_STR, CertNameToStrW, CryptEncodeObject, X509_ASN_ENCODING,
-    X509_PUBLIC_KEY_INFO,
+    CERT_CONTEXT, CERT_NAME_STR_REVERSE_FLAG, CERT_STRING_TYPE, CERT_X500_NAME_STR, CertNameToStrW,
+    CryptEncodeObject, X509_ASN_ENCODING, X509_PUBLIC_KEY_INFO,
 };
+
+/// Common name first, as .NET, PowerShell, and the policy subjects write it. A certificate
+/// stores the parts in the opposite order.
+const SUBJECT_FORMAT: CERT_STRING_TYPE =
+    CERT_STRING_TYPE(CERT_X500_NAME_STR.0 | CERT_NAME_STR_REVERSE_FLAG);
 
 pub(in crate::trust) fn verify_certificate_identity(
     context: *const CERT_CONTEXT,
@@ -43,7 +48,7 @@ pub(in crate::trust) fn canonical_x500_subject(
     encoded_subject: &windows::Win32::Security::Cryptography::CRYPT_INTEGER_BLOB,
 ) -> Result<String, PlatformError> {
     let characters =
-        unsafe { CertNameToStrW(X509_ASN_ENCODING, encoded_subject, CERT_X500_NAME_STR, None) };
+        unsafe { CertNameToStrW(X509_ASN_ENCODING, encoded_subject, SUBJECT_FORMAT, None) };
     if characters == 0 {
         return Err(PlatformError::TrustFailure(
             "could not canonicalize the signer X.500 subject".into(),
@@ -54,7 +59,7 @@ pub(in crate::trust) fn canonical_x500_subject(
         CertNameToStrW(
             X509_ASN_ENCODING,
             encoded_subject,
-            CERT_X500_NAME_STR,
+            SUBJECT_FORMAT,
             Some(&mut buffer),
         )
     };
@@ -113,4 +118,39 @@ fn encode_subject_public_key_info(
         ));
     }
     Ok(encoded)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CertStrToNameW};
+    use windows::core::w;
+
+    #[test]
+    fn subject_starts_with_the_common_name() {
+        // Encoded in certificate order: country first.
+        let mut encoded = [0_u8; 256];
+        let mut length = u32::try_from(encoded.len()).expect("buffer size");
+        unsafe {
+            CertStrToNameW(
+                X509_ASN_ENCODING,
+                w!("C=US, S=Washington, L=Redmond, O=Microsoft Corporation, CN=Microsoft Windows"),
+                CERT_X500_NAME_STR,
+                None,
+                Some(encoded.as_mut_ptr()),
+                &raw mut length,
+                None,
+            )
+        }
+        .expect("encoded name");
+        let subject = canonical_x500_subject(&CRYPT_INTEGER_BLOB {
+            cbData: length,
+            pbData: encoded.as_mut_ptr(),
+        })
+        .expect("subject");
+        assert_eq!(
+            subject,
+            "CN=Microsoft Windows, O=Microsoft Corporation, L=Redmond, S=Washington, C=US"
+        );
+    }
 }

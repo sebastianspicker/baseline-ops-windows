@@ -6,7 +6,10 @@
 //! legacy Edge startup URL enumeration is excluded because it is an unbounded
 //! mutable set. This module has no Windows I/O or raw registry strings.
 
+use crate::parameter_merge::merged;
+use crate::policy_audit::{PolicyAudit, drift, unreadable};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::BTreeMap;
 
 /// Typed snapshot of one fixed registry policy value.
@@ -100,7 +103,7 @@ pub struct OfficeBrowserObservation {
 
 /// Strict request parameters with explicit values overriding catalog defaults.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(default, rename_all = "snake_case", deny_unknown_fields)]
+#[serde(try_from = "RawParameters")]
 pub struct OfficeBrowserParameters {
     /// Optional bounded configuration-catalog defaults.
     pub config: Option<OfficeBrowserConfig>,
@@ -108,6 +111,30 @@ pub struct OfficeBrowserParameters {
     pub office: Option<OfficeConfig>,
     /// Explicit Edge desired state.
     pub edge: Option<EdgeConfig>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "snake_case", deny_unknown_fields)]
+struct RawParameters {
+    config: Option<Value>,
+    office: Option<Value>,
+    edge: Option<Value>,
+}
+
+impl TryFrom<RawParameters> for OfficeBrowserParameters {
+    type Error = serde_json::Error;
+
+    fn try_from(raw: RawParameters) -> Result<Self, Self::Error> {
+        let section = |name| raw.config.as_ref().and_then(|config| config.get(name));
+        let office = merged(section("office"), raw.office.as_ref())?;
+        let edge = merged(section("edge"), raw.edge.as_ref())?;
+        let config = raw.config.map(serde_json::from_value).transpose()?;
+        Ok(Self {
+            config,
+            office,
+            edge,
+        })
+    }
 }
 
 /// Optional bounded Office and Edge catalog defaults.
@@ -130,10 +157,10 @@ pub struct OfficeConfig {
     /// VBA macro warning mode.
     #[serde(default)]
     pub macros_mode: MacrosMode,
-    /// Whether macros from the internet are blocked.
+    /// Block macros from the internet; `false` leaves the setting unmanaged.
     #[serde(default = "default_true")]
     pub block_macros_from_internet: bool,
-    /// Whether trusted locations are disabled.
+    /// Disable trusted locations; `false` leaves the setting unmanaged.
     #[serde(default = "default_true")]
     pub disable_trusted_locations: bool,
     /// Protected View desired state.
@@ -169,6 +196,8 @@ pub enum MacrosMode {
 }
 
 /// Protected View desired state shared by supported Office applications.
+///
+/// A `false` switch is not managed; Protected View is never turned off.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, rename_all = "snake_case", deny_unknown_fields)]
 pub struct ProtectedViewConfig {
@@ -190,6 +219,8 @@ impl Default for ProtectedViewConfig {
 }
 
 /// Bounded mandatory Edge policy desired state.
+///
+/// `smart_screen`, `pua` and `sync_disabled` are not managed when `false`.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, rename_all = "snake_case", deny_unknown_fields)]
 #[allow(clippy::struct_excessive_bools)]
@@ -315,6 +346,29 @@ pub fn resolve_desired_state(
     Ok(OfficeBrowserDesiredState { office, edge })
 }
 
+/// Judges the observed values against the managed desired settings.
+#[must_use]
+pub fn evaluate(
+    observation: OfficeBrowserObservation,
+    desired: &OfficeBrowserDesiredState,
+) -> PolicyAudit<OfficeBrowserObservation> {
+    let findings = expected_values(desired)
+        .into_iter()
+        .filter_map(|(field, wanted)| match observation.values.get(&field) {
+            None => Some(unreadable(
+                "OFFICE-EvidenceIncomplete",
+                field,
+                "not captured",
+            )),
+            Some(value) => (*value != wanted).then(|| drift("OFFICE-Drift", field, value, wanted)),
+        })
+        .collect();
+    PolicyAudit {
+        observation,
+        findings,
+    }
+}
+
 /// Builds finite proposed differences from fixed observed policy values.
 #[must_use]
 pub fn build_plan(
@@ -365,29 +419,20 @@ fn insert_office_values(
     {
         expected.insert(vba_field, PolicyValueSnapshot::Dword(vba));
         expected.insert(
-            macro_field,
-            PolicyValueSnapshot::Dword(u32::from(office.block_macros_from_internet)),
-        );
-        expected.insert(
             vbom_field,
             PolicyValueSnapshot::Dword(u32::from(office.access_vbom)),
         );
-        expected.insert(
-            internet,
-            PolicyValueSnapshot::Dword(u32::from(!office.protected_view.internet)),
-        );
-        expected.insert(
-            unsafe_locations,
-            PolicyValueSnapshot::Dword(u32::from(!office.protected_view.unsafe_locations)),
-        );
-        expected.insert(
-            outlook,
-            PolicyValueSnapshot::Dword(u32::from(!office.protected_view.outlook)),
-        );
-        expected.insert(
-            trusted,
-            PolicyValueSnapshot::Dword(u32::from(office.disable_trusted_locations)),
-        );
+        for (field, managed, value) in [
+            (macro_field, office.block_macros_from_internet, 1),
+            (internet, office.protected_view.internet, 0),
+            (unsafe_locations, office.protected_view.unsafe_locations, 0),
+            (outlook, office.protected_view.outlook, 0),
+            (trusted, office.disable_trusted_locations, 1),
+        ] {
+            if managed {
+                expected.insert(field, PolicyValueSnapshot::Dword(value));
+            }
+        }
     }
 }
 
@@ -410,33 +455,22 @@ fn insert_edge_boolean_values(
     expected: &mut BTreeMap<OfficeBrowserField, PolicyValueSnapshot>,
     edge: &EdgeConfig,
 ) {
-    for (field, value) in [
-        (
-            OfficeBrowserField::EdgeSmartScreen,
-            PolicyValueSnapshot::Dword(u32::from(edge.smart_screen)),
-        ),
-        (
-            OfficeBrowserField::EdgePua,
-            PolicyValueSnapshot::Dword(u32::from(edge.pua)),
-        ),
-        (
-            OfficeBrowserField::EdgePasswordManager,
-            PolicyValueSnapshot::Dword(u32::from(edge.password_manager)),
-        ),
-        (
-            OfficeBrowserField::EdgeAutofillAddress,
-            PolicyValueSnapshot::Dword(u32::from(edge.autofill_address)),
-        ),
-        (
-            OfficeBrowserField::EdgeAutofillCreditCard,
-            PolicyValueSnapshot::Dword(u32::from(edge.autofill_credit_card)),
-        ),
-        (
-            OfficeBrowserField::EdgeSyncDisabled,
-            PolicyValueSnapshot::Dword(u32::from(edge.sync_disabled)),
-        ),
+    use OfficeBrowserField as F;
+    for (field, protection) in [
+        (F::EdgeSmartScreen, edge.smart_screen),
+        (F::EdgePua, edge.pua),
+        (F::EdgeSyncDisabled, edge.sync_disabled),
     ] {
-        expected.insert(field, value);
+        if protection {
+            expected.insert(field, PolicyValueSnapshot::Dword(1));
+        }
+    }
+    for (field, allowed) in [
+        (F::EdgePasswordManager, edge.password_manager),
+        (F::EdgeAutofillAddress, edge.autofill_address),
+        (F::EdgeAutofillCreditCard, edge.autofill_credit_card),
+    ] {
+        expected.insert(field, PolicyValueSnapshot::Dword(u32::from(allowed)));
     }
 }
 

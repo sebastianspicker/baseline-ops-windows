@@ -24,11 +24,11 @@ use windows::{
     core::{PCWSTR, Result, w},
 };
 
-use crate::controller::{AuditReport, CatalogItem};
+pub(crate) use crate::controller::CANCEL_BUTTON;
+use crate::controller::{AuditReport, CatalogItem, edit_control_text};
 
 pub const CAPABILITY_LIST: i32 = 1001;
 pub const AUDIT_BUTTON: i32 = 1002;
-pub const CANCEL_BUTTON: i32 = 1003;
 pub const SELECTION_TEXT: i32 = 1004;
 pub const STATUS_TEXT: i32 = 1005;
 pub const RESULT_TEXT: i32 = 1006;
@@ -296,7 +296,7 @@ pub unsafe fn set_report(controls: Controls, report: &AuditReport) -> Result<()>
         (_, Some(error)) => format!("Error: {error}"),
         _ => String::new(),
     };
-    set_text(controls.result, &body)
+    set_text(controls.result, &edit_control_text(&body))
 }
 
 /// Updates controls so an audit cannot overlap and cancellation remains visible.

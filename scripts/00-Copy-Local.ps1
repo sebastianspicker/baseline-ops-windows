@@ -6,14 +6,16 @@ Copy an explicitly pinned repository commit into a destination root.
 .DESCRIPTION
 Creates a fresh, policy-constrained clone and transactionally replaces the
 deployed scripts/ and lib/ directories. Existing clones are never executed or
-updated in place.
+updated in place. Without -Mode Remediate only the arguments are checked and
+nothing is installed. The staging folder below %ProgramData% must have been
+created by this script: a folder that another account prepared is refused.
 
 .PARAMETER RepoUrl
 Git repository URL to pull from.
 
 .PARAMETER DestinationRoot
-Required destination root. There is no default; pass the protected
-installation root explicitly.
+Required destination root as a full path. There is no default; pass the
+protected installation root explicitly.
 
 .PARAMETER RepoPath
 Optional path within the fixed protected staging root. Existing paths are
@@ -24,17 +26,20 @@ Required for non-WhatIf synchronization: a full 40- or 64-character commit
 identifier obtained from authenticated release provenance. Branches, tags, and
 mutable remote defaults are refused.
 
+.PARAMETER Mode
+'Audit' (default) checks the arguments and installs nothing. 'Remediate' installs.
+
 .PARAMETER GitPath
 Optional absolute path to a trusted Git executable. On Windows, the default is
 resolved only from the standard Program Files Git installation directories.
 
 .EXAMPLE
 $SourceCommit = '<verified 40-character release commit>'
-.\00-Copy-Local.ps1 -RepoRef $SourceCommit -DestinationRoot D:\BaselineOps
+.\00-Copy-Local.ps1 -Mode Remediate -RepoRef $SourceCommit -DestinationRoot "$env:ProgramFiles\BaselineOps"
 
 .EXAMPLE
 $SourceCommit = '<verified 40-character release commit>'
-.\00-Copy-Local.ps1 -RepoUrl https://github.com/sebastianspicker/baseline-ops-windows.git -RepoRef $SourceCommit -DestinationRoot D:\BaselineOps
+.\00-Copy-Local.ps1 -Mode Remediate -RepoUrl https://github.com/sebastianspicker/baseline-ops-windows.git -RepoRef $SourceCommit -DestinationRoot "$env:ProgramFiles\BaselineOps"
 #>
 
 [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'High')]
@@ -142,12 +147,14 @@ function Import-CopyLocalBootstrap {
   $copyLocalBootstrapPaths = @(
     $PSCommandPath, $copyLocalBootstrapPath, $copyLocalCommonPath, $copyLocalOutputPath,
     $copyLocalValidationPath, $copyLocalSerializationPath, $copyLocalExternalPath, $copyLocalHelperPath,
-    [IO.Path]::Combine($PSScriptRoot, 'internal', '00-Copy-Local.staging.ps1'),
-    [IO.Path]::Combine($PSScriptRoot, 'internal', '00-Copy-Local.destination.ps1'),
-    [IO.Path]::Combine($PSScriptRoot, 'internal', '00-Copy-Local.source.ps1'),
-    [IO.Path]::Combine($PSScriptRoot, 'internal', '00-Copy-Local.deployment.ps1'),
-    [IO.Path]::Combine($PSScriptRoot, 'internal', '00-Copy-Local.runtime.ps1')
+    [IO.Path]::Combine($copyLocalRoot, 'lib', 'Console.psm1')
   )
+  foreach ($name in 'Executable.ps1', 'NativeProcess.ps1', 'NativeTools.ps1') {
+    $copyLocalBootstrapPaths += [IO.Path]::Combine($copyLocalRoot, 'lib', 'platform', $name)
+  }
+  foreach ($part in 'staging', 'destination', 'source', 'deployment', 'runtime') {
+    $copyLocalBootstrapPaths += [IO.Path]::Combine($PSScriptRoot, 'internal', "00-Copy-Local.$part.ps1")
+  }
   try {
     foreach ($bootstrapPath in $copyLocalBootstrapPaths) {
       $stream = [IO.File]::Open($bootstrapPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
@@ -217,24 +224,46 @@ function Get-CopyLocalInvocationState {
     Strict = $Strict
   }
 }
-$RunState = Get-CopyLocalInvocationState
 
-try {
-  Assert-CopyLocalSourceArguments -RunState $RunState
-  Assert-CopyLocalDestinationArgument -RunState $RunState
-  Assert-CopyLocalCloneOverlap -RunState $RunState
-  if (-not $PSCmdlet.ShouldProcess($DestinationRoot, 'Synchronize repository content into the deployment root')) {
-    Write-CopyLocalSkipped -RunState $RunState
-    exit (Get-V2ExitCode -Result $RunState.resultToken)
+function Invoke-CopyLocalInstallation {
+  # Keeps an error in the run state, because the cleanup and the result follow in every case.
+  param([hashtable]$RunState, $EntryCmdlet)
+  $RunState.failure = $null
+  $RunState.executed = $false
+  try {
+    Assert-CopyLocalSourceArguments -RunState $RunState
+    Assert-CopyLocalDestinationArgument -RunState $RunState
+    Assert-CopyLocalCloneOverlap -RunState $RunState
+    if ($RunState.Mode -eq 'Remediate' -and $EntryCmdlet.ShouldProcess($RunState.DestinationRoot, "Install scripts and lib from commit $($RunState.RepoRef), replacing the existing version")) {
+      Invoke-CopyLocalDeployment -RunState $RunState
+      $RunState.executed = $true
+    }
   }
-  Invoke-CopyLocalDeployment -RunState $RunState
-  Write-CopyLocalSuccess -RunState $RunState
-  exit (Get-V2ExitCode -Result $RunState.resultToken)
+  catch {
+    $RunState.failure = $_
+  }
+  finally {
+    Clear-CopyLocalRun -RunState $RunState
+  }
 }
-catch {
-  Write-CopyLocalFailure -RunState $RunState -ErrorRecord $_
-  exit (Get-V2ExitCode -Result $RunState.resultToken)
+
+function Complete-CopyLocalRun {
+  # Comes after the cleanup, so that it can name what could not be removed.
+  param([hashtable]$RunState)
+  if ($null -eq $RunState.failure) {
+    try {
+      if ($RunState.executed) { Write-CopyLocalSuccess -RunState $RunState } else { Write-CopyLocalSkipped -RunState $RunState }
+    }
+    catch {
+      $RunState.failure = $_
+      $RunState.OutputFormat = 'Console'
+      $RunState.OutputPath = $null
+    }
+  }
+  if ($null -ne $RunState.failure) { Write-CopyLocalFailure -RunState $RunState -ErrorRecord $RunState.failure }
 }
-finally {
-  Clear-CopyLocalRun -RunState $RunState
-}
+
+$RunState = Get-CopyLocalInvocationState
+Invoke-CopyLocalInstallation -RunState $RunState -EntryCmdlet $PSCmdlet
+Complete-CopyLocalRun -RunState $RunState
+exit (Get-V2ExitCode -Result $RunState.resultToken)

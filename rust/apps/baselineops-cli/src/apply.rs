@@ -4,10 +4,11 @@ mod input;
 mod protocol;
 mod trust;
 
-use anyhow::{Result, anyhow, bail};
+use crate::error::CliError;
+use anyhow::{Result, anyhow};
 use baselineops_domain::{ExitCode, PlanV3};
 use baselineops_windows::ipc::NamedPipeClient;
-use baselineops_windows::{ElevatedLaunchResult, PlatformError, ReplayNonceCache};
+use baselineops_windows::{BrokerMessage, ElevatedLaunchResult, PlatformError, ReplayNonceCache};
 use std::{
     io::{BufRead as _, Write as _},
     thread,
@@ -19,7 +20,19 @@ pub(super) fn run(plan: &PlanV3, preapproved_digest: Option<&str>) -> Result<Exi
     let profile_source = input::load_profile_source(plan)?;
     crate::protocol::ensure_proposal_fits(protocol::proposal_payload(plan, &profile_source))?;
     let mut exchange = trust::start_worker(plan)?;
-    let (response, proposal_nonce) = protocol::propose(&mut exchange, plan, &profile_source)?;
+    let (response, approval) =
+        approve_proposal(&mut exchange, plan, &profile_source, preapproved_digest)?;
+    protocol::finish(exchange, &response, &approval)
+}
+
+/// Shows the plan the worker derived and binds the operator's approval to its digest.
+fn approve_proposal(
+    exchange: &mut WorkerExchange,
+    plan: &PlanV3,
+    profile_source: &str,
+    preapproved_digest: Option<&str>,
+) -> Result<(WorkerProposal, BrokerMessage)> {
+    let (response, proposal_nonce) = protocol::propose(exchange, plan, profile_source)?;
     super::print_json(
         &serde_json::json!({"status":"proposal","digest":response.digest,"plan":response.plan}),
     )?;
@@ -29,7 +42,7 @@ pub(super) fn run(plan: &PlanV3, preapproved_digest: Option<&str>) -> Result<Exi
         proposal_nonce,
         &approval_digest(preapproved_digest)?,
     )?;
-    protocol::finish(exchange, &response, &approval)
+    Ok((response, approval))
 }
 
 pub(super) struct WorkerExchange {
@@ -37,6 +50,8 @@ pub(super) struct WorkerExchange {
     pub(super) replays: ReplayNonceCache,
     pub(super) pipe_name: String,
     pub(super) launch: WorkerLaunch,
+    /// When the elevation was requested, just before the worker started.
+    pub(super) started: Instant,
 }
 
 pub(super) type WorkerLaunch = thread::JoinHandle<Result<ElevatedLaunchResult, PlatformError>>;
@@ -91,7 +106,7 @@ fn approval_digest(provided: Option<&str>) -> Result<String> {
     std::io::stdin().lock().read_line(&mut value)?;
     let value = value.trim().to_owned();
     if value.is_empty() {
-        bail!("worker proposal was not approved");
+        return Err(CliError::Cancelled("worker proposal was not approved".into()).into());
     }
     Ok(value)
 }

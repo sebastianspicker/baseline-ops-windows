@@ -4,8 +4,9 @@
 Aggregate v2 JSON result objects into one report.
 
 .DESCRIPTION
-Validates individual v2 result files before combining their findings and
-summary data. Keeping aggregation schema-aware prevents malformed or unrelated
+Validates individual v2 result files before combining them. Findings and summary
+of each file are listed in Metadata.Items; the top-level Findings are the
+problems of the aggregation itself. Keeping aggregation schema-aware prevents malformed or unrelated
 JSON from being presented as trusted security evidence.
 #>
 
@@ -26,6 +27,7 @@ param(
 Import-Module (Join-Path $script:LibPath 'Output.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'Serialization.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'Validation.psm1')
+Import-Module (Join-Path $script:LibPath 'Common.psm1') -DisableNameChecking
 $reportAggregateHelperPath = Join-Path $PSScriptRoot 'internal/00-Report-Aggregate.helpers.ps1'
 . $reportAggregateHelperPath
 

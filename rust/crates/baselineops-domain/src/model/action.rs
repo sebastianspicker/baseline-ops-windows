@@ -50,39 +50,6 @@ pub enum PreconditionV3 {
     },
 }
 
-/// Discriminant for a [`PreconditionV3`].
-#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PreconditionKind {
-    /// Elevation-state prerequisite.
-    Elevation,
-    /// Token privilege prerequisite.
-    Privilege,
-    /// Capability-registry prerequisite.
-    CapabilityAvailable,
-    /// Host fingerprint prerequisite.
-    HostFingerprint,
-    /// Observed state prerequisite.
-    ObservedStateDigest,
-    /// Operating-system prerequisite.
-    OperatingSystem,
-}
-
-impl PreconditionV3 {
-    /// Returns the stable kind of this prerequisite.
-    #[must_use]
-    pub const fn kind(&self) -> PreconditionKind {
-        match self {
-            Self::Elevation { .. } => PreconditionKind::Elevation,
-            Self::Privilege { .. } => PreconditionKind::Privilege,
-            Self::CapabilityAvailable { .. } => PreconditionKind::CapabilityAvailable,
-            Self::HostFingerprint { .. } => PreconditionKind::HostFingerprint,
-            Self::ObservedStateDigest { .. } => PreconditionKind::ObservedStateDigest,
-            Self::OperatingSystem { .. } => PreconditionKind::OperatingSystem,
-        }
-    }
-}
-
 /// A deterministic artifact request or produced artifact classification.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]

@@ -269,7 +269,10 @@
     },
     "CapabilityId": {
       "description": "A bounded, non-empty capability key (for example `defender.health`).",
-      "type": "string"
+      "type": "string",
+      "maxLength": 128,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9._-]+$"
     },
     "FindingId": {
       "description": "Stable identity of an individual finding.",
@@ -563,7 +566,9 @@
     },
     "Sha256Digest": {
       "description": "Lowercase, 32-byte SHA-256 digest used to bind profiles, plans, and evidence.",
-      "type": "string"
+      "type": "string",
+      "maxLength": 64,
+      "pattern": "^[0-9a-f]{64}$"
     }
   }
 }

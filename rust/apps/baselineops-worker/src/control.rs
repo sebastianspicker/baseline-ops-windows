@@ -1,7 +1,7 @@
 //! Single-owner transport pump while the sealed executor runs on a scoped thread.
 
 use anyhow::{Result, bail};
-use baselineops_domain::WorkerResultV3;
+use baselineops_domain::{RESULT_DELIVERY_GRACE, WorkerResultV3};
 use baselineops_engine::{CancellationToken, NativeActionPhase, NativeActionProgress};
 use baselineops_windows::BrokerMessage;
 use baselineops_windows::ipc::{ApprovalControl, ProgressPhase, WorkerProgress};
@@ -164,10 +164,8 @@ impl std::fmt::Display for DeadlineExceeded {
 
 impl std::error::Error for DeadlineExceeded {}
 
-const RESULT_DELIVERY: Duration = Duration::from_secs(10);
-
 /// After the executor thread has joined, every finished apply result may use up to
-/// [`RESULT_DELIVERY`] past the session deadline for its final send. A deadline-only control
+/// [`RESULT_DELIVERY_GRACE`] past the session deadline for its final send. A deadline-only control
 /// failure keeps a result that already finished; every other failure, or no finished
 /// result, stays an error.
 pub(super) fn recover_finished(
@@ -175,7 +173,7 @@ pub(super) fn recover_finished(
     results: &Receiver<Result<WorkerResultV3>>,
     deadline: Instant,
 ) -> Result<(WorkerResultV3, Instant)> {
-    let delivery = deadline.max(Instant::now() + RESULT_DELIVERY);
+    let delivery = deadline.max(Instant::now() + RESULT_DELIVERY_GRACE);
     match outcome {
         Ok(result) => Ok((result, delivery)),
         Err(error) if error.downcast_ref::<DeadlineExceeded>().is_some() => {

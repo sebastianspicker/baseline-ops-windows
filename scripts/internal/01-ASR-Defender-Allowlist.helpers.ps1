@@ -81,29 +81,6 @@ function Get-MinimumBaselineDesiredConfig {
   }
 }
 
-function Get-Config {
-  [CmdletBinding()]
-  param([AllowEmptyString()][string]$Path)
-
-  try {
-    $sanitized = if ([string]::IsNullOrWhiteSpace($Path)) {
-      $null
-    }
-    else {
-      Sanitize-Path -Path $Path -MustExist
-    }
-    if ($sanitized) {
-      return Get-BoundedUtf8FileContent -Path $sanitized -MaximumBytes 1048576 | ConvertFrom-Json
-    }
-  }
-  catch {
-    return $null
-  }
-
-  return $null
-}
-
-
 function Write-AuditJson {
   [CmdletBinding()]
   param(
@@ -111,20 +88,14 @@ function Write-AuditJson {
     [Parameter(Mandatory = $true)][object]$Object
   )
 
+  if ([string]::IsNullOrWhiteSpace($Path)) {
+    return
+  }
   try {
-    if ([string]::IsNullOrWhiteSpace($Path)) {
-      return
-    }
-
-    $dir = Split-Path -Parent $Path
-    if ($dir -and -not (Test-Path -LiteralPath $dir)) {
-      New-Item -ItemType Directory -Path $dir -Force | Out-Null
-    }
-
-    ($Object | ConvertTo-Json -Depth 12) | Set-Content -LiteralPath $Path -Encoding UTF8
+    Save-Json -InputObject $Object -Path $Path -Depth 12
   }
   catch {
-    Write-Verbose ("ASR JSON save failed for '{0}': {1}" -f $Path, $_.Exception.Message)
+    Add-Finding -FindingList $script:Findings -Code 'ASR-AuditFileNotWritten' -Severity 'High' -Message "The audit file could not be written: $($_.Exception.Message)"
   }
 }
 
@@ -133,7 +104,7 @@ function To-NormList {
   param(
     [Alias('Input')]
     [object]$InputValue,
-    [ValidateSet('path', 'process', 'ext', 'generic', 'cfaapp')][string]$Kind = 'generic'
+    [ValidateSet('path', 'process', 'ext', 'generic', 'cfaapp', 'folder')][string]$Kind = 'generic'
   )
 
   if (-not $InputValue) {
@@ -156,80 +127,27 @@ function To-NormList {
   return $arr | Where-Object { $_.Length -gt 0 } | Sort-Object -Unique
 }
 
-function Is-RiskyEntry {
-  [CmdletBinding()]
-  param(
-    [Parameter(Mandatory = $true)][string]$Item,
-    [ValidateSet('path', 'process', 'ext', 'generic', 'cfaapp')][string]$Kind = 'generic'
-  )
-
-  $s = $Item.Trim().ToLowerInvariant()
-
-  if (Test-AllowlistSyntaxRisk -Text $s) {
-    return $true
-  }
-
-  if ($Kind -in @('path', 'cfaapp')) {
-    if (Test-AllowlistPathRisk -Text $s) {
-      return $true
-    }
-  }
-
-  if ($Kind -eq 'ext') {
-    if ($s -in '.exe', '.dll', '.sys') {
-      return $true
-    }
-  }
-
-  return $false
-}
-
-function Diff-Lists {
-  [CmdletBinding()]
-  param(
-    [Parameter(Mandatory = $true)][string]$Name,
-    [Parameter(Mandatory = $true)][ValidateSet('path', 'process', 'ext', 'generic', 'cfaapp')][string]$Kind,
-    [string[]]$Current,
-    [object]$Desired
-  )
-
-  $cur = To-NormList -Input $Current -Kind $Kind
-  $desRaw = To-NormList -Input $Desired -Kind $Kind
-
-  $bad = @($desRaw | Where-Object { Is-RiskyEntry -Item $_ -Kind $Kind })
-  $des = @($desRaw | Where-Object { $bad -notcontains $_ })
-
-  $toAdd = @($des | Where-Object { $cur -notcontains $_ })
-  $toRemove = @($cur | Where-Object { $des -notcontains $_ })
-
-  [pscustomobject]@{
-    Name = $Name
-    Kind = $Kind
-    Current = $cur
-    Desired = $des
-    ToAdd = $toAdd
-    ToRemove = $toRemove
-    Rejected = $bad
-  }
-}
-
 function Apply-Diff {
   [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'High')]
   param(
     [Parameter(Mandatory = $true)][pscustomobject]$Diff,
-    [switch]$Remediate
+    [switch]$Remediate,
+    [switch]$KeepEntries
   )
 
   $name = [string]$Diff.Name
   $errors = New-Object System.Collections.Generic.List[string]
+  $added = @()
+  $removed = @()
 
   if ($Remediate) {
-    Invoke-AllowlistAddition -DecisionContext $PSCmdlet
+    if (Invoke-AllowlistAddition -DecisionContext $PSCmdlet) { $added = @($Diff.ToAdd) }
 
     try {
-      if ($Diff.ToRemove.Count -gt 0) {
+      if (-not $KeepEntries -and $Diff.ToRemove.Count -gt 0) {
         if ($PSCmdlet.ShouldProcess($name, "Remove Defender allowlist entries")) {
           Remove-AllowlistPreference -Name $name -Entries $Diff.ToRemove
+          $removed = @($Diff.ToRemove)
         }
       }
     }
@@ -240,8 +158,8 @@ function Apply-Diff {
 
   [pscustomobject]@{
     Name = $name
-    Added = @($Diff.ToAdd)
-    Removed = @($Diff.ToRemove)
+    Added = $added
+    Removed = $removed
     Rejected = @($Diff.Rejected)
     Errors = @($errors)
   }
@@ -252,6 +170,9 @@ function ConvertTo-AllowlistItem {
   $s = $Text
   switch ($Kind) {
     'path' {
+      return ConvertTo-AllowlistPath -Text $s
+    }
+    'folder' {
       return ConvertTo-AllowlistPath -Text $s
     }
     'process' {
@@ -272,45 +193,26 @@ function ConvertTo-AllowlistItem {
     }
   }
 }
-function Test-AllowlistPathRisk {
-  param([string]$Text)
-  $s = $Text
-  if ($s -match '^[a-z]:\\$') {
-    return $true
-  }
-  if ($s -match '^[a-z]:\\\*$') {
-    return $true
-  }
-
-  if (Test-AllowlistSystemPathRisk -Text $s) {
-    return $true
-  }
-
-  if ($s -like 'c:\users\*') {
-    return $true
-  }
-  return $false
-}
 function Add-AllowlistPreference {
   param([string]$Name, $Entries)
   switch ($name) {
     'ExclusionPath' {
-      Add-MpPreference -ExclusionPath $Entries
+      Add-MpPreference -ExclusionPath $Entries -ErrorAction Stop
     }
     'ExclusionProcess' {
-      Add-MpPreference -ExclusionProcess $Entries
+      Add-MpPreference -ExclusionProcess $Entries -ErrorAction Stop
     }
     'ExclusionExtension' {
-      Add-MpPreference -ExclusionExtension $Entries
+      Add-MpPreference -ExclusionExtension $Entries -ErrorAction Stop
     }
     'AttackSurfaceReductionOnlyExclusions' {
-      Add-MpPreference -AttackSurfaceReductionOnlyExclusions $Entries
+      Add-MpPreference -AttackSurfaceReductionOnlyExclusions $Entries -ErrorAction Stop
     }
     'ControlledFolderAccessAllowedApplications' {
-      Add-MpPreference -ControlledFolderAccessAllowedApplications $Entries
+      Add-MpPreference -ControlledFolderAccessAllowedApplications $Entries -ErrorAction Stop
     }
     'ControlledFolderAccessProtectedFolders' {
-      Add-MpPreference -ControlledFolderAccessProtectedFolders $Entries
+      Add-MpPreference -ControlledFolderAccessProtectedFolders $Entries -ErrorAction Stop
     }
     default {
     }
@@ -320,22 +222,22 @@ function Remove-AllowlistPreference {
   param([string]$Name, $Entries)
   switch ($name) {
     'ExclusionPath' {
-      Remove-MpPreference -ExclusionPath $Entries
+      Remove-MpPreference -ExclusionPath $Entries -ErrorAction Stop
     }
     'ExclusionProcess' {
-      Remove-MpPreference -ExclusionProcess $Entries
+      Remove-MpPreference -ExclusionProcess $Entries -ErrorAction Stop
     }
     'ExclusionExtension' {
-      Remove-MpPreference -ExclusionExtension $Entries
+      Remove-MpPreference -ExclusionExtension $Entries -ErrorAction Stop
     }
     'AttackSurfaceReductionOnlyExclusions' {
-      Remove-MpPreference -AttackSurfaceReductionOnlyExclusions $Entries
+      Remove-MpPreference -AttackSurfaceReductionOnlyExclusions $Entries -ErrorAction Stop
     }
     'ControlledFolderAccessAllowedApplications' {
-      Remove-MpPreference -ControlledFolderAccessAllowedApplications $Entries
+      Remove-MpPreference -ControlledFolderAccessAllowedApplications $Entries -ErrorAction Stop
     }
     'ControlledFolderAccessProtectedFolders' {
-      Remove-MpPreference -ControlledFolderAccessProtectedFolders $Entries
+      Remove-MpPreference -ControlledFolderAccessProtectedFolders $Entries -ErrorAction Stop
     }
     default {
     }
@@ -343,25 +245,7 @@ function Remove-AllowlistPreference {
 }
 
 . (Join-Path $PSScriptRoot '01-ASR-Defender-Allowlist.runtime.ps1')
-
-function Test-AllowlistSyntaxRisk {
-  param([string]$Text)
-  $s = $Text
-  if ($s -match '[\*\?]') {
-    return $true
-  }
-  if ($s -like '\\*') {
-    return $true
-  }
-  if ($s -like '\\?\*') {
-    return $true
-  }
-  if ($s -like '\device\*') {
-    return $true
-  }
-
-  return $false
-}
+. (Join-Path $PSScriptRoot '01-ASR-Defender-Allowlist.paths.ps1')
 
 function Invoke-AllowlistAddition {
   param($DecisionContext)
@@ -369,13 +253,14 @@ function Invoke-AllowlistAddition {
     if ($Diff.ToAdd.Count -gt 0) {
       if ($DecisionContext.ShouldProcess($name, "Add Defender allowlist entries")) {
         Add-AllowlistPreference -Name $name -Entries $Diff.ToAdd
+        return $true
       }
     }
   }
   catch {
     $errors.Add("Add failed for ${name}: $($_.Exception.Message)")
   }
-
+  return $false
 }
 
 function ConvertTo-AllowlistPath {
@@ -390,20 +275,4 @@ function ConvertTo-AllowlistPath {
     $t = $s
   }
   return $t.ToLowerInvariant()
-}
-
-function Test-AllowlistSystemPathRisk {
-  param([string]$Text)
-  $s = $Text
-  if ($s -eq 'c:\windows' -or $s -like 'c:\windows\*') {
-    return $true
-  }
-  if ($s -eq 'c:\program files' -or $s -like 'c:\program files\*') {
-    return $true
-  }
-  if ($s -eq 'c:\program files (x86)' -or $s -like 'c:\program files (x86)\*') {
-    return $true
-  }
-
-  return $false
 }

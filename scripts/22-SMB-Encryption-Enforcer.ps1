@@ -17,6 +17,9 @@ Optional enforcement/hardening:
 - EnableRejectUnencryptedAccess hardens the SMB server so that clients that do not support encryption are denied access to encrypted shares.
 
 Configuration can be supplied through an optional JSON file. Parameters explicitly passed to the script always override JSON values. A JSON file can never switch the script to Remediate.
+A file that is given but cannot be used (missing, empty, invalid, unknown setting or value) ends the run as FAIL before any change.
+
+Each change asks for confirmation and is read back; it counts as changed only when the readback shows it.
 
 Output behavior (important):
 - Pipeline output: The script emits exactly one structured object at the end (ideal for Export-Csv / ConvertTo-Json / Where-Object).
@@ -44,7 +47,7 @@ Behavior depends on Mode/RemediationScope:
 - Mode Remediate + RemediationScope ServerGlobal: If provided, those shares are additionally set to EncryptData=True (optional but recommended for clarity).
 - Mode Remediate + RemediationScope ShareOnly: Required. Those shares are set to EncryptData=True.
 
-If a specified share does not exist, the script stops with an error.
+If a specified share does not exist, the run ends as FAIL before any change. Wildcards are not accepted.
 
 .PARAMETER ApplyClientRequireEncryption
 When set, configures the SMB client so that outbound SMB connections require encryption.
@@ -57,7 +60,7 @@ When set, configures the SMB server to reject clients that cannot use encryption
 Warning: This can block legacy clients or devices that do not support SMB encryption.
 
 .PARAMETER Force
-Suppresses additional prompts on SMB configuration changes (in addition to the script’s standard -Confirm / -WhatIf behavior).
+Skips the confirmation prompts, unless -Confirm is given, and passes -Force to the SMB cmdlets.
 
 Use this for unattended execution, but prefer testing with -WhatIf first.
 
@@ -72,14 +75,14 @@ Supported JSON keys:
 - EnableRejectUnencryptedAccess (boolean or string)
 - Force is ignored with a warning; only -Force on the command line skips confirmation prompts.
 
-If the JSON file is missing, empty, or invalid, the script continues with safe defaults.
+A missing, empty or invalid file, an unknown setting and an unknown value end the run as FAIL.
 
 .INPUTS
 None. This script does not accept pipeline input.
 
 
 .PARAMETER ConfigPath
-  Path to JSON configuration file.
+  Same as -JsonPath. Pass only one of the two.
 
 .PARAMETER OutputFormat
   Output format: Console, Json, Csv, or None.
@@ -193,8 +196,11 @@ Import-Module (Join-Path $script:LibPath 'Common.psm1') -Force -DisableNameCheck
 Import-Module (Join-Path $script:LibPath 'Results.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'JsonCatalog.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'External.psm1') -Force -DisableNameChecking
+Import-Module (Join-Path $script:LibPath 'Console.psm1') -Force
 Import-Module (Join-Path $script:LibPath Serialization.psm1) -Force
 . (Join-Path $PSScriptRoot 'internal/22-SMB-Encryption-Enforcer.failures.ps1')
+. (Join-Path $PSScriptRoot 'internal/22-SMB-Encryption-Enforcer.config.ps1')
+. (Join-Path $PSScriptRoot 'internal/22-SMB-Encryption-Enforcer.remediation.ps1')
 
 
 Set-StrictMode -Version Latest
@@ -203,6 +209,7 @@ $script:__V2Context = Initialize-V2Context -ScriptName '22-SMB-Encryption-Enforc
 if ($script:__V2Context.Quiet) { $InformationPreference = 'SilentlyContinue'; $VerbosePreference = 'SilentlyContinue' }
 $script:NoColor = [bool]$script:__V2Context.NoColor
 $ErrorActionPreference = 'Stop'
+if ($Force -and -not $EntryBoundParameters.ContainsKey('Confirm')) { $ConfirmPreference = 'None' }
 
 $RunState.isWindowsHost = ($env:OS -eq 'Windows_NT')
   $script:RunState = $RunState
@@ -227,139 +234,6 @@ if (-not $RunState.isWindowsHost) {
 # -------------------------
 # Helpers
 # -------------------------
-
-function Get-Prop {
-  param(
-    [Parameter(Mandatory)]$Object,
-    [Parameter(Mandatory)][string]$Name
-  )
-  if ($null -eq $Object) { return $null }
-  if ($Object.PSObject.Properties.Name -contains $Name) { return $Object.$Name }
-  return $null
-}
-
-function ConvertTo-BoolOrNull {
-  param($Value)
-  if ($null -eq $Value) { return $null }
-  if ($Value -is [bool]) { return $Value }
-  $s = ([string]$Value).Trim()
-  if ($s -match '^(?i:true|1|yes|y|on|enable|enabled)$') { return $true }
-  if ($s -match '^(?i:false|0|no|n|off|disable|disabled)$') { return $false }
-  return $null
-}
-
-function Load-JsonConfigOrDefault {
-  param([string]$Path)
-  $defaults = Get-SmbDefaultConfig
-  if ([string]::IsNullOrWhiteSpace($Path)) { return $defaults }
-  $read = Read-JsonFileWithStatus -Path $Path
-  if ($read.Meta.Loaded) {
-    Merge-SmbConfig -Defaults $defaults -Config $read.Data
-  } elseif ($read.Meta.Status -eq 'Missing') {
-    Write-Verbose -Message ('Config JSON not found at {0}. Using defaults.' -f $Path)
-  } elseif ($read.Meta.Status -eq 'Empty') {
-    Write-Verbose -Message ('Config JSON is empty at {0}. Using defaults.' -f $Path)
-  } else {
-    Write-Warning -Message ('Failed to load/parse config JSON at {0}. Using defaults. Error: {1}' -f $Path, $read.Meta.Error)
-  }
-  return $defaults
-}
-function Get-SmbDefaultConfig {
-  return [pscustomobject]@{
-    Mode                         = 'Audit'
-    RemediationScope             = 'ServerGlobal'
-    ShareName                     = @()
-    ApplyClientRequireEncryption  = $false
-    EnableRejectUnencryptedAccess = $false
-    Force                         = $false
-  }
-}
-function Merge-SmbConfig {
-  param($Defaults, $Config)
-  $cfgMode = [string](Get-Prop -Object $Config -Name 'Mode')
-  # Configuration never activates remediation; only -Mode Remediate on the command line does.
-  if (@('Remediate','ServerGlobal','ShareOnly') -contains $cfgMode) {
-    Write-Warning -Message ('Config Mode ''{0}'' was ignored. Use -Mode Remediate on the command line to remediate.' -f $cfgMode)
-  }
-  if (@('ServerGlobal','ShareOnly') -contains $cfgMode) { $Defaults.RemediationScope = $cfgMode }
-  $scope = [string](Get-Prop -Object $Config -Name 'RemediationScope')
-  if (@('ServerGlobal','ShareOnly') -contains $scope) { $Defaults.RemediationScope = $scope }
-  $cfgShare = Get-Prop -Object $Config -Name 'ShareName'
-  if ($null -ne $cfgShare) { $Defaults.ShareName = @($cfgShare) }
-  Set-SmbBooleanConfig -Defaults $Defaults -Config $Config
-}
-function Set-SmbBooleanConfig {
-  param($Defaults, $Config)
-  foreach ($name in @('ApplyClientRequireEncryption','EnableRejectUnencryptedAccess')) {
-    $value = ConvertTo-BoolOrNull (Get-Prop -Object $Config -Name $name)
-    if ($null -ne $value) { $Defaults.$name = $value }
-  }
-  # Force skips the cmdlets' confirmation prompts; only the command line may grant that.
-  if ($null -ne (Get-Prop -Object $Config -Name 'Force')) {
-    Write-Warning -Message 'Config Force was ignored. Use -Force on the command line to skip confirmation prompts.'
-  }
-}
-
-function Resolve-Shares {
-  param([string[]]$Names)
-
-  if (-not $Names -or $Names.Count -eq 0) { return @() }
-
-  $resolved = New-Object System.Collections.Generic.List[object]
-  foreach ($n in $Names) {
-    if ([string]::IsNullOrWhiteSpace($n)) { continue }
-    try {
-      $resolved.Add((Get-SmbShare -Name $n -ErrorAction Stop))
-    } catch {
-      $all = (Get-SmbShare | Select-Object -ExpandProperty Name) -join ', '
-      throw ('Share not found: ''{0}''. Available shares: {1}' -f $n, $all)
-    }
-  }
-
-  return ,$resolved.ToArray()
-}
-
-function Invoke-SetSmbServerConfiguration {
-  param([hashtable]$Params, [hashtable]$RunState)
-  $Params['Confirm'] = $false
-  if ($RunState.Force) { $Params['Force'] = $true }
-  Set-SmbServerConfiguration @Params
-}
-
-function Invoke-SetSmbShare {
-  param([hashtable]$Params, [hashtable]$RunState)
-  $Params['Confirm'] = $false
-  if ($RunState.Force) { $Params['Force'] = $true }
-  Set-SmbShare @Params
-}
-# Encryption per share uses Set-SmbShare -EncryptData.
-
-function Invoke-SetSmbClientConfiguration {
-  param([hashtable]$Params, [hashtable]$RunState)
-  $Params['Confirm'] = $false
-  if ($RunState.Force) { $Params['Force'] = $true }
-  Set-SmbClientConfiguration @Params
-}
-
-function Set-IfDifferent {
-  [CmdletBinding(SupportsShouldProcess = $true)]
-  param(
-    [Parameter(Mandatory)][bool]$Current,
-    [Parameter(Mandatory)][bool]$Desired,
-    [Parameter(Mandatory)][string]$Target,
-    [Parameter(Mandatory)][string]$Action,
-    [Parameter(Mandatory)][scriptblock]$Setter
-  )
-
-  if ($Current -eq $Desired) { return $false }
-
-  if ($PSCmdlet.ShouldProcess($Target, $Action)) {
-    & $Setter
-    return $true
-  }
-
-  return $false
-}
 
 function Format-Bool {
   param($Value)
@@ -392,101 +266,13 @@ function Write-PrettySettingChange {
   Write-UiLine -Text ('{0} -> {1}' -f $b, $a) -Color $color
 }
 
-# -------------------------
-# Apply JSON defaults (only when parameters not explicitly provided)
-# -------------------------
-function Invoke-Capability22MainPhase01 {
-  param([hashtable]$RunState)
-  $sanitized = Sanitize-Path -Path $JsonPath -MustExist
-  $cfg = Load-JsonConfigOrDefault -Path $sanitized
-
-  if (-not $script:__EntryBoundParameters.ContainsKey('Mode')) { $RunState.Mode = $cfg.Mode }
-  if (-not $script:__EntryBoundParameters.ContainsKey('RemediationScope')) { $RunState.RemediationScope = $cfg.RemediationScope }
-  if (-not $script:__EntryBoundParameters.ContainsKey('ShareName')) { $RunState.ShareName = @($cfg.ShareName) }
-
-  if (-not $script:__EntryBoundParameters.ContainsKey('ApplyClientRequireEncryption') -and $cfg.ApplyClientRequireEncryption) {
-    $RunState.ApplyClientRequireEncryption = $true
-  }
-}
-function Invoke-Capability22MainPhase02 {
-  param([hashtable]$RunState)
-  if (-not $script:__EntryBoundParameters.ContainsKey('EnableRejectUnencryptedAccess') -and $cfg.EnableRejectUnencryptedAccess) {
-    $RunState.EnableRejectUnencryptedAccess = $true
-  }
-
-  # -------------------------
-  # Preconditions
-  # -------------------------
-  Require-Admin
-
-  Ensure-Cmdlet 'Get-SmbServerConfiguration'
-  Ensure-Cmdlet 'Set-SmbServerConfiguration'
-  Ensure-Cmdlet 'Get-SmbShare'
-  Ensure-Cmdlet 'Set-SmbShare'
-  Ensure-Cmdlet 'Get-SmbClientConfiguration'
-  Ensure-Cmdlet 'Set-SmbClientConfiguration'
-
-  # Probe for optional properties to avoid StrictMode "property not found".
-  $serverCfgProbe = Get-SmbServerConfiguration
-  $clientCfgProbe = Get-SmbClientConfiguration
-
-  $RunState.hasRejectUnencryptedAccess = ($serverCfgProbe.PSObject.Properties.Name -contains 'RejectUnencryptedAccess')
-  $RunState.hasClientRequireEncryption = ($clientCfgProbe.PSObject.Properties.Name -contains 'RequireEncryption')
-
-  # -------------------------
-  # Main
-  # -------------------------
-  $script:Findings = Get-FindingsList
-}
-function Invoke-Capability22MainPhase03 {
-  param([hashtable]$RunState)
-  if ($RunState.EnableRejectUnencryptedAccess -and -not $RunState.hasRejectUnencryptedAccess) {
-    $message = 'RejectUnencryptedAccess is not available on this OS/build. Cannot enable it.'
-    $failure = New-SmbUnsupportedFeatureFailure -Message $message -Mode $RunState.Mode -FindingList $script:Findings
-    Write-ResultObject -ResultObject $failure.Result -OutputFormat $OutputFormat -OutputPath $OutputPath
-    if ($PassThru) { $failure.Result }
-    exit (Get-V2ExitCode -Result $failure.Token)
-  }
-}
-function Invoke-Capability22MainPhase04 {
-  param([hashtable]$RunState)
-  if ($RunState.ApplyClientRequireEncryption -and -not $RunState.hasClientRequireEncryption) {
-    $message = 'Client RequireEncryption is not available on this OS/build. Cannot enable it.'
-    $failure = New-SmbUnsupportedFeatureFailure -Message $message -Mode $RunState.Mode -FindingList $script:Findings
-    Write-ResultObject -ResultObject $failure.Result -OutputFormat $OutputFormat -OutputPath $OutputPath
-    if ($PassThru) { $failure.Result }
-    exit (Get-V2ExitCode -Result $failure.Token)
-  }
-
-  $RunState.start = Get-Date
-
-  $RunState.serverCfgBefore = Get-SmbServerConfiguration
-  $RunState.clientCfgBefore = Get-SmbClientConfiguration
-  $RunState.sharesBefore    = @(Resolve-Shares -Names $RunState.ShareName)
-
-  $RunState.changes = [ordered]@{
-    ServerEncryptDataChanged             = $false
-    ServerRejectUnencryptedAccessChanged = $false
-    ClientRequireEncryptionChanged       = $false
-    SharesChanged                        = New-Object System.Collections.Generic.List[string]
-    ShareCountTargeted                   = @($RunState.ShareName).Count
-    Status                               = 'OK'
-  }
-}
-function Invoke-Capability22MainPhase05Step01 {
-  param([hashtable]$RunState)
-$RunState.serverCfgAfter = Get-SmbServerConfiguration
-    $RunState.clientCfgAfter = Get-SmbClientConfiguration
-    $RunState.sharesAfter    = @(Resolve-Shares -Names $RunState.ShareName)
-}
-
-function Invoke-Capability22MainPhase05Step02 {
+function Set-Capability22Result {
   param([hashtable]$RunState)
 $shareNames = Get-ArrayOrEmpty -Value $RunState.ShareName
-$serverRejectBefore = Get-ValueWhenSupported -Supported $RunState.hasRejectUnencryptedAccess -Value (Get-Prop $RunState.serverCfgBefore 'RejectUnencryptedAccess')
-$serverRejectAfter = Get-ValueWhenSupported -Supported $RunState.hasRejectUnencryptedAccess -Value (Get-Prop $RunState.serverCfgAfter 'RejectUnencryptedAccess')
-$clientRequireBefore = Get-ValueWhenSupported -Supported $RunState.hasClientRequireEncryption -Value (Get-Prop $RunState.clientCfgBefore 'RequireEncryption')
-$clientRequireAfter = Get-ValueWhenSupported -Supported $RunState.hasClientRequireEncryption -Value (Get-Prop $RunState.clientCfgAfter 'RequireEncryption')
+$serverRejectBefore = Get-ValueWhenSupported -Supported $RunState.hasRejectUnencryptedAccess -Value (Get-OptionalProperty $RunState.serverCfgBefore 'RejectUnencryptedAccess')
+$serverRejectAfter = Get-ValueWhenSupported -Supported $RunState.hasRejectUnencryptedAccess -Value (Get-OptionalProperty $RunState.serverCfgAfter 'RejectUnencryptedAccess')
+$clientRequireBefore = Get-ValueWhenSupported -Supported $RunState.hasClientRequireEncryption -Value (Get-OptionalProperty $RunState.clientCfgBefore 'RequireEncryption')
+$clientRequireAfter = Get-ValueWhenSupported -Supported $RunState.hasClientRequireEncryption -Value (Get-OptionalProperty $RunState.clientCfgAfter 'RequireEncryption')
 $RunState.result = [pscustomobject]@{
       ComputerName                          = $env:COMPUTERNAME
       Mode                                  = $RunState.Mode
@@ -502,8 +288,8 @@ $RunState.result = [pscustomobject]@{
       Started                               = $RunState.start
       Finished                              = Get-Date
 
-      ServerEncryptData_Before              = Get-Prop $RunState.serverCfgBefore 'EncryptData'
-      ServerEncryptData_After               = Get-Prop $RunState.serverCfgAfter  'EncryptData'
+      ServerEncryptData_Before              = Get-OptionalProperty $RunState.serverCfgBefore 'EncryptData'
+      ServerEncryptData_After               = Get-OptionalProperty $RunState.serverCfgAfter  'EncryptData'
 
       ServerRejectUnencryptedAccess_Before  = $serverRejectBefore
       ServerRejectUnencryptedAccess_After   = $serverRejectAfter
@@ -535,7 +321,7 @@ function Get-ArrayOrEmpty {
   return @($Value)
 }
 
-function Invoke-Capability22MainPhase05Step03 {
+function Write-Capability22Summary {
   param([hashtable]$RunState)
 $summaryObj = [pscustomobject]@{ ComputerName = $RunState.result.ComputerName; StartTime = $RunState.result.Started; EndTime = $RunState.result.Finished }
     $findingsAL = ConvertTo-ArrayList -InputObject $script:Findings
@@ -565,155 +351,108 @@ $summaryObj = [pscustomobject]@{ ComputerName = $RunState.result.ComputerName; S
     }
 }
 
-function Invoke-Capability22MainPhase05Stage01 {
-  param([hashtable]$RunState)
-switch ($RunState.Mode) {
+$script:Findings = Get-FindingsList
 
-      'Audit' {
-        Invoke-SmbEncryptionAudit -RunState $RunState
-      }
+function Set-Capability22Settings {
+  param($EntryBoundParameters, [hashtable]$RunState)
 
-      'Remediate' {
-        Invoke-SmbEncryptionAudit -RunState $RunState
-        Invoke-SmbEncryptionRemediation -RunState $RunState
-      }
-    }
-}
-# Remediate raises only the drift its scope targets, so a declined or failed change stays an open finding.
-function Test-SmbEncryptDataFindingTargeted {
-  param($ServerConfig, [string]$Mode, [string]$Scope)
-  return [bool](-not $ServerConfig.EncryptData -and ($Mode -ne 'Remediate' -or $Scope -eq 'ServerGlobal'))
-}
-function Test-SmbRejectUnencryptedFindingTargeted {
-  param($ServerConfig, [bool]$Supported, [string]$Mode, [bool]$Enabled)
-  return [bool]($Supported -and -not $ServerConfig.RejectUnencryptedAccess -and ($Mode -ne 'Remediate' -or $Enabled))
-}
-function Invoke-SmbEncryptionAudit {
-  param([hashtable]$RunState)
-  if (Test-SmbEncryptDataFindingTargeted -ServerConfig $RunState.serverCfgBefore -Mode $RunState.Mode -Scope $RunState.RemediationScope) {
-    Add-Finding -FindingList $script:Findings -Code 'SMB-Encryption-Disabled' -Severity 'Medium' -Message 'Server-wide SMB encryption is disabled.'
+  $settings = Get-SmbSettings -JsonPath $JsonPath -ConfigPath $ConfigPath
+  foreach ($name in 'RemediationScope','ShareName') {
+    if (-not $EntryBoundParameters.ContainsKey($name)) { $RunState[$name] = $settings.$name }
   }
-  if (Test-SmbRejectUnencryptedFindingTargeted -ServerConfig $RunState.serverCfgBefore -Supported ([bool]$RunState.hasRejectUnencryptedAccess) -Mode $RunState.Mode -Enabled ([bool]$RunState.EnableRejectUnencryptedAccess)) {
-    Add-Finding -FindingList $script:Findings -Code 'SMB-RejectUnencrypted-Disabled' -Severity 'Low' -Message 'SMB server RejectUnencryptedAccess is disabled.'
-  }
-  foreach ($share in $RunState.sharesBefore) {
-    if (-not $share.EncryptData) {
-      Add-Finding -FindingList $script:Findings -Code 'SMB-Share-NotEncrypted' -Severity 'Low' -Message "Share '$($share.Name)' encryption is disabled." -Extra @{ Share = $share.Name }
-    }
-  }
-}
-# Remediate only: a drift finding whose setting this run changed is resolved.
-function Set-SmbEncryptionResolvedFindings {
-  param([hashtable]$RunState)
-  foreach ($finding in @($script:Findings)) {
-    $fixed = switch ([string]$finding.Code) {
-      'SMB-Encryption-Disabled'         { [bool]$RunState.changes.ServerEncryptDataChanged }
-      'SMB-RejectUnencrypted-Disabled'  { [bool]$RunState.changes.ServerRejectUnencryptedAccessChanged }
-      'SMB-Share-NotEncrypted'          { @($RunState.changes.SharesChanged) -contains $finding.Share }
-      default                           { $false }
-    }
-    if ($fixed) { $finding | Add-Member -NotePropertyName Resolved -NotePropertyValue $true -Force }
-  }
-}
-function Set-SmbSharesEncrypted {
-  param([hashtable]$RunState)
-  foreach ($share in $RunState.sharesBefore) {
-    $did = Set-IfDifferent -Current ([bool](Get-Prop $share 'EncryptData')) -Desired $true `
-      -Target $share.Name -Action ('Set-SmbShare EncryptData=True ({0})' -f $share.Name) `
-      -Setter { Invoke-SetSmbShare @{ Name = $share.Name; EncryptData = $true } -RunState $RunState }
-    if ($did) { $null = $RunState.changes.SharesChanged.Add($share.Name) }
-  }
-}
-function Invoke-SmbEncryptionRemediation {
-  param([hashtable]$RunState)
-  switch ($RunState.RemediationScope) {
-    'ServerGlobal' {
-            $RunState.changes.ServerEncryptDataChanged =
-              Set-IfDifferent -Current ([bool](Get-Prop $RunState.serverCfgBefore 'EncryptData')) -Desired $true `
-                -Target $env:COMPUTERNAME `
-                -Action 'Set-SmbServerConfiguration EncryptData=True' `
-                -Setter { Invoke-SetSmbServerConfiguration @{ EncryptData = $true } -RunState $RunState }
-
-            if ($RunState.EnableRejectUnencryptedAccess) {
-              $RunState.changes.ServerRejectUnencryptedAccessChanged =
-                Set-IfDifferent -Current ([bool](Get-Prop $RunState.serverCfgBefore 'RejectUnencryptedAccess')) -Desired $true `
-                  -Target $env:COMPUTERNAME `
-                  -Action 'Set-SmbServerConfiguration RejectUnencryptedAccess=True' `
-                  -Setter { Invoke-SetSmbServerConfiguration @{ RejectUnencryptedAccess = $true } -RunState $RunState }
-              # Microsoft documents RejectUnencryptedAccess behavior/parameter.
-            }
-
-            Set-SmbSharesEncrypted -RunState $RunState
-    }
-
-          'ShareOnly' {
-
-            if ((-not $RunState.ShareName) -or ($RunState.ShareName.Count -eq 0)) {
-              throw 'Mode Remediate with RemediationScope=ShareOnly requires at least one -ShareName.'
-            }
-
-            Set-SmbSharesEncrypted -RunState $RunState
-
-            if ($RunState.EnableRejectUnencryptedAccess) {
-              $serverNow = Get-SmbServerConfiguration
-              $RunState.changes.ServerRejectUnencryptedAccessChanged =
-                Set-IfDifferent -Current ([bool](Get-Prop $serverNow 'RejectUnencryptedAccess')) -Desired $true `
-                  -Target $env:COMPUTERNAME `
-                  -Action 'Set-SmbServerConfiguration RejectUnencryptedAccess=True' `
-                  -Setter { Invoke-SetSmbServerConfiguration @{ RejectUnencryptedAccess = $true } -RunState $RunState }
-            }
-    }
+  foreach ($name in 'ApplyClientRequireEncryption','EnableRejectUnencryptedAccess') {
+    if (-not $EntryBoundParameters.ContainsKey($name) -and $settings.$name) { $RunState[$name] = $true }
   }
 }
 
-function Invoke-Capability22MainPhase05Stage02 {
+function Read-Capability22State {
   param([hashtable]$RunState)
-if ($RunState.ApplyClientRequireEncryption) {
-      $clientNow = Get-SmbClientConfiguration
-      $RunState.changes.ClientRequireEncryptionChanged =
-        Set-IfDifferent -Current ([bool](Get-Prop $clientNow 'RequireEncryption')) -Desired $true `
-          -Target $env:COMPUTERNAME `
-          -Action 'Set-SmbClientConfiguration RequireEncryption=True' `
-          -Setter { Invoke-SetSmbClientConfiguration @{ RequireEncryption = $true } -RunState $RunState }
-    }
-}
 
-function Invoke-Capability22MainPhase05 {
-  param([hashtable]$RunState)
-  try {
-
-    . Invoke-Capability22MainPhase05Stage01 -RunState $RunState
-. Invoke-Capability22MainPhase05Stage02 -RunState $RunState
-    if ($RunState.Mode -eq 'Remediate') { Set-SmbEncryptionResolvedFindings -RunState $RunState }
-
-  } catch {
-    $RunState.changes.Status = 'FAILED'
-    Add-Finding -FindingList $script:Findings -Code 'SMB-RemediationFailed' -Severity 'Critical' -Message ("SMB remediation failed: {0}" -f $_.Exception.Message)
-  } finally {
-
-    . Invoke-Capability22MainPhase05Step01 -RunState $RunState
-. Invoke-Capability22MainPhase05Step02 -RunState $RunState
-. Invoke-Capability22MainPhase05Step03 -RunState $RunState
-
+  Require-Admin
+  foreach ($noun in 'SmbServerConfiguration','SmbShare','SmbClientConfiguration') {
+    [void](Ensure-Cmdlet "Get-$noun")
+    [void](Ensure-Cmdlet "Set-$noun")
+  }
+  $RunState.serverCfgBefore = Get-SmbConfigurationObject -Kind Server
+  $RunState.clientCfgBefore = Get-SmbConfigurationObject -Kind Client
+  $RunState.hasRejectUnencryptedAccess = [bool]$RunState.serverCfgBefore.PSObject.Properties['RejectUnencryptedAccess']
+  $RunState.hasClientRequireEncryption = [bool]$RunState.clientCfgBefore.PSObject.Properties['RequireEncryption']
+  $RunState.sharesBefore = @(Resolve-SmbShares -Names $RunState.ShareName)
+  if ($RunState.Mode -eq 'Remediate' -and $RunState.RemediationScope -eq 'ShareOnly' -and $RunState.sharesBefore.Count -eq 0) {
+    throw 'Mode Remediate with RemediationScope=ShareOnly requires at least one -ShareName.'
   }
 }
+
+function Get-Capability22UnsupportedFeature {
+  param([hashtable]$RunState)
+
+  if ($RunState.EnableRejectUnencryptedAccess -and -not $RunState.hasRejectUnencryptedAccess) {
+    return 'RejectUnencryptedAccess is not available on this OS/build. Cannot enable it.'
+  }
+  if ($RunState.ApplyClientRequireEncryption -and -not $RunState.hasClientRequireEncryption) {
+    return 'Client RequireEncryption is not available on this OS/build. Cannot enable it.'
+  }
+  return $null
+}
+
+function Add-Capability22Failure {
+  param([hashtable]$RunState, [string]$Code, [string]$Message)
+
+  $RunState.changes.Status = 'FAILED'
+  Add-Finding -FindingList $script:Findings -Code $Code -Severity 'Critical' -Message $Message
+}
+
+function Complete-Capability22Run {
+  param([hashtable]$RunState)
+
+  if ($RunState.Mode -eq 'Remediate') {
+    try { Invoke-SmbEncryptionRemediation -RunState $RunState }
+    catch { Add-Capability22Failure -RunState $RunState -Code 'SMB-RemediationFailed' -Message ("SMB remediation failed: {0}" -f $_.Exception.Message) }
+    Set-SmbEncryptionResolvedFindings -RunState $RunState
+  }
+  $RunState.serverCfgAfter = Get-SmbConfigurationObject -Kind Server
+  $RunState.clientCfgAfter = Get-SmbConfigurationObject -Kind Client
+  $RunState.sharesAfter = @(Resolve-SmbShares -Names $RunState.ShareName)
+  Set-Capability22Result -RunState $RunState
+  Write-Capability22Summary -RunState $RunState
+}
+
 function Invoke-Capability22Main {
   param($EntryBoundParameters, [hashtable]$RunState)
-  $script:__EntryBoundParameters = $EntryBoundParameters
-  . Invoke-Capability22MainPhase01 -RunState $RunState
-  . Invoke-Capability22MainPhase02 -RunState $RunState
-  . Invoke-Capability22MainPhase03 -RunState $RunState
-  . Invoke-Capability22MainPhase04 -RunState $RunState
-  . Invoke-Capability22MainPhase05 -RunState $RunState
-}
-. Invoke-Capability22Main -EntryBoundParameters $PSBoundParameters -RunState $RunState
 
-# V2 output contract
-function Get-Capability22ResultToken {
-  return (Get-OpenFindingResultToken -Findings $script:Findings -Strict:$Strict -Failed:($RunState.changes.Status -eq 'FAILED'))
+  $RunState.start = Get-Date
+  $RunState.changes = [ordered]@{
+    ServerEncryptDataChanged             = $false
+    ServerRejectUnencryptedAccessChanged = $false
+    ClientRequireEncryptionChanged       = $false
+    SharesChanged                        = [System.Collections.Generic.List[string]]::new()
+    ShareCountTargeted                   = 0
+    Status                               = 'OK'
+  }
+  try {
+    Set-Capability22Settings -EntryBoundParameters $EntryBoundParameters -RunState $RunState
+    Read-Capability22State -RunState $RunState
+    $RunState.changes.ShareCountTargeted = $RunState.sharesBefore.Count
+    $unsupported = Get-Capability22UnsupportedFeature -RunState $RunState
+    if ($unsupported) {
+      $RunState.failure = New-SmbUnsupportedFeatureFailure -Message $unsupported -Mode $RunState.Mode -FindingList $script:Findings
+      $RunState.changes.Status = 'FAILED'
+      return
+    }
+    Invoke-SmbEncryptionAudit -RunState $RunState
+    Complete-Capability22Run -RunState $RunState
+  } catch {
+    Add-Capability22Failure -RunState $RunState -Code 'SMB-RunFailed' -Message ("SMB settings could not be checked: {0}" -f $_.Exception.Message)
+    if (-not $RunState.result) { $RunState.result = [pscustomobject]@{ ComputerName = $env:COMPUTERNAME; Mode = $RunState.Mode; Error = $_.Exception.Message } }
+  }
 }
-$resultToken = Get-Capability22ResultToken
-$v2Result = Get-V2ResultObject -ScriptName '22-SMB-Encryption-Enforcer.ps1' -Mode $RunState.Mode -Result $resultToken -Findings (ConvertTo-ObjectArray -InputObject $script:Findings) -Summary $RunState.result -Metadata @{}
+
+$RunState.result = $null
+$RunState.failure = $null
+Invoke-Capability22Main -EntryBoundParameters $PSBoundParameters -RunState $RunState
+# V2 output contract
+$resultToken = Get-OpenFindingResultToken -Findings $script:Findings -Strict:$Strict -Failed:($RunState.changes.Status -eq 'FAILED')
+$v2Result = if ($RunState.failure) { $RunState.failure.Result } else { Get-V2ResultObject -ScriptName '22-SMB-Encryption-Enforcer.ps1' -Mode $RunState.Mode -Result $resultToken -Findings (ConvertTo-ObjectArray -InputObject $script:Findings) -Summary $RunState.result -Metadata @{} }
 Write-ResultObject -ResultObject $v2Result -OutputFormat $OutputFormat -OutputPath $OutputPath
 if ($PassThru) { $v2Result }
 exit (Get-V2ExitCode -Result $resultToken)

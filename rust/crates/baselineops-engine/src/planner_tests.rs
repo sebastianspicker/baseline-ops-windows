@@ -211,49 +211,117 @@ fn indexed_planning_preserves_topological_derivation_error_order() {
 }
 
 #[test]
-fn reviewed_apply_envelope_keeps_digest_without_extending_expiry() {
+fn a_plan_never_outlives_its_profile() {
     let now = Utc::now();
-    let profile = profile(None);
-    let plan_context = context(observed_state(&profile));
-    let reviewed = build_plan(
+    let profile = profile(Some(now + Duration::minutes(1)));
+    let plan = build_plan(
         &profile,
-        plan_context.clone(),
+        context(observed_state(&profile)),
         &TestRegistry {
             operation: Operation::Apply,
         },
         now,
     )
-    .expect("reviewed")
-    .proposal()
-    .clone();
-    let rebuilt = rebuild_reviewed_apply_plan(
-        &reviewed,
-        &profile,
-        plan_context,
-        &TestRegistry {
-            operation: Operation::Apply,
-        },
-        now + Duration::seconds(1),
-    )
-    .expect("rebuilt");
+    .expect("plan");
+    assert_eq!(Some(plan.proposal().expires_at), profile.expires_at);
+}
+
+const APPLY: TestRegistry = TestRegistry {
+    operation: Operation::Apply,
+};
+
+fn reviewed_plan(profile: &ProfileV3, now: DateTime<Utc>) -> (PlanV3, PlanBuildContext) {
+    let plan_context = context(observed_state(profile));
+    let reviewed = build_plan(profile, plan_context.clone(), &APPLY, now)
+        .expect("reviewed")
+        .proposal()
+        .clone();
+    (reviewed, plan_context)
+}
+
+#[test]
+fn a_rebuilt_proposal_keeps_the_approved_digest_and_never_extends_expiry() {
+    let now = Utc::now();
+    let profile = profile(None);
+    let (reviewed, mut plan_context) = reviewed_plan(&profile, now);
+    plan_context.observed_state.captured_at += Duration::seconds(1);
+    let later = now + Duration::seconds(1);
+    let rebuilt = rebuild_reviewed_apply_plan(&reviewed, &profile, plan_context, &APPLY, later)
+        .expect("rebuilt");
     assert_eq!(
         rebuilt.digest(),
         canonical_json_digest(&reviewed).expect("digest")
     );
     assert_eq!(rebuilt.proposal().expires_at, reviewed.expires_at);
+}
 
-    let mut extended = reviewed;
-    extended.expires_at += Duration::hours(1);
-    assert!(matches!(
-        rebuild_reviewed_apply_plan(
-            &extended,
+type Change<'a> = (&'a str, &'a dyn Fn(&mut PlanV3));
+
+#[test]
+fn every_changed_binding_is_refused() {
+    let other = Sha256Digest::of_bytes(b"other");
+    refuses(&[
+        ("profile id", &|plan| plan.profile_id = ProfileId::new()),
+        ("profile digest", &|plan| plan.profile_digest = other),
+        ("host", &|plan| plan.host = crate::test_support::host("11")),
+        ("tool", &|plan| plan.tool.version = "4".into()),
+        ("package", &|plan| plan.package_digest = other),
+        ("source", &|plan| plan.source.locator = "other.json".into()),
+        ("input", &|plan| plan.input.size_bytes += 1),
+        ("observed state", &|plan| {
+            let value = plan
+                .observed_state
+                .values
+                .values_mut()
+                .next()
+                .expect("value");
+            value.facts.insert("extra".into(), serde_json::json!(true));
+            plan.observed_state.digest = plan.observed_state.calculated_digest().expect("digest");
+            plan.actions[0].facts_digest = plan.observed_state.digest;
+        }),
+        ("actions", &|plan| plan.actions[0].risk = RiskLevel::Low),
+    ]);
+}
+
+#[test]
+fn later_times_and_foreign_metadata_are_refused() {
+    refuses(&[
+        ("expiry", &|plan| plan.expires_at += Duration::hours(1)),
+        ("future issue time", &|plan| {
+            plan.issued_at += Duration::minutes(1);
+        }),
+        ("future observation time", &|plan| {
+            plan.observed_state.captured_at += Duration::days(1);
+        }),
+        ("time of one observed value", &|plan| {
+            for value in plan.observed_state.values.values_mut() {
+                value.observed_at += Duration::days(1);
+            }
+        }),
+        ("metadata", &|plan| {
+            plan.metadata
+                .insert("injected".into(), serde_json::json!("by the client"));
+        }),
+    ]);
+}
+
+fn refuses(changes: &[Change<'_>]) {
+    let now = Utc::now();
+    let profile = profile(None);
+    let (reviewed, plan_context) = reviewed_plan(&profile, now);
+    for (name, change) in changes {
+        let mut altered = reviewed.clone();
+        change(&mut altered);
+        let result = rebuild_reviewed_apply_plan(
+            &altered,
             &profile,
-            context(observed_state(&profile)),
-            &TestRegistry {
-                operation: Operation::Apply,
-            },
+            plan_context.clone(),
+            &APPLY,
             now + Duration::seconds(1),
-        ),
-        Err(PlanningError::ReviewedEnvelopeMismatch)
-    ));
+        );
+        assert!(
+            matches!(result, Err(PlanningError::ReviewedEnvelopeMismatch)),
+            "{name}: {result:?}"
+        );
+    }
 }

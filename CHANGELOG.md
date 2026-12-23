@@ -26,8 +26,180 @@ Target alpha: `v2.3.0-alpha.1`.
 
 ### Changed
 
-- General verification now runs automatically only for Dependabot-authored pull
-  requests, with manual dispatch available. Security-only checks remain
+- **`00-Copy-Local` deploys only with `-Mode Remediate`.** Audit, the default,
+  installs nothing and says so. A staging folder that already exists with
+  another owner or access list is refused, no longer repaired; leftover staging
+  folders are findings. The copy is compared with the checked commit by hash
+  before the switch, a run that is stopped in the middle restores the previous
+  version, and the destination must be on a local drive.
+- **An input file that is given but cannot be used ends the run with `FAIL`
+  before the first change**, in Audit and in Remediate. This applies to
+  configurations, catalogs, allow-lists and profiles that are missing, empty,
+  invalid or hold an unknown value. Without such a path the documented defaults
+  apply as before. Because one configuration file can serve several scripts, a
+  field that a script does not know is ignored unless noted below.
+- An export path that cannot be written is the finding `EXPORT-Failed`; the run
+  still returns its result, with the old values of everything it changed.
+- The result line of the console summary ignores findings that the run resolved
+  and shows at least `WARN` for any other finding.
+- **Results are decided the same way everywhere.** `Info` findings never change
+  the result; any other open finding gives `WARN`, or `FAIL` with `-Strict`; a
+  check or change that failed is never `OK`. Expect other results than before:
+  some machines go from `OK` to `WARN` or `FAIL`, healthy ones from `WARN` to
+  `OK`. Changes are read back, and only confirmed ones are reported as done.
+- **Audit starts nothing.** It runs no Defender scan, certificate enrollment,
+  time service or `wecutil qc`, and registers no event source. A capability
+  that was asked for one of these in Audit reports a finding.
+- Input files no longer decide where an elevated run writes, which network
+  folders it reads, or the break-glass address, port and duration of the kill
+  switch. These come from the command line or from fixed protected folders.
+- The runner keeps the result of a capability that also wrote other output. It
+  adds a finding, and the step is at least `WARN`.
+- `01`: a rejected allow-list entry is a finding, and what it names is kept.
+- `02`: an overdue or unknown password age is a finding; a rotation counts only
+  when a newer password date was read.
+- `03`: members are matched by the kind of account that Windows reports. Nothing
+  is removed when an allowed member could not be added.
+- `04`: Firefox policies are merged into the existing file after a backup.
+- `07`: every action of a task is judged; quarantine copies are never
+  overwritten.
+- `08`: a healthy machine is `OK`; the address of the private source is checked.
+- `09`: unreadable logs and a missing required update are findings; `-WhatIf`
+  collects nothing. `10` reads these bundles again, also with nearly empty
+  event logs: the 100:1 limit now applies only to entries above 10 MB unpacked.
+- `11`: scans only in Remediate and only when asked; the default is no scan. No
+  catalog gives `WARN`. File rules need a full path on a local drive. Evidence
+  goes to `%ProgramData%\BaselineOpsForWindows\Evidence\IOC-Sweep`.
+- `12`: the request is cleared only after the archive was checked; `false` and
+  `0` in the catalog now count.
+- `13`: `RunAsPPL` and `LsaCfgFlags` default to 2, enabled without UEFI lock. An
+  existing lock stays, and no lock is set without an explicit value.
+- `14`: an unknown setting in the catalog stops the run; the built-in inbound
+  "Remote Desktop" rules are disabled in favour of the scoped rule; policy
+  values that override local settings are reported.
+- `15`: a required value that could not be read is a finding.
+- `16`: a missing or stopped Sysmon is a finding; an update needs a saved copy of
+  the current settings, and an event log is never made smaller. `17` warns when
+  no rules are configured and enables the channel only in Remediate.
+- `18`: rules are compared completely; a failed repair gives `FAIL`.
+- `19`: blacklisted and unknown programs are findings, and every loaded user
+  profile is read. `20` accepts superseding updates and a minimum build; its
+  state file moved to `%ProgramData%\BaselineOpsForWindows\PatchReminder`.
+- `21`: the isolation blocks existing allow rules too and is reported as active
+  only after it was read back. A rollback task is registered first, a second
+  activation is refused, and an incomplete one is taken back.
+- `22`: an unknown setting or share stops the run before any change; every change
+  is confirmed (skip with `-Force`) and read back.
+- `23`: any volume that is not fully encrypted, unlocked and protected is a
+  finding; one that cannot be read gives `FAIL`.
+- `24`: `certutil -pulse` runs only with `-Mode Remediate` and after a
+  confirmation. Enrollment errors and expired certificates are findings.
+- `26`: critical events are included by default, and a failed query gives `FAIL`.
+- `24` and `26`: the command line wins over the configuration file.
+- `27`: an unavailable Defender, a quick scan that never ran and a running mode
+  other than normal are findings. `28` to `30`: a failed query is never `OK`,
+  and `29` reports a machine without any connection. In `30`, `-TopN` wins over
+  the configuration file. `29` and `30` export comma-separated UTF-8; the
+  settings for encoding and delimiter have no effect any more.
+- `31`: module names are written the way PowerShell reads them, as value names,
+  and names that are already set stay. The transcript folder is created with
+  protection from the start: users can write to it but not read other users'
+  transcripts. An existing folder that is less protected, or that holds such a
+  folder, is refused; one created by an earlier version has to be removed first.
+  The configuration cannot choose that folder, and `-TranscriptOutputDirectory`
+  has to be a full path with a drive or server and without variables. Old values
+  are recorded with their type.
+- `32`: compares the policy in effect, including Group Policy, and names
+  settings that Group Policy overrides. A settings file can only name a log file
+  in the Windows firewall log folder; use `-LogFileName` for another folder. A
+  log smaller than the wanted size is a finding, and a larger one is never made
+  smaller. If a new log folder cannot be created, the old log path stays.
+- `33`: compares audit subcategories by their identifier and settings by number,
+  so it works on every Windows language. Findings such as "logon auditing is
+  disabled" are resolved when the change fixed them.
+- `34`: starts the time service only in Remediate with `-AutoStartService`, and
+  reads the state on every Windows language. A machine that uses only its own
+  clock is a finding. Values set by Group Policy win.
+- `35`: values that a drive does not deliver stay empty instead of counting as 0,
+  and the wear value is read as the used share.
+- `36`: reads the state of backup writers on every Windows language. Their last
+  error is text and is judged only in English and German; in other languages,
+  different texts among healthy writers are a finding.
+- `37`: reads the Remote Desktop setting of Group Policy first; an unknown state
+  is always a finding, and a policy value that is text does not count.
+- `38`: a missing setting is drift instead of a crash, a value of another
+  registry type is drift, and unusable desired state stops the run before any
+  change. That includes an empty text, `false` or a fraction for a number, which
+  used to be written as 0. `-ConfigPath` now names the desired state, like
+  `-DesiredJson`. Four more values that name programs are never written.
+- `39` and `40`: the default is enabled without UEFI lock. An existing value of 1
+  or 2 stays unless a target is given, and the prompt names the lock. Values set
+  by Group Policy are reported and never written below. `39` also checks whether
+  Credential Guard runs. `40` no longer accepts positional arguments, and before
+  build 22621 it changes nothing unless the configuration asks for the lock.
+- `44`: every Defender setting has its own confirmation and is read back; one
+  that Windows ignores gives `FAIL`. On a server, Network Protection without
+  `AllowNetworkProtectionOnWinServer` is a finding, because it does nothing.
+- `42`: a setting that differs from the reference and a source that could not be
+  read are findings. A reference file with unknown sections or fields gives
+  `FAIL`, the firewall is read with the policy in effect, and values set by
+  Group Policy are the ones compared.
+- `43`: reads only the fixed local policy folders; `AdditionalPolicyRoots` is
+  ignored with a finding. `LikelyActive` follows the enforcement state of Windows
+  instead of files and events that every machine has. No policy, or one that
+  only records, is a finding, and the EFI scan reads `EFI\Microsoft\Boot`.
+- `45`: `wecutil qc` runs only in Remediate with `-IncludeWecutilCheck`; Audit
+  only reads. The configuration cannot name another registry key for the report.
+- `46`: a Secure Boot query that Windows refuses is `SB-NotChecked`, not disabled.
+- `47`: a running hypervisor counts as virtualization, and a feature that the
+  Windows edition does not have is only information, as is its missing policy.
+- `48`: a mitigation that is not set follows the Windows default and is only
+  information. `49`: a boot setting in another language is a finding instead of
+  "off", and running memory integrity without the local value is accepted. `48`
+  reports attack surface rules that block nothing.
+- `50`: checks that the registered AMSI files are local and signed, and the switch
+  that turns AMSI off for script files of the current user. A registry key that
+  cannot be read is a finding, also in `42`.
+- `51`: reads the AppLocker policy in effect, so audit-only is reported as such.
+  A collection without rules is not enforced, whatever its setting says, also in
+  Rust v3. Missing AppLocker commands are a finding.
+- `52`: the Group Policy value and the server templates count before the registry
+  values of the DNS client. A configured DNS server without a DoH template is a
+  finding.
+- `42`, `43` and `45` to `52` name a `-ConfigPath` or a Remediate mode that has no
+  effect.
+- `22`, `31`, `32`, `38`, `39`, `40` and `44` record the old value of everything
+  they change in the result. `38`, `39`, `40` and `44` also write it to a file
+  next to the export or output path, if there is one.
+- Launcher: answering No, or a failed input check, starts nothing. An elevated
+  launcher runs only from a local drive, and it refuses input files named in the
+  advanced arguments that other users can change or that do not exist yet. A
+  value in quotes cannot start with `-`; write `-Name:-value`.
+- Rust v3 audits of Windows Update, Office and browsers, PowerShell logging and
+  both firewall capabilities judge the desired state and return findings. Plans
+  never weaken a stronger value and leave switches that are off unmanaged.
+  Module names are only added unless `replace_module_names` is set, and log and
+  transcript folders must be on a local drive.
+- Rust v3 audits take the status of their worst finding. Checks that were not
+  evaluated are at least a warning, and a result without a list of findings is a
+  failure. Profile audits follow the dependencies and `continue_on_error`.
+  Refused input exits with 4 and a cancelled approval with 5 instead of 1; an
+  error after the approval exits with 1 and asks for a manual check. The codes
+  are listed in `rust/README.md`.
+- Rust v3 refuses expired profiles, duplicate keys in JSON, a support folder
+  chosen by a profile, a profile on a mapped network drive, and a resource that
+  no selected capability uses. `apply` accepts a relative plan path.
+- Rust v3 plans keep a digest and a summary of large results. The approved digest
+  stays the same while the state of the machine does, and a plan never outlives
+  its profile. An approval that comes too late for the elevated worker is refused
+  before anything changes.
+- Rust v3 lists scripts 06, 07, 15 and 19 as partial again: some of their checks do
+  not exist yet and are reported as not evaluated. No plan can be made from a
+  profile that contains them.
+- Rust v3 window: results name the capability and its findings, a new selection
+  clears the old result, and Escape cancels.
+- General verification now runs automatically on every push to `main` and for
+  Dependabot-authored pull requests, with manual dispatch available. Security-only checks remain
   automatic. Pages and release publication require manual default-branch
   dispatch; releases require a validated tag at that exact commit.
 - Updated the reviewed GitHub Actions pins and Playwright browser checks.
@@ -82,7 +254,7 @@ Target alpha: `v2.3.0-alpha.1`.
   with it. Complexity limits live in `dev/quality/limits.psd1` (unchanged).
 - The Rust oracle's v2 source closure now covers every
   `scripts/internal/<stem>.*.ps1` file, and `xtask verify` is the single owner
-  of the digest binding. Rust CI now also runs on `scripts/**` and `lib/**`.
+  of the digest binding.
 - Capabilities no longer carry `Test-AllConditions`/`Test-AnyCondition`
   wrappers; conditions use `-and`/`-or` or named predicates. Complexity limits
   are unchanged.

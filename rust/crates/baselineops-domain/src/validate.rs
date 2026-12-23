@@ -13,6 +13,7 @@ use crate::{
 
 mod graph;
 mod observation;
+mod profile;
 mod result;
 mod worker;
 
@@ -376,7 +377,8 @@ fn validate_profile_step(step: &ProfileStepV3) -> DomainResult<()> {
         step.capability_id.as_str(),
         128,
     )?;
-    validate_json_map("profile step parameters", &step.parameters)
+    validate_json_map("profile step parameters", &step.parameters)?;
+    profile::refuse_paths(step)
 }
 
 fn validate_planned_action(action: &PlannedActionV3) -> DomainResult<()> {
@@ -435,7 +437,10 @@ fn validate_source(source: &SourceIdentityV3) -> DomainResult<()> {
 
 fn validate_relative_locator(locator: &str) -> DomainResult<()> {
     validate_nonempty("artifact locator", locator, 2048)?;
-    if locator.starts_with(['/', '\\']) || locator.split(['/', '\\']).any(|segment| segment == "..")
+    // A colon names a drive or an alternate data stream.
+    if locator.starts_with(['/', '\\'])
+        || locator.contains(':')
+        || locator.split(['/', '\\']).any(|segment| segment == "..")
     {
         return validation(
             "artifact locator must be relative and may not contain parent traversal",

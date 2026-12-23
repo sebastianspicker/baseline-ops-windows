@@ -3,6 +3,9 @@
 use crate::PlatformError;
 use baselineops_capabilities::{Observation, SoftwareInventoryObservation};
 
+#[cfg(any(windows, test))]
+mod update_history;
+
 /// Enumerate bounded HKLM 32-bit and 64-bit uninstall entries without execution data.
 ///
 /// # Errors
@@ -15,14 +18,29 @@ pub fn audit_software_inventory() -> Result<SoftwareInventoryObservation, Platfo
 
 /// Observe installed KB identities from bounded Windows Update Agent history.
 ///
-/// The WUA history title is used only to extract canonical `KB` identities;
-/// unrecognized localized titles are not guessed and make the source incomplete.
+/// The WUA history title is used only to extract canonical `KB` identities; entries
+/// without exactly one, such as drivers and Store apps, are not guessed and are skipped.
+/// Only the newest successful installation or removal of a KB decides.
 ///
 /// # Errors
 ///
 /// Returns an error when the platform is unsupported or the Windows Update Agent cannot be read.
 pub fn audit_installed_kbs() -> Result<Observation<Vec<String>>, PlatformError> {
     platform::audit_installed_kbs()
+}
+
+/// Installers write names as plain or expandable strings; any other type is no name.
+#[cfg(any(windows, test))]
+fn unusable_text_value(kind: u32, bytes: u32, limit: u32) -> Option<Observation<String>> {
+    const REG_SZ: u32 = 1;
+    const REG_EXPAND_SZ: u32 = 2;
+    if !matches!(kind, REG_SZ | REG_EXPAND_SZ) {
+        return Some(Observation::Unparsed);
+    }
+    if bytes == 0 {
+        return Some(Observation::Missing);
+    }
+    (bytes > limit || !bytes.is_multiple_of(2)).then_some(Observation::Truncated)
 }
 
 #[cfg(not(windows))]
@@ -40,12 +58,10 @@ mod platform {
 #[cfg(windows)]
 mod platform {
     #![allow(unsafe_code, unsafe_op_in_unsafe_fn)]
-    use super::{Observation, PlatformError, SoftwareInventoryObservation};
+    use super::{Observation, PlatformError, SoftwareInventoryObservation, unusable_text_value};
     use baselineops_capabilities::{
-        MAX_INSTALLED_KBS, MAX_SOFTWARE_RECORDS, SoftwareInventoryRecord, SoftwareRegistryView,
-        canonical_kb,
+        MAX_SOFTWARE_RECORDS, SoftwareInventoryRecord, SoftwareRegistryView,
     };
-    use std::collections::BTreeSet;
     use windows::Win32::Foundation::{
         ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS,
         ERROR_SUCCESS,
@@ -56,10 +72,14 @@ mod platform {
     };
     use windows::Win32::System::Registry::{
         HKEY, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY, REG_SAM_FLAGS,
-        REG_SZ, REG_VALUE_TYPE, RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW,
+        REG_VALUE_TYPE, RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW,
     };
-    use windows::Win32::System::UpdateAgent::{IUpdateSession, UpdateSession};
+    use windows::Win32::System::UpdateAgent::{
+        IUpdateHistoryEntry, IUpdateHistoryEntryCollection, IUpdateSession, UpdateSession,
+    };
     use windows::core::{PCWSTR, PWSTR};
+
+    use super::update_history::{HistoryEntry, HistoryWindow, history_window, installed_kbs};
 
     const UNINSTALL: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
     const MAX_VALUE_BYTES: u32 = 64 * 1024;
@@ -208,11 +228,8 @@ mod platform {
         if let Some(observation) = registry_string_status(status) {
             return observation;
         }
-        if kind != REG_SZ || bytes == 0 {
-            return Observation::Missing;
-        }
-        if bytes > MAX_VALUE_BYTES || !bytes.is_multiple_of(2) {
-            return Observation::Truncated;
+        if let Some(observation) = unusable_text_value(kind.0, bytes, MAX_VALUE_BYTES) {
+            return observation;
         }
         read_string_value(key, &name, kind, bytes)
     }
@@ -270,52 +287,46 @@ mod platform {
         let total = searcher
             .GetTotalHistoryCount()
             .map_err(|error| com_error(&error))?;
-        if total < 0 {
-            return Ok(Observation::Unparsed);
-        }
-        let retained = usize::try_from(total)
-            .unwrap_or(usize::MAX)
-            .min(MAX_INSTALLED_KBS);
+        let (count, complete) = match history_window(total) {
+            HistoryWindow::Done(observation) => return Ok(observation),
+            HistoryWindow::Query { count, complete } => (count, complete),
+        };
         let history = searcher
-            .QueryHistory(0, i32::try_from(retained).expect("KB bound fits i32"))
+            .QueryHistory(0, count)
             .map_err(|error| com_error(&error))?;
-        collect_history_kbs(
-            &history,
-            retained == usize::try_from(total).unwrap_or(usize::MAX),
-        )
+        collect_history_kbs(&history, complete)
     }
 
     unsafe fn collect_history_kbs(
-        history: &windows::Win32::System::UpdateAgent::IUpdateHistoryEntryCollection,
+        history: &IUpdateHistoryEntryCollection,
         mut complete: bool,
     ) -> Result<Observation<Vec<String>>, PlatformError> {
-        let mut kbs = BTreeSet::new();
+        let mut entries = Vec::new();
         for index in 0..history.Count().map_err(|error| com_error(&error))? {
-            match history.get_Item(index).and_then(|entry| entry.Title()) {
-                Ok(title) => {
-                    if let Some(kb) = kb_from_title(&title.to_string()) {
-                        kbs.insert(kb);
-                    } else {
-                        complete = false;
-                    }
-                }
+            match history
+                .get_Item(index)
+                .and_then(|entry| history_entry(&entry))
+            {
+                Ok(entry) => entries.push(entry),
                 Err(_) => complete = false,
             }
         }
         Ok(if complete {
-            Observation::Present(kbs.into_iter().collect())
+            Observation::Present(installed_kbs(entries))
         } else {
             Observation::Truncated
         })
     }
 
-    fn kb_from_title(title: &str) -> Option<String> {
-        let mut identities = title
-            .split(|character: char| !character.is_ascii_alphanumeric())
-            .filter_map(canonical_kb);
-        let kb = identities.next()?;
-        identities.next().is_none().then_some(kb)
+    unsafe fn history_entry(entry: &IUpdateHistoryEntry) -> windows::core::Result<HistoryEntry> {
+        Ok(HistoryEntry {
+            title: entry.Title()?.to_string(),
+            operation: entry.Operation()?.0,
+            result: entry.ResultCode()?.0,
+            date: entry.Date()?,
+        })
     }
+
     fn wide(value: &str) -> Vec<u16> {
         value.encode_utf16().chain(std::iter::once(0)).collect()
     }
@@ -351,17 +362,46 @@ mod platform {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn expandable_names_are_text_and_other_types_are_not_missing() {
+        use super::{Observation, unusable_text_value};
+        assert_eq!(unusable_text_value(1, 8, 64), None);
+        assert_eq!(unusable_text_value(2, 8, 64), None);
+        assert_eq!(unusable_text_value(4, 4, 64), Some(Observation::Unparsed));
+        assert_eq!(unusable_text_value(1, 0, 64), Some(Observation::Missing));
+        assert_eq!(unusable_text_value(1, 66, 64), Some(Observation::Truncated));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
     fn non_windows_inventory_adapters_are_explicitly_unsupported() {
-        #[cfg(not(windows))]
-        {
-            assert!(matches!(
-                super::audit_software_inventory(),
-                Err(super::PlatformError::UnsupportedPlatform)
-            ));
-            assert!(matches!(
-                super::audit_installed_kbs(),
-                Err(super::PlatformError::UnsupportedPlatform)
-            ));
-        }
+        assert!(matches!(
+            super::audit_software_inventory(),
+            Err(super::PlatformError::UnsupportedPlatform)
+        ));
+        assert!(matches!(
+            super::audit_installed_kbs(),
+            Err(super::PlatformError::UnsupportedPlatform)
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn every_windows_host_lists_installed_software() {
+        let inventory = super::audit_software_inventory().expect("uninstall registry");
+        assert!(
+            inventory
+                .records
+                .iter()
+                .any(|record| matches!(record, super::Observation::Present(_)))
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn update_history_is_readable() {
+        assert!(matches!(
+            super::audit_installed_kbs(),
+            Ok(super::Observation::Present(_))
+        ));
     }
 }

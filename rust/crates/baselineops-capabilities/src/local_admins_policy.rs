@@ -108,7 +108,12 @@ pub fn evaluate_local_admins(
         ));
     }
 
-    let membership = evaluate_members(&observation.members, parameters, &mut findings);
+    let membership = evaluate_members(
+        &observation.members,
+        parameters,
+        observation.enumeration_complete,
+        &mut findings,
+    );
     LocalAdminsAudit {
         observation,
         missing_allowed_sids: membership.missing_allowed,
@@ -128,6 +133,7 @@ struct MembershipEvaluation {
 fn evaluate_members(
     observation: &Observation<Vec<LocalAdministratorMember>>,
     parameters: &LocalAdminsParameters,
+    enumeration_complete: bool,
     findings: &mut Vec<PolicyFinding>,
 ) -> MembershipEvaluation {
     let Observation::Present(members) = observation else {
@@ -139,7 +145,12 @@ fn evaluate_members(
     evidence.observed.dedup();
     evidence.protected_builtin.sort_unstable();
     evidence.protected_builtin.dedup();
-    compare_allow_list(evidence, parameters, findings)
+    // A member that was not listed or identified may be the allowed one.
+    let all_seen = enumeration_complete
+        && members
+            .iter()
+            .all(|member| matches!(member.sid, Observation::Present(_)));
+    compare_allow_list(evidence, parameters, all_seen, findings)
 }
 
 #[derive(Default)]
@@ -185,6 +196,7 @@ fn collect_member_sid(
 fn compare_allow_list(
     evidence: MemberEvidence,
     parameters: &LocalAdminsParameters,
+    all_seen: bool,
     findings: &mut Vec<PolicyFinding>,
 ) -> MembershipEvaluation {
     if parameters.allowed_sids.is_empty() {
@@ -203,7 +215,7 @@ fn compare_allow_list(
     allowed.sort_unstable();
     let missing_allowed = allowed
         .iter()
-        .filter(|sid| evidence.observed.binary_search(sid).is_err())
+        .filter(|sid| all_seen && evidence.observed.binary_search(sid).is_err())
         .cloned()
         .collect::<Vec<_>>();
     let unexpected = evidence
@@ -250,7 +262,11 @@ fn is_canonical_sid(value: &str) -> bool {
     }
     let mut count = 0_usize;
     for part in parts {
-        if part.is_empty() || part.parse::<u32>().is_err() {
+        // Windows prints no sign and no leading zero, so other spellings never match.
+        if part
+            .parse::<u32>()
+            .map_or(true, |number| number.to_string() != part)
+        {
             return false;
         }
         count += 1;
@@ -343,6 +359,31 @@ mod tests {
             .validate()
             .is_ok()
         );
+    }
+
+    #[test]
+    fn allow_list_entries_need_canonical_digits() {
+        for sid in ["S-1-05-32-544", "S-1-5-+32-544"] {
+            let parameters = LocalAdminsParameters {
+                allowed_sids: vec![sid.into()],
+            };
+            assert!(parameters.validate().is_err(), "{sid}");
+        }
+    }
+
+    #[test]
+    fn a_truncated_listing_reports_no_missing_member() {
+        let mut partial = observation(Observation::Present(vec![member("S-1-5-21-1-2-3-500")]));
+        partial.enumeration_complete = false;
+        let audit = evaluate_local_admins(
+            partial,
+            &LocalAdminsParameters {
+                allowed_sids: vec!["S-1-5-21-1-2-3-1001".into()],
+            },
+        );
+        assert!(audit.missing_allowed_sids.is_empty());
+        assert_eq!(audit.findings[0].code, "LOCALADM-EnumerationIncomplete");
+        assert_eq!(audit.findings.len(), 1);
     }
 
     #[test]

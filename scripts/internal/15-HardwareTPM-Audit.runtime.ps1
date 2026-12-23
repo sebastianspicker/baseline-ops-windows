@@ -9,11 +9,7 @@
 function Initialize-HardwareAudit {
   param($RunState)
   $RunState.isAdmin = Test-IsAdmin
-  $RunState.eventSourceOk = $true
-  if (-not (Ensure-EventSource -Source $RunState.EventSource -LogName $RunState.EventLogName)) {
-    $RunState.eventSourceOk = $false
-    Write-Warning "EventSource could not be registered. EventLog tracing will be unavailable."
-  }
+  $RunState.eventSourceOk = Ensure-EventSource -Source $RunState.EventSource -LogName $RunState.EventLogName -Mode $Mode -WhatIf:$WhatIfPreference
 
   $RunState.drifts = New-Object System.Collections.Generic.List[string]
   $RunState.notes = New-Object System.Collections.Generic.List[string]
@@ -89,7 +85,8 @@ function Write-HardwareHealthEvent {
     $level = 'Warning'
   }
 
-  $RunState.eventWriteSucceeded = Write-HealthEvent -Id $eventId -Message $msg -Level $level -Source $RunState.EventSource -LogName $RunState.EventLogName
+  if (-not $RunState.eventSourceOk) { return }
+  $RunState.eventWriteSucceeded = Write-HealthEvent -Id $eventId -Message $msg -Level $level -Source $RunState.EventSource -LogName $RunState.EventLogName -PassThru
   if ($RunState.eventWriteSucceeded -eq $false) {
     Add-ListItem -List ([ref]$RunState.notes) -Text 'Required event log write failed.'
   }
@@ -138,7 +135,6 @@ function Invoke-HardwareAudit {
     Write-HardwareBootSummary -RunState $RunState
     Write-HardwareDriftSummary -RunState $RunState
     Write-HardwareNotesSummary -RunState $RunState
-    [pscustomobject]$RunState.proof
   }
   catch {
     $errMsg = "Hardware/TPM-Audit failed: " + $_.Exception.Message

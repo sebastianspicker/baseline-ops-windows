@@ -7,8 +7,12 @@ Audit/drift sensor for selected "Security Options"-adjacent settings via registr
 .DESCRIPTION
 - Always runs built-in baseline checks (LmCompatibilityLevel, EnableLUA).
 - Optionally loads desired state from JSON (path or inline JSON), compares, and can remediate drift.
+- A value of another registry type than the desired one is drift. A value that cannot be read is reported and never written.
+- Every write is confirmed on its own and read back; the old values are written next to -ExportPath or -OutputPath as
+  *.previous-values-<time>.json before the first change and are part of the result.
 - Remediate writes only to an allowlist of HKLM Security Options keys and never to values that load code (see DesiredJson); anything else is reported, never written.
-- If DesiredJson is missing/unreadable/invalid, continues with baseline checks only.
+- A DesiredJson that is given but missing, unreadable, invalid or holds a malformed entry ends the run with FAIL; nothing
+  is written. Without DesiredJson only the baseline checks run.
 - Pipeline output: exactly one structured object (safe for Export-Csv / ConvertTo-Json / Where-Object).
 - Console output: formatted, colorized summary via Write-UiLine / Write-Information only.
 
@@ -37,7 +41,7 @@ Disable colorized console output.
 
 
 .PARAMETER ConfigPath
-  Path to JSON configuration file.
+  The same file as DesiredJson when that is not given. Two different values are refused.
 
 .PARAMETER OutputFormat
   Output format: Console, Json, Csv, or None.
@@ -90,6 +94,7 @@ Import-Module (Join-Path $script:LibPath 'Common.psm1') -Force -DisableNameCheck
 Import-Module (Join-Path $script:LibPath 'Output.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'Console.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'Results.psm1') -Force
+Import-Module (Join-Path $script:LibPath 'Validation.psm1') -Force
 Import-Module (Join-Path $script:LibPath Serialization.psm1) -Force
 
 
@@ -120,6 +125,8 @@ if (-not $RunState.isWindowsHost) {
   exit (Get-V2ExitCode -Result $unsupportedResult)
 }
 
+. (Join-Path $PSScriptRoot 'internal/38-SecurityOptions-Drift.baseline.ps1')
+
 # -------------------------
 # Script-scope state (avoid null method calls under StrictMode)
 # -------------------------
@@ -130,6 +137,8 @@ $script:NoColor       = [bool]$NoColor
 $script:Findings      = Get-FindingsList
 $script:CurrentValues = New-Object System.Collections.Generic.List[object]
 $script:Drift         = New-Object System.Collections.Generic.List[object]
+$script:Previous      = New-Object System.Collections.Generic.List[object]
+$script:PreviousStamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 }
 . Initialize-SecurityOptionsCollections
 
@@ -150,17 +159,27 @@ function Format-Value {
 # Core helpers
 # -------------------------
 
+# $null when the key or the value does not exist; throws when the registry refuses the read.
 function Get-Reg {
   param(
     [Parameter(Mandatory)][string]$Path,
     [Parameter(Mandatory)][string]$Name
   )
 
-  try {
-    (Get-ItemProperty -LiteralPath $Path -Name $Name -ErrorAction Stop).$Name
-  } catch {
-    return $null
+  try { $item = Get-Item -LiteralPath $Path -ErrorAction Stop }
+  catch {
+    if ([string]$_.CategoryInfo.Category -eq 'ObjectNotFound') { return $null }
+    throw
   }
+  if (@($item.GetValueNames()) -notcontains $Name) { return $null }
+  # With variables as they are stored: that is what is compared, written and kept as the old value.
+  return , $item.GetValue($Name, $null, 'DoNotExpandEnvironmentNames')
+}
+
+function Get-RegKind {
+  param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Name)
+  try { return [string](Get-Item -LiteralPath $Path -ErrorAction Stop).GetValueKind($Name) }
+  catch { return $null }
 }
 
 function Ensure-RegKey {
@@ -180,31 +199,41 @@ function Normalize-RegistryType {
   return $null
 }
 function ConvertFrom-HexBytes {
-  param([Parameter(Mandatory)][object]$Value)
-  if ($Value -is [byte[]]) { return $Value }
+  param([Parameter(Mandatory)][AllowEmptyString()][AllowEmptyCollection()][object]$Value)
+  if ($Value -is [byte[]]) { return , $Value }
   $text = (([string]$Value) -replace '^0x','') -replace '[-\s]',''
-  if ($text.Length -eq 0) { return [byte[]]@() }
+  if ($text.Length -eq 0) { return , [byte[]]@() }
   if (($text.Length % 2) -ne 0) { throw "Binary value has odd hex length: '$Value'." }
   $bytes = New-Object byte[] ($text.Length / 2)
   for ($index = 0; $index -lt $bytes.Length; $index++) { $bytes[$index] = [Convert]::ToByte($text.Substring($index * 2, 2), 16) }
-  return $bytes
+  return , $bytes
+}
+
+# [int]'' and [int]$false are 0, so an empty or wrong value would turn into the weakest setting.
+function ConvertTo-RegistryNumber {
+  param([Parameter(Mandatory)][AllowEmptyString()][AllowEmptyCollection()][object]$Value, [switch]$Long)
+
+  $isWhole = $Value -is [int] -or $Value -is [long] -or ($Value -is [string] -and $Value -match '^\s*(-?\d+|0x[0-9a-fA-F]+)\s*$')
+  if (-not $isWhole) { throw "'$Value' is not a whole number." }
+  if ($Long) { return [long]$Value }
+  return [int]$Value
 }
 
 function Normalize-ValueForType {
   param(
     [Parameter(Mandatory)][string]$Type,
-    [Parameter(Mandatory)][object]$Value
+    [Parameter(Mandatory)][AllowEmptyString()][AllowEmptyCollection()][object]$Value
   )
 
   switch ($Type) {
-    'DWord' { return [int]$Value }
-    'QWord' { return [long]$Value }
+    'DWord' { return (ConvertTo-RegistryNumber -Value $Value) }
+    'QWord' { return (ConvertTo-RegistryNumber -Value $Value -Long) }
     'MultiString' {
-      if ($Value -is [System.Array]) { return [string[]]$Value }
-      return [string[]]@([string]$Value)
+      if ($Value -is [System.Array]) { return , [string[]]$Value }
+      return , [string[]]@([string]$Value)
     }
     'Binary' {
-      return (ConvertFrom-HexBytes -Value $Value)
+      return , (ConvertFrom-HexBytes -Value $Value)
     }
     default { return $Value }
   }
@@ -216,20 +245,38 @@ function Convert-ToDesiredObjectSafe {
   if ([string]::IsNullOrWhiteSpace($InputValue)) { return $null }
 
   try {
-    if (Test-Path -LiteralPath $InputValue) {
-      $sanitized = Sanitize-Path -Path $InputValue -MustExist
-      if ($sanitized) {
-        $raw = Get-BoundedUtf8FileContent -Path $sanitized -MaximumBytes 1048576
-        return ($raw | ConvertFrom-Json)
-      }
+    $text = $InputValue
+    if (-not $InputValue.TrimStart().StartsWith('{')) {
+      $file = Sanitize-Path -Path $InputValue -MustExist
+      if (-not $file) { throw 'The file was not found (inline JSON must start with "{").' }
+      $text = Get-BoundedUtf8FileContent -Path $file -MaximumBytes 1048576
     }
-
-    return ($InputValue | ConvertFrom-Json)
+    $desired = $text | ConvertFrom-Json
+    if ($desired -isnot [System.Management.Automation.PSCustomObject] -or @($desired.PSObject.Properties).Count -eq 0) {
+      throw 'The top level must be a JSON object that names registry paths.'
+    }
+    return $desired
   } catch {
-    $hint = if (Test-Path -LiteralPath $InputValue) { ' (file read failed or invalid JSON)' } else { ' (path not found; then tried as inline JSON and parse failed)' }
-    Add-Finding -FindingList $script:Findings -Code 'SECOPT-DesiredLoadFailed' -Severity 'Medium' -Message ("Desired JSON could not be loaded/parsed{0}; continuing with baseline checks only. Error: {1}" -f $hint, $_.Exception.Message) -TimestampLocal
+    Add-Finding -FindingList $script:Findings -Code 'SECOPT-DesiredLoadFailed' -Severity 'High' -Message ("Desired JSON could not be loaded; nothing was compared or changed. Error: {0}" -f $_.Exception.Message) -TimestampLocal
     return $null
   }
+}
+
+# -DesiredJson, else -ConfigPath. Two different values are a conflict.
+function Resolve-SecurityOptionsDesiredSource {
+  param([string]$Desired, [string]$Config)
+  if ([string]::IsNullOrWhiteSpace($Desired)) { return $Config }
+  if (-not [string]::IsNullOrWhiteSpace($Config) -and $Config -ne $Desired) {
+    Add-Finding -FindingList $script:Findings -Code 'SECOPT-ConfigConflict' -Severity 'High' -Message 'DesiredJson and ConfigPath name different desired states; nothing was compared or changed.' -TimestampLocal
+    return $null
+  }
+  return $Desired
+}
+
+# Input that cannot be used blocks every write and fails the run.
+function Test-SecurityOptionsUnusable {
+  $codes = 'SECOPT-DesiredLoadFailed', 'SECOPT-ConfigConflict', 'SECOPT-DesiredMalformed', 'SECOPT-DesiredBadType', 'SECOPT-DesiredValueInvalid'
+  return [bool](@($script:Findings | Where-Object { $codes -contains $_.Code }).Count)
 }
 
 function Set-Reg {
@@ -240,7 +287,7 @@ function Set-Reg {
     [Parameter(Mandatory)]
     [ValidateSet('String','ExpandString','MultiString','Binary','DWord','QWord','Unknown')]
     [string]$Type,
-    [Parameter(Mandatory)][object]$Value
+    [Parameter(Mandatory)][AllowEmptyString()][AllowEmptyCollection()][object]$Value
   )
 
   Ensure-RegKey -Path $Path
@@ -258,20 +305,18 @@ function Compare-OrderedArray {
 function Compare-Value {
   param(
     [Parameter(Mandatory)][string]$Type,
-    [Parameter(Mandatory)][object]$Current,
-    [Parameter(Mandatory)][object]$Desired
+    [Parameter(Mandatory)][AllowNull()][AllowEmptyString()][AllowEmptyCollection()][object]$Current,
+    [Parameter(Mandatory)][AllowNull()][AllowEmptyString()][AllowEmptyCollection()][object]$Desired
   )
 
   if ($Type -eq 'Binary') {
-    $c = if ($null -eq $Current) { [byte[]]@() } else { [byte[]]$Current }
-    $d = if ($null -eq $Desired) { [byte[]]@() } else { [byte[]]$Desired }
-    return (Compare-OrderedArray -Current $c -Desired $d)
+    if ($null -eq $Current) { return $false }
+    return (Compare-OrderedArray -Current @([byte[]]$Current) -Desired @([byte[]]$Desired))
   }
 
   if ($Type -eq 'MultiString') {
-    $c = if ($null -eq $Current) { @() } else { [string[]]$Current }
-    $d = if ($null -eq $Desired) { @() } else { [string[]]$Desired }
-    return (Compare-OrderedArray -Current $c -Desired $d)
+    if ($null -eq $Current) { return $false }
+    return (Compare-OrderedArray -Current @([string[]]$Current) -Desired @([string[]]$Desired))
   }
 
   return ($Current -eq $Desired)
@@ -285,53 +330,17 @@ function Invoke-Capability38MainPhase01 {
   param([hashtable]$RunState)
   Require-Admin
 
-  # -------------------------
   # Built-in baseline checks (always)
-  # -------------------------
-
-  $lmPath = 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa'
-  $lmName = 'LmCompatibilityLevel'
-  $lmVal  = Get-Reg -Path $lmPath -Name $lmName
-
-  $uacPath = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
-  $uacName = 'EnableLUA'
-  $uacVal  = Get-Reg -Path $uacPath -Name $uacName
-
-  $script:CurrentValues.Add([pscustomobject]@{
-    Path       = $lmPath
-    Name       = $lmName
-    Value      = $lmVal
-    SourceHint = 'LAN Manager auth level'
-  }) | Out-Null
-
-  $script:CurrentValues.Add([pscustomobject]@{
-    Path       = $uacPath
-    Name       = $uacName
-    Value      = $uacVal
-    SourceHint = 'UAC master switch'
-  }) | Out-Null
-
-  if ($null -eq $lmVal) {
-    Add-Finding -FindingList $script:Findings -Code 'SECOPT-LmCompatibilityMissing' -Severity 'Info' -Message 'LmCompatibilityLevel is not set (policy/default may still apply).' -TimestampLocal
-  } else {
-    $lmValInt = [int]$lmVal
-    if ($lmValInt -lt 3) {
-      Add-Finding -FindingList $script:Findings -Code 'SECOPT-LmCompatibilityWeak' -Severity 'High' -Message ("LmCompatibilityLevel={0} is low (legacy/NTLM risk)." -f $lmValInt) -Extra @{ Level = $lmValInt } -TimestampLocal
-    }
-  }
-
-  if ($null -eq $uacVal) {
-    Add-Finding -FindingList $script:Findings -Code 'SECOPT-UACMissing' -Severity 'Info' -Message 'EnableLUA is not set (policy/default may still apply).' -TimestampLocal
-  } elseif ([int]$uacVal -eq 0) {
-    Add-Finding -FindingList $script:Findings -Code 'SECOPT-UACDisabled' -Severity 'High' -Message 'EnableLUA=0 indicates UAC is disabled; changes may require reboot/logoff.' -TimestampLocal
-  }
+  Test-SecurityOptionsLmLevel
+  Test-SecurityOptionsUac
 
   # -------------------------
   # Desired compare / remediate (optional)
   # -------------------------
 
   $RunState.desiredLoaded = $false
-  $desired = Convert-ToDesiredObjectSafe -Input $DesiredJson
+  $RunState.desiredSource = Resolve-SecurityOptionsDesiredSource -Desired $DesiredJson -Config $ConfigPath
+  $desired = Convert-ToDesiredObjectSafe -InputValue $RunState.desiredSource
   if ($null -ne $desired) { $RunState.desiredLoaded = $true }
 }
 function Invoke-Capability38MainPhase02 {
@@ -340,27 +349,33 @@ function Invoke-Capability38MainPhase02 {
     Add-SecurityOptionsUnavailableDesiredFinding
     return
   }
-  foreach ($pathProperty in $desired.PSObject.Properties) {
-    Invoke-SecurityOptionsDesiredPath -PathProperty $pathProperty
-  }
+  # Every entry is validated before the first value is compared, so a malformed one blocks all writes.
+  $targets = @(foreach ($pathProperty in $desired.PSObject.Properties) { Get-SecurityOptionsDesiredTarget -PathProperty $pathProperty })
+  foreach ($entry in $targets) { Invoke-SecurityOptionsDesiredValue -Path $entry.Path -Target $entry.Target }
+  if (@($script:Drift | Where-Object { $_.Remediated }).Count -gt 0) { Set-SecurityOptionsBaselineResolved }
 }
 function Add-SecurityOptionsUnavailableDesiredFinding {
-  if ([string]::IsNullOrWhiteSpace($DesiredJson)) {
+  if ([string]::IsNullOrWhiteSpace($DesiredJson) -and [string]::IsNullOrWhiteSpace($ConfigPath)) {
     Add-Finding -FindingList $script:Findings -Code 'SECOPT-DesiredNotProvided' -Severity 'Info' -Message 'No DesiredJson provided; running baseline checks only.' -TimestampLocal
   } else {
     Add-Finding -FindingList $script:Findings -Code 'SECOPT-DesiredSkipped' -Severity 'Low' -Message 'Desired compare/remediation skipped because desired state is not available.' -TimestampLocal
   }
 }
-function Invoke-SecurityOptionsDesiredPath {
+function Get-SecurityOptionsDesiredTarget {
   param($PathProperty)
   $path = [string]$PathProperty.Name
   $values = $PathProperty.Value
-  if (-not $values -or -not $values.PSObject -or $values.PSObject.Properties.Count -eq 0) {
+  if ($values -isnot [System.Management.Automation.PSCustomObject]) {
+    Add-Finding -FindingList $script:Findings -Code 'SECOPT-DesiredMalformed' -Severity 'Medium' -Message ("Desired JSON malformed at {0} (expected an object that names the values)." -f $path) -TimestampLocal
+    return
+  }
+  if (@($values.PSObject.Properties).Count -eq 0) {
     Add-Finding -FindingList $script:Findings -Code 'SECOPT-DesiredEmptyPath' -Severity 'Low' -Message ("Desired JSON has no values under path: {0}" -f $path) -TimestampLocal
     return
   }
   foreach ($valueProperty in $values.PSObject.Properties) {
-    Invoke-SecurityOptionsDesiredValue -Path $path -ValueProperty $valueProperty
+    $target = Resolve-SecurityOptionsDesiredValue -Path $path -ValueProperty $valueProperty
+    if ($null -ne $target) { [pscustomobject]@{ Path = $path; Target = $target } }
   }
 }
 function Resolve-SecurityOptionsDesiredValue {
@@ -399,24 +414,33 @@ function Get-NormalizedSecurityOptionCurrentValue {
     return $Value
   }
 }
+function Test-SecurityOptionsDrift {
+  param([string]$Path, $Target, [AllowNull()]$Value, [AllowNull()][string]$Kind)
+  if ($Kind -and $Kind -ne $Target.Type) { return $true }
+  $normalized = Get-NormalizedSecurityOptionCurrentValue -Path $Path -Name $Target.Name -Type $Target.Type -Value $Value
+  return -not (Compare-Value -Type $Target.Type -Current $normalized -Desired $Target.Value)
+}
 function Invoke-SecurityOptionsDesiredValue {
-  param([string]$Path, $ValueProperty)
-  $target = Resolve-SecurityOptionsDesiredValue -Path $Path -ValueProperty $ValueProperty
-  if ($null -eq $target) { return }
-  $have = Get-Reg -Path $Path -Name $target.Name
-  $haveNorm = Get-NormalizedSecurityOptionCurrentValue -Path $Path -Name $target.Name -Type $target.Type -Value $have
-  $isDrift = -not (Compare-Value -Type $target.Type -Current $haveNorm -Desired $target.Value)
+  param([string]$Path, $Target)
+  try {
+    $have = Get-Reg -Path $Path -Name $Target.Name
+    $kind = Get-RegKind -Path $Path -Name $Target.Name
+  } catch {
+    Add-Finding -FindingList $script:Findings -Code 'SECOPT-ReadFailed' -Severity 'Medium' -Message ("{0}\{1} could not be checked: {2}" -f $Path, $Target.Name, $_.Exception.Message) -TimestampLocal
+    return
+  }
   $row = [pscustomobject]@{
     Path = $Path
-    Name = $target.Name
-    Type = $target.Type
-    Desired = $target.Value
+    Name = $Target.Name
+    Type = $Target.Type
+    Desired = $Target.Value
     Current = $have
-    Drift = $isDrift
+    CurrentType = $kind
+    Drift = Test-SecurityOptionsDrift -Path $Path -Target $Target -Value $have -Kind $kind
     Remediated = $false
     RemediateError = $null
   }
-  if ($isDrift) { Set-SecurityOptionDrift -Row $row }
+  if ($row.Drift) { Set-SecurityOptionDrift -Row $row }
   $script:Drift.Add($row) | Out-Null
 }
 function Get-SecurityOptionsAllowedKey {
@@ -444,24 +468,48 @@ function Test-SecurityOptionsRemediationPathAllowed {
   $codeLoadingNames = @('ServiceDll', 'ServiceMain', 'ImagePath', 'Userinit', 'Shell', 'Taskman', 'AppSetup', 'VmApplet', 'GinaDLL',
     'System', 'UIHost', 'BootExecute', 'BootExecuteNoPnpSync', 'SetupExecute', 'Execute', 'PlatformExecute', 'S0InitialCommand',
     'PendingFileRenameOperations', 'PendingFileRenameOperations2', 'ExcludeFromKnownDlls', 'Authentication Packages',
-    'Security Packages', 'Notification Packages', 'AppInit_DLLs', 'LoadAppInit_DLLs', 'Debugger', 'DllName')
+    'Security Packages', 'Notification Packages', 'AppInit_DLLs', 'LoadAppInit_DLLs', 'Debugger', 'DllName',
+    'ShellInfrastructure', 'ShellAppRuntime', 'mpnotify', 'BootShell')
   if ($codeLoadingNames -contains $Name -or $Name -match '^Auth\d+$') { return $false }
   return [bool](@($AllowedKey | Where-Object { $_ -ieq $Path }).Count)
 }
 function Set-SecurityOptionDrift {
   param($Row)
   Add-Finding -FindingList $script:Findings -Code 'SECOPT-Drift' -Severity 'Medium' -Message ("Drift detected: {0}\{1} Current='{2}' Desired='{3}' (Type={4})." -f $Row.Path, $Row.Name, $Row.Current, $Row.Desired, $Row.Type) -Extra @{ Path = $Row.Path; Name = $Row.Name; Current = $Row.Current; Desired = $Row.Desired; Type = $Row.Type } -TimestampLocal
-  if ($Mode -ne 'Remediate') { return }
+  if ($Mode -ne 'Remediate' -or (Test-SecurityOptionsUnusable)) { return }
   if (-not (Test-SecurityOptionsRemediationPathAllowed -Path $Row.Path -Name $Row.Name -AllowedKey (Get-SecurityOptionsAllowedKey))) {
     $Row.RemediateError = 'Path or value is outside the Security Options remediation allowlist.'
     Add-Finding -FindingList $script:Findings -Code 'SECOPT-PathNotAllowed' -Severity 'High' -Message ("Remediation of {0}\{1} refused: remediation is limited to allowlisted Security Options keys and never writes values that load code." -f $Row.Path, $Row.Name) -TimestampLocal
     return
   }
-  if (-not $script:__EntryCmdlet.ShouldProcess("$($Row.Path)\$($Row.Name)", "Set to '$($Row.Desired)' ($($Row.Type))")) { return }
+  Write-SecurityOptionValue -Row $Row -Finding $script:Findings[$script:Findings.Count - 1]
+}
+function Get-SecurityOptionsActionText {
+  param($Row)
+  $was = if ($null -eq $Row.Current) { 'not set' } else { "'$($Row.Current)'" }
+  $text = "Set to '$($Row.Desired)' ($($Row.Type)), was $was"
+  if ($Row.Name -in 'RunAsPPL', 'RunAsPPLBoot', 'LsaCfgFlags' -and "$($Row.Desired)" -eq '1') { $text += ' (with UEFI lock: cannot be undone through the registry)' }
+  return $text
+}
+# The old values are written next to the evidence before each change, so a failure midway leaves a record.
+function Save-SecurityOptionsPreviousValue {
+  param($Row)
+  $script:Previous.Add([pscustomobject]@{ Path = $Row.Path; Name = $Row.Name; Type = $Row.CurrentType; Previous = $Row.Current; New = $Row.Desired })
+  $evidence = if ($ExportPath) { $ExportPath } else { $OutputPath }
+  if (-not $evidence) { return }
+  try { Save-Json -InputObject $script:Previous.ToArray() -Path ('{0}.previous-values-{1}.json' -f $evidence, $script:PreviousStamp) }
+  catch { Add-Finding -FindingList $script:Findings -Code 'SECOPT-PreviousValuesNotSaved' -Severity 'Low' -Message "The previous values are only in this result: $($_.Exception.Message)" -TimestampLocal }
+}
+function Write-SecurityOptionValue {
+  param($Row, $Finding)
+  if (-not $script:__EntryCmdlet.ShouldProcess("$($Row.Path)\$($Row.Name)", (Get-SecurityOptionsActionText -Row $Row))) { return }
+  Save-SecurityOptionsPreviousValue -Row $Row
   try {
     Set-Reg -Path $Row.Path -Name $Row.Name -Type $Row.Type -Value $Row.Desired
+    $now = Get-Reg -Path $Row.Path -Name $Row.Name
+    if (Test-SecurityOptionsDrift -Path $Row.Path -Target ([pscustomobject]@{ Name = $Row.Name; Type = $Row.Type; Value = $Row.Desired }) -Value $now -Kind (Get-RegKind -Path $Row.Path -Name $Row.Name)) { throw 'The value read back differs.' }
     $Row.Remediated = $true
-    $script:Findings[$script:Findings.Count - 1] | Add-Member -NotePropertyName Resolved -NotePropertyValue $true -Force
+    $Finding | Add-Member -NotePropertyName Resolved -NotePropertyValue $true -Force
   } catch {
     $Row.RemediateError = $_.Exception.Message
     Add-Finding -FindingList $script:Findings -Code 'SECOPT-RemediateFailed' -Severity 'High' -Message ("Remediation failed at {0}\{1}: {2}" -f $Row.Path, $Row.Name, $_.Exception.Message) -TimestampLocal
@@ -478,21 +526,11 @@ function Invoke-Capability38MainPhase03 {
     Timestamp     = (Get-Date)
   }
 
-  if ($ExportPath) {
-    $dir = Split-Path -Path $ExportPath -Parent
-    if ($dir -and -not (Test-Path -LiteralPath $dir)) {
-      New-Item -Path $dir -ItemType Directory -Force | Out-Null
-    }
-
-    $base   = [IO.Path]::GetFileNameWithoutExtension($ExportPath)
-    $folder = Split-Path -Path $ExportPath -Parent
-    if (-not $folder) { $folder = (Get-Location).Path }
-
-    $summary              | Export-Csv -Path (Join-Path $folder ($base + "_summary.csv"))   -NoTypeInformation -Encoding UTF8
-    $script:Findings      | Export-Csv -Path (Join-Path $folder ($base + "_findings.csv"))  -NoTypeInformation -Encoding UTF8
-    $script:CurrentValues | Export-Csv -Path (Join-Path $folder ($base + "_current.csv"))   -NoTypeInformation -Encoding UTF8
-    $script:Drift         | Export-Csv -Path (Join-Path $folder ($base + "_drift.csv"))     -NoTypeInformation -Encoding UTF8
-  }
+  if ($ExportPath) { Invoke-ReportExport -FindingList $script:Findings -Summary $summary -Export { Export-SecurityOptionsCsv -Summary $summary -Path $ExportPath } }
+}
+function Export-SecurityOptionsCsv {
+  param($Summary, [string]$Path)
+  Save-CsvSet -Path $Path -Table @{ summary = @($Summary); findings = $script:Findings.ToArray(); current = $script:CurrentValues.ToArray(); drift = $script:Drift.ToArray() }
 }
 function Invoke-Capability38MainPhase04Step01 {
   param([hashtable]$RunState)
@@ -556,10 +594,11 @@ function Invoke-Capability38Main {
 
 # V2 output contract
 function Get-Capability38ResultToken {
-  return (Get-OpenFindingResultToken -Findings $script:Findings -Strict:$Strict -Failed:(@($script:Drift | Where-Object { $_.RemediateError }).Count -gt 0))
+  $failed = (Test-SecurityOptionsUnusable) -or @($script:Drift | Where-Object { $_.RemediateError }).Count -gt 0
+  return (Get-OpenFindingResultToken -Findings $script:Findings -Strict:$Strict -Failed:$failed)
 }
 $resultToken = Get-Capability38ResultToken
-$v2Result = Get-V2ResultObject -ScriptName '38-SecurityOptions-Drift.ps1' -Mode $Mode -Result $resultToken -Findings (ConvertTo-ObjectArray -InputObject $script:Findings) -Summary $summary -Metadata @{ CurrentValues = [object[]]$script:CurrentValues; Drift = [object[]]$script:Drift; DesiredLoaded = $RunState.desiredLoaded }
+$v2Result = Get-V2ResultObject -ScriptName '38-SecurityOptions-Drift.ps1' -Mode $Mode -Result $resultToken -Findings (ConvertTo-ObjectArray -InputObject $script:Findings) -Summary $summary -Metadata @{ CurrentValues = [object[]]$script:CurrentValues; Drift = [object[]]$script:Drift; DesiredLoaded = $RunState.desiredLoaded; PreviousValues = [object[]]$script:Previous }
 Write-ResultObject -ResultObject $v2Result -OutputFormat $OutputFormat -OutputPath $OutputPath
 if ($PassThru) { $v2Result }
 exit (Get-V2ExitCode -Result $resultToken)

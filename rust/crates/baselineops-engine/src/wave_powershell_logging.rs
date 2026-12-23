@@ -2,7 +2,7 @@
 
 use baselineops_capabilities::{
     CapabilityDescriptor, CapabilityExecutor, CapabilityOutcome, CapabilityRequest, Operation,
-    PowerShellLoggingParameters, build_powershell_logging_plan,
+    PowerShellLoggingParameters, build_powershell_logging_plan, evaluate_powershell_logging,
     resolve_powershell_logging_desired_state,
 };
 use baselineops_windows::{PlatformError, observe_powershell_logging};
@@ -41,22 +41,28 @@ fn execute(request: CapabilityRequest<'_>) -> Result<serde_json::Value, Platform
             PlatformError::TrustFailure(format!("invalid PowerShell logging parameters: {error}"))
         })?;
     match request.operation {
-        Operation::Audit => to_json(observe_powershell_logging(parameters.include_hkcu)?),
-        Operation::Plan => {
-            let desired = resolve_powershell_logging_desired_state(&parameters)
-                .map_err(PlatformError::TrustFailure)?;
-            let observation = observe_powershell_logging(parameters.include_hkcu)?;
-            let plan = build_powershell_logging_plan(observation, desired)
-                .map_err(PlatformError::TrustFailure)?;
-            to_json(plan)
-        }
-        Operation::Apply => {
-            let _ = parameters;
-            Err(PlatformError::TrustFailure(
-                "PowerShell logging Apply requires a verified-plan executor and is not reachable through raw capability requests".into(),
-            ))
-        }
+        Operation::Audit => audit(&parameters),
+        Operation::Plan => plan(&parameters),
+        Operation::Apply => Err(PlatformError::TrustFailure(
+            "PowerShell logging Apply requires a verified-plan executor and is not reachable through raw capability requests".into(),
+        )),
     }
+}
+
+fn audit(parameters: &PowerShellLoggingParameters) -> Result<serde_json::Value, PlatformError> {
+    let desired = resolve_powershell_logging_desired_state(parameters)
+        .map_err(PlatformError::TrustFailure)?;
+    let observation = observe_powershell_logging(parameters.include_hkcu)?;
+    to_json(evaluate_powershell_logging(observation, &desired))
+}
+
+fn plan(parameters: &PowerShellLoggingParameters) -> Result<serde_json::Value, PlatformError> {
+    let desired = resolve_powershell_logging_desired_state(parameters)
+        .map_err(PlatformError::TrustFailure)?;
+    let observation = observe_powershell_logging(parameters.include_hkcu)?;
+    let plan =
+        build_powershell_logging_plan(observation, desired).map_err(PlatformError::TrustFailure)?;
+    to_json(plan)
 }
 
 fn to_json(value: impl serde::Serialize) -> Result<serde_json::Value, PlatformError> {

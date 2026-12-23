@@ -5,6 +5,7 @@ mod apply_authority;
 mod approval;
 #[cfg(test)]
 mod boundary_io_bench;
+mod cancellation;
 mod committed_result;
 mod evidence;
 mod installed_package;
@@ -16,7 +17,7 @@ mod package;
 mod planner;
 mod registry_deriver;
 mod reporting;
-mod scheduler;
+mod result_bounds;
 mod support_bundle_parser;
 mod wave_advanced_audit;
 mod wave_application_control;
@@ -54,6 +55,7 @@ pub use apply_authority::{
     prepare_worker_apply, reobserve_profile,
 };
 pub use approval::{ApprovalError, VerifiedPlan};
+pub use cancellation::CancellationToken;
 pub use committed_result::{
     CommittedResultError, CommittedWorkerResult, read_committed_worker_result,
 };
@@ -79,11 +81,7 @@ pub use package::{
 };
 pub use planner::{PlanBuildContext, PlanningError, TrustedActionDeriver, WorkerPlan, build_plan};
 pub use registry_deriver::RegistryActionDeriver;
-pub use reporting::{AggregateReport, ReportError, aggregate, validate_result_consistency};
-pub use scheduler::{
-    ActionExecution, ActionRunner, CancellationToken, ExecutionPolicy, ExecutionSummary,
-    SchedulerError, execute_verified_plan,
-};
+pub use reporting::{AggregateReport, ReportError, aggregate, worse_status};
 pub use support_bundle_parser::{SupportBundleParserExecutor, parse_support_bundle};
 pub use wave_advanced_audit::WaveAdvancedAuditWindowsExecutor;
 pub use wave_application_control::WaveApplicationControlWindowsExecutor;

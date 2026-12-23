@@ -9,9 +9,9 @@
   "summary": {
     "legacy_capabilities_expected": 52,
     "registry_descriptors": 52,
-    "native_code_complete": 48,
+    "native_code_complete": 44,
     "native_implemented": 0,
-    "in_development": 4,
+    "in_development": 8,
     "legacy_only": 0
   },
   "entries": [
@@ -41,7 +41,7 @@
       "id": "v3.laps.hygiene",
       "script": "02-LAPS-Hygiene.ps1",
       "status": "code_complete",
-      "evidence": "typed native observer, evaluator, and semantic planner registered; oracle fixture v3.laps.hygiene.neutral is bound to the v2 source digest; production Apply evidence remains open",
+      "evidence": "typed native observer and evaluator registered, without a Plan; oracle fixture v3.laps.hygiene.neutral is bound to the v2 source digest; production Apply evidence remains open",
       "oracle_id": "v3.laps.hygiene.neutral",
       "apply_eligibility": "evidence_required",
       "intentional_differences": [
@@ -62,7 +62,7 @@
       "id": "v3.local-admins.guardrail",
       "script": "03-LocalAdmins-Guardrail.ps1",
       "status": "code_complete",
-      "evidence": "typed native observer, evaluator, and semantic planner registered; oracle fixture v3.local-admins.guardrail.neutral is bound to the v2 source digest; production Apply evidence remains open",
+      "evidence": "typed native observer and evaluator registered, without a Plan; oracle fixture v3.local-admins.guardrail.neutral is bound to the v2 source digest; production Apply evidence remains open",
       "oracle_id": "v3.local-admins.guardrail.neutral",
       "apply_eligibility": "evidence_required",
       "intentional_differences": [
@@ -88,7 +88,8 @@
       "apply_eligibility": "evidence_required",
       "intentional_differences": [
         "Rust accepts typed desired state and logical resource IDs only.",
-        "Legacy paths, URLs, executables, arguments, credentials, registry authority, and output authority are never inherited."
+        "Legacy paths, URLs, executables, arguments, credentials, registry authority, and output authority are never inherited.",
+        "Switches that are off are left unmanaged; v2 writes the value for off."
       ],
       "external_evidence_refs": [
         "rust/release/evidence-gates.json"
@@ -109,7 +110,8 @@
       "apply_eligibility": "evidence_required",
       "intentional_differences": [
         "Rust accepts typed desired state and logical resource IDs only.",
-        "Legacy paths, URLs, executables, arguments, credentials, registry authority, and output authority are never inherited."
+        "Legacy paths, URLs, executables, arguments, credentials, registry authority, and output authority are never inherited.",
+        "Values given explicitly are merged field by field over the configuration."
       ],
       "external_evidence_refs": [
         "rust/release/evidence-gates.json"
@@ -124,8 +126,8 @@
       "number": 6,
       "id": "v3.update-health.ssu",
       "script": "06-UpdateHealth-SSU-Proof.ps1",
-      "status": "code_complete",
-      "evidence": "typed native observer, evaluator, and semantic planner registered; oracle fixture v3.update-health.ssu.neutral is bound to the v2 source digest; production Apply evidence remains open",
+      "status": "in_development",
+      "evidence": "native acquisition reads fixed services, two tasks and update history; the servicing stack and Update Health Tools versions are not evaluated; production Apply evidence remains open",
       "oracle_id": "v3.update-health.ssu.neutral",
       "apply_eligibility": "evidence_required",
       "intentional_differences": [
@@ -136,8 +138,8 @@
         "rust/release/evidence-gates.json"
       ],
       "operation_status": {
-        "audit": "code_complete",
-        "plan": "code_complete",
+        "audit": "acquisition_partial",
+        "plan": "policy_only",
         "apply": "not_advertised"
       }
     },
@@ -145,8 +147,8 @@
       "number": 7,
       "id": "v3.scheduled-tasks.hygiene",
       "script": "07-ScheduledTasks-Hygiene.ps1",
-      "status": "code_complete",
-      "evidence": "typed native observer, evaluator, and semantic planner registered; oracle fixture v3.scheduled-tasks.hygiene.neutral is bound to the v2 source digest; production Apply evidence remains open",
+      "status": "in_development",
+      "evidence": "native acquisition reads four fixed tasks; risky-task detection is not implemented; production Apply evidence remains open",
       "oracle_id": "v3.scheduled-tasks.hygiene.neutral",
       "apply_eligibility": "evidence_required",
       "intentional_differences": [
@@ -157,8 +159,8 @@
         "rust/release/evidence-gates.json"
       ],
       "operation_status": {
-        "audit": "code_complete",
-        "plan": "code_complete",
+        "audit": "acquisition_partial",
+        "plan": "policy_only",
         "apply": "not_advertised"
       }
     },
@@ -214,7 +216,8 @@
       "apply_eligibility": "evidence_required",
       "intentional_differences": [
         "Rust accepts typed desired state and logical resource IDs only.",
-        "Legacy paths, URLs, executables, arguments, credentials, registry authority, and output authority are never inherited."
+        "Legacy paths, URLs, executables, arguments, credentials, registry authority, and output authority are never inherited.",
+        "The archive is read in place; nothing is extracted."
       ],
       "external_evidence_refs": [
         "rust/release/evidence-gates.json"
@@ -243,7 +246,7 @@
       "operation_status": {
         "audit": "acquisition_unavailable",
         "plan": "policy_only",
-        "apply": "locked"
+        "apply": "not_advertised"
       }
     },
     {
@@ -272,7 +275,7 @@
       "id": "v3.lsass.vbs-hardening",
       "script": "13-LSASS-CG-HVCI-VBS.ps1",
       "status": "code_complete",
-      "evidence": "typed native observer, evaluator, and semantic planner registered; oracle fixture v3.lsass.vbs-hardening.neutral is bound to the v2 source digest; production Apply evidence remains open",
+      "evidence": "typed native observer and evaluator registered, without a Plan; oracle fixture v3.lsass.vbs-hardening.neutral is bound to the v2 source digest; production Apply evidence remains open",
       "oracle_id": "v3.lsass.vbs-hardening.neutral",
       "apply_eligibility": "evidence_required",
       "intentional_differences": [
@@ -313,8 +316,8 @@
       "number": 15,
       "id": "v3.hardware.tpm-posture",
       "script": "15-HardwareTPM-Audit.ps1",
-      "status": "code_complete",
-      "evidence": "typed native observer, evaluator, and semantic planner registered; oracle fixture v3.hardware.tpm-posture.neutral is bound to the v2 source digest; production Apply evidence remains open",
+      "status": "in_development",
+      "evidence": "native acquisition reads the TPM version, Secure Boot and OS-volume protection; TPM enabled, activated, owned and ready are not evaluated; production Apply evidence remains open",
       "oracle_id": "v3.hardware.tpm-posture.neutral",
       "apply_eligibility": "evidence_required",
       "intentional_differences": [
@@ -325,8 +328,8 @@
         "rust/release/evidence-gates.json"
       ],
       "operation_status": {
-        "audit": "code_complete",
-        "plan": "code_complete",
+        "audit": "acquisition_partial",
+        "plan": "policy_only",
         "apply": "not_advertised"
       }
     },
@@ -382,7 +385,8 @@
       "apply_eligibility": "evidence_required",
       "intentional_differences": [
         "Rust accepts typed desired state and logical resource IDs only.",
-        "Legacy paths, URLs, executables, arguments, credentials, registry authority, and output authority are never inherited."
+        "Legacy paths, URLs, executables, arguments, credentials, registry authority, and output authority are never inherited.",
+        "A policy override of the local firewall settings is reported as a warning."
       ],
       "external_evidence_refs": [
         "rust/release/evidence-gates.json"
@@ -397,8 +401,8 @@
       "number": 19,
       "id": "v3.software.inventory",
       "script": "19-Software-Audit.ps1",
-      "status": "code_complete",
-      "evidence": "typed native observer, evaluator, and semantic planner registered; oracle fixture v3.software.inventory.neutral is bound to the v2 source digest; production Apply evidence remains open",
+      "status": "in_development",
+      "evidence": "native acquisition reads the uninstall registry; there is no software catalog comparison; production Apply evidence remains open",
       "oracle_id": "v3.software.inventory.neutral",
       "apply_eligibility": "evidence_required",
       "intentional_differences": [
@@ -409,8 +413,8 @@
         "rust/release/evidence-gates.json"
       ],
       "operation_status": {
-        "audit": "code_complete",
-        "plan": "code_complete",
+        "audit": "acquisition_partial",
+        "plan": "policy_only",
         "apply": "not_advertised"
       }
     },
@@ -453,7 +457,7 @@
       "operation_status": {
         "audit": "acquisition_partial",
         "plan": "policy_only",
-        "apply": "locked"
+        "apply": "not_advertised"
       }
     },
     {
@@ -466,7 +470,8 @@
       "apply_eligibility": "evidence_required",
       "intentional_differences": [
         "Rust accepts typed desired state and logical resource IDs only.",
-        "Legacy paths, URLs, executables, arguments, credentials, registry authority, and output authority are never inherited."
+        "Legacy paths, URLs, executables, arguments, credentials, registry authority, and output authority are never inherited.",
+        "Rejecting unencrypted access and requiring encryption on the client are opt-in."
       ],
       "external_evidence_refs": [
         "rust/release/evidence-gates.json"
@@ -650,12 +655,14 @@
       "id": "v3.powershell.logging",
       "script": "31-PowerShell-Logging-Baseline.ps1",
       "status": "code_complete",
-      "evidence": "typed native observer, evaluator, and semantic planner registered; oracle fixture v3.powershell.logging.neutral is bound to the v2 source digest; production Apply evidence remains open",
+      "evidence": "typed native observer, evaluator, and semantic planner registered; oracle fixture v3.powershell.logging.neutral is bound to the v2 source digest; five source-bound cases compare deterministic v2 and Rust policy outcomes; production Apply evidence remains open",
       "oracle_id": "v3.powershell.logging.neutral",
       "apply_eligibility": "evidence_required",
       "intentional_differences": [
         "Rust accepts typed desired state and logical resource IDs only.",
-        "Legacy paths, URLs, executables, arguments, credentials, registry authority, and output authority are never inherited."
+        "Legacy paths, URLs, executables, arguments, credentials, registry authority, and output authority are never inherited.",
+        "Module names are only added unless replace_module_names is set, and names from Group Policy are never rewritten.",
+        "A transcript folder from the configuration is ignored; an explicit one must be on a local drive."
       ],
       "external_evidence_refs": [
         "rust/release/evidence-gates.json"
@@ -676,7 +683,8 @@
       "apply_eligibility": "evidence_required",
       "intentional_differences": [
         "Rust accepts typed desired state and logical resource IDs only.",
-        "Legacy paths, URLs, executables, arguments, credentials, registry authority, and output authority are never inherited."
+        "Legacy paths, URLs, executables, arguments, credentials, registry authority, and output authority are never inherited.",
+        "The log file must be on a local drive."
       ],
       "external_evidence_refs": [
         "rust/release/evidence-gates.json"
@@ -692,12 +700,13 @@
       "id": "v3.advanced-audit-policy",
       "script": "33-AdvancedAuditPolicy-Audit.ps1",
       "status": "code_complete",
-      "evidence": "typed native observer, evaluator, and semantic planner registered; oracle fixture v3.advanced-audit-policy.neutral is bound to the v2 source digest; production Apply evidence remains open",
+      "evidence": "typed native observer and evaluator registered, without a Plan; oracle fixture v3.advanced-audit-policy.neutral is bound to the v2 source digest; production Apply evidence remains open",
       "oracle_id": "v3.advanced-audit-policy.neutral",
       "apply_eligibility": "evidence_required",
       "intentional_differences": [
         "Rust accepts typed desired state and logical resource IDs only.",
-        "Legacy paths, URLs, executables, arguments, credentials, registry authority, and output authority are never inherited."
+        "Legacy paths, URLs, executables, arguments, credentials, registry authority, and output authority are never inherited.",
+        "The policy is read through the Windows audit API instead of auditpol text."
       ],
       "external_evidence_refs": [
         "rust/release/evidence-gates.json"
@@ -797,12 +806,13 @@
       "id": "v3.security-options.drift",
       "script": "38-SecurityOptions-Drift.ps1",
       "status": "code_complete",
-      "evidence": "typed native observer, evaluator, and semantic planner registered; oracle fixture v3.security-options.drift.neutral is bound to the v2 source digest; production Apply evidence remains open",
+      "evidence": "typed native observer, evaluator, and semantic planner registered; oracle fixture v3.security-options.drift.neutral is bound to the v2 source digest; five source-bound cases compare deterministic v2 and Rust policy outcomes; production Apply evidence remains open",
       "oracle_id": "v3.security-options.drift.neutral",
       "apply_eligibility": "evidence_required",
       "intentional_differences": [
         "Rust accepts typed desired state and logical resource IDs only.",
-        "Legacy paths, URLs, executables, arguments, credentials, registry authority, and output authority are never inherited."
+        "Legacy paths, URLs, executables, arguments, credentials, registry authority, and output authority are never inherited.",
+        "A stronger observed value counts as compliant and is never planned down."
       ],
       "external_evidence_refs": [
         "rust/release/evidence-gates.json"
@@ -818,7 +828,7 @@
       "id": "v3.credential-guard.vbs",
       "script": "39-CredentialGuard-VBS-AuditRemediate.ps1",
       "status": "code_complete",
-      "evidence": "typed native observer, evaluator, and semantic planner registered; oracle fixture v3.credential-guard.vbs.neutral is bound to the v2 source digest; production Apply evidence remains open",
+      "evidence": "typed native observer and evaluator registered, without a Plan; oracle fixture v3.credential-guard.vbs.neutral is bound to the v2 source digest; production Apply evidence remains open",
       "oracle_id": "v3.credential-guard.vbs.neutral",
       "apply_eligibility": "evidence_required",
       "intentional_differences": [
@@ -839,7 +849,7 @@
       "id": "v3.lsa.protection",
       "script": "40-AddedLSAProtection-RunAsPPL-AuditRemediate.ps1",
       "status": "code_complete",
-      "evidence": "typed native observer, evaluator, and semantic planner registered; oracle fixture v3.lsa.protection.neutral is bound to the v2 source digest; production Apply evidence remains open",
+      "evidence": "typed native observer and evaluator registered, without a Plan; oracle fixture v3.lsa.protection.neutral is bound to the v2 source digest; production Apply evidence remains open",
       "oracle_id": "v3.lsa.protection.neutral",
       "apply_eligibility": "evidence_required",
       "intentional_differences": [
@@ -1075,7 +1085,8 @@
       "apply_eligibility": "evidence_required",
       "intentional_differences": [
         "Rust accepts typed desired state and logical resource IDs only.",
-        "Legacy paths, URLs, executables, arguments, credentials, registry authority, and output authority are never inherited."
+        "Legacy paths, URLs, executables, arguments, credentials, registry authority, and output authority are never inherited.",
+        "Rust reads the AppLocker policy from the registry, so rules that a device management service sets are not seen; v2 reads the effective policy."
       ],
       "external_evidence_refs": [
         "rust/release/evidence-gates.json"

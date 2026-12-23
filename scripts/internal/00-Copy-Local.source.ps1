@@ -6,17 +6,25 @@
   Preserves validated source acquisition, protected destination boundaries, commit recovery, and cleanup. The public bootstrap validates and retains every private file until its functions are loaded.
 #>
 
+# Checks the argument before anything is created.
+function Assert-CopyLocalCloneArgument {
+  param([AllowNull()][AllowEmptyString()][string]$RepoPath, [Parameter(Mandatory)][string]$StagingRoot)
+  if ([string]::IsNullOrWhiteSpace($RepoPath)) {
+    return
+  }
+  if (-not (Test-PathUnderRoot -Path (Get-FullPath -Path $RepoPath) -Root $StagingRoot)) {
+    throw 'RepoPath must be within the fixed trusted staging root.'
+  }
+}
+
 function Resolve-CopyLocalClonePath {
   param($RunState)
   if ([string]::IsNullOrWhiteSpace($RunState.RepoPath)) {
     $RunState.RepoPath = Join-Path $RunState.stagingRoot ('clone-{0}' -f [guid]::NewGuid().ToString('N'))
   }
   else {
-    $repoPathFull = Get-FullPath -Path $RunState.RepoPath
-    if (-not (Test-PathUnderRoot -Path $repoPathFull -Root $RunState.stagingRoot)) {
-      throw 'RepoPath must be within the fixed trusted staging root.'
-    }
-    $RunState.RepoPath = $repoPathFull
+    Assert-CopyLocalCloneArgument -RepoPath $RunState.RepoPath -StagingRoot $RunState.stagingRoot
+    $RunState.RepoPath = Get-FullPath -Path $RunState.RepoPath
   }
   if (Test-Path -LiteralPath $RunState.RepoPath) {
     throw 'RepoPath already exists; refusing to reuse or remove an existing clone.'
@@ -92,6 +100,8 @@ function Invoke-CopyLocalClone {
   $cloneArgs += @('--', $RunState.RepoUrl, $RunState.RepoPath)
   Invoke-GitCommand -RunState $RunState -GitArgs $cloneArgs | Out-Null
   $remoteResult = Invoke-GitCommand -RunState $RunState -GitArgs @('-C', $RunState.RepoPath, 'remote', 'get-url', 'origin')
+  $gitFolder = Join-Path $RunState.RepoPath '.git'
+  Assert-CopyLocalStagingTrust -StagingRoot $RunState.stagingRoot -Path $RunState.RepoPath, $gitFolder, (Join-Path $gitFolder 'config'), (Join-Path $gitFolder 'info')
   $configuredRemote = $remoteResult.Stdout.Trim()
   if (-not [string]::Equals($configuredRemote, $RunState.RepoUrl.Trim(), [System.StringComparison]::Ordinal)) {
     throw 'Fresh clone origin does not exactly match RepoUrl.'
@@ -135,10 +145,12 @@ function Assert-CopyLocalSourceTree {
   if (Test-PathContainsReparsePoint -Path $repoResolved -Root $RunState.stagingRoot) {
     throw 'Fresh clone path contains a reparse point.'
   }
-  foreach ($item in Get-ChildItem -LiteralPath $RunState.sourceScripts, $RunState.sourceLib -Recurse -Force) {
+  $items = @(Get-ChildItem -LiteralPath $RunState.sourceScripts, $RunState.sourceLib -Recurse -Force -ErrorAction Stop)
+  foreach ($item in $items) {
     if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
       throw "Fresh clone contains a reparse point: $($item.FullName)"
     }
   }
+  Assert-CopyLocalStagingTrust -StagingRoot $RunState.stagingRoot -Path (@($RunState.sourceScripts, $RunState.sourceLib) + @($items | ForEach-Object { $_.FullName }))
 
 }

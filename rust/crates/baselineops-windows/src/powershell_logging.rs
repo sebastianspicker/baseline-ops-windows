@@ -6,29 +6,6 @@ use baselineops_capabilities::{
 };
 use registry::{RegistryLocation, RegistryRead, RegistryValue, RegistryValueName};
 
-/// Maximum numbered module-name values supported by the Windows allowlist.
-pub const MAX_MODULE_NAMES: u16 = baselineops_capabilities::MAX_MODULE_NAMES;
-
-/// A complete or intentionally missing `ModuleNames` enumeration result.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ModuleNamesRead {
-    /// Numeric values captured from the allowlisted `ModuleNames` key.
-    pub values: std::collections::BTreeMap<u16, String>,
-    /// True only when enumeration completed without unknown values or types.
-    pub complete: bool,
-}
-
-impl ModuleNamesRead {
-    /// Construct the complete empty snapshot for an absent `ModuleNames` key.
-    #[must_use]
-    pub const fn missing() -> Self {
-        Self {
-            values: std::collections::BTreeMap::new(),
-            complete: true,
-        }
-    }
-}
-
 /// Observe the typed PowerShell policy locations. HKCU is optional and never mutated.
 ///
 /// # Errors
@@ -48,18 +25,13 @@ fn read_hive(current_user: bool) -> Result<PowerShellLoggingHiveSnapshot, Platfo
 }
 
 fn read_module_names(current_user: bool) -> Result<ModuleNamesSnapshot, PlatformError> {
-    Ok(if current_user {
-        ModuleNamesSnapshot {
-            values: std::collections::BTreeMap::default(),
+    if current_user {
+        return Ok(ModuleNamesSnapshot {
+            names: Vec::new(),
             complete: false,
-        }
-    } else {
-        let values = registry::list_hklm_module_names()?;
-        ModuleNamesSnapshot {
-            values: values.values,
-            complete: values.complete,
-        }
-    })
+        });
+    }
+    registry::list_hklm_module_names()
 }
 
 fn read_hive_values(

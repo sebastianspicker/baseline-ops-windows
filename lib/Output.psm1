@@ -20,6 +20,8 @@ $script:UiDefaults = [ordered]@{
   PrefixWidth  = 7
 }
 
+$script:UiPreference = @{ Quiet = $false; NoColor = $false }
+
 $script:UiColorAliases = @{ 'default' = $null; 'key' = [ConsoleColor]::Gray; 'value' = [ConsoleColor]::White; 'accent' = [ConsoleColor]::White; 'header' = [ConsoleColor]::Cyan; 'title' = [ConsoleColor]::Cyan; 'section' = [ConsoleColor]::Cyan; 'darkcyan' = [ConsoleColor]::Cyan; 'darkyellow' = [ConsoleColor]::Yellow; 'darkgreen' = [ConsoleColor]::Green; 'darkred' = [ConsoleColor]::Red; 'darkgrey' = [ConsoleColor]::DarkGray; 'grey' = [ConsoleColor]::Gray }
 
 <#
@@ -52,7 +54,22 @@ function Resolve-UiColor {
 
 <#
 .SYNOPSIS
-  Gets a switch value from explicit parameters or compatible caller state.
+  Sets quiet and color-free output for the current script.
+.DESCRIPTION
+  Called by the shared bootstrap, because a module cannot see the variables of a script
+  started with the call operator.
+#>
+function Set-UiPreference {
+  [CmdletBinding()]
+  param([bool]$Quiet, [bool]$NoColor)
+
+  $script:UiPreference.Quiet = $Quiet
+  $script:UiPreference.NoColor = $NoColor
+}
+
+<#
+.SYNOPSIS
+  Gets a switch value from explicit parameters, the script preference, or compatible caller state.
 #>
 function Get-UiInheritedSwitch {
   [CmdletBinding()]
@@ -63,6 +80,7 @@ function Get-UiInheritedSwitch {
   )
 
   if ($BoundParameters.ContainsKey($Name)) { return $Value }
+  if ($script:UiPreference[$Name]) { return $true }
   return [bool](Get-CallerValue -Name $Name)
 }
 
@@ -98,6 +116,7 @@ function Test-UiNoColorOutput {
   )
 
   if ($BoundParameters.ContainsKey('NoColor')) { return $NoColor }
+  if ($script:UiPreference.NoColor) { return $true }
   $noColor = [bool](Get-CallerValue -Name 'NoColor')
   if ($noColor) { return $true }
   $useColor = Get-CallerValue -Name 'UseColor'
@@ -608,6 +627,7 @@ function Write-ConsoleList {
 }
 
 $script:OutputExportedFunctions = @(
+  'Set-UiPreference',
   'Write-UiLine'
   'Write-ConsoleLine'
   'Write-ConsoleHeader'

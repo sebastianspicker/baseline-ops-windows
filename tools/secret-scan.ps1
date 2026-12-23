@@ -48,7 +48,8 @@ $patterns = @(
 $allowedExt = @(
   '.ps1','.psm1','.psd1',
   '.md','.txt','.json','.yml','.yaml','.xml','.cfg','.ini','.toml','.csv','.log',
-  '.sh','.js','.mjs','.cjs','.rs','.lock','.svg','.html','.css','.properties'
+  '.sh','.js','.mjs','.cjs','.rs','.lock','.svg','.html','.css','.properties',
+  '.reg','.cmd','.bat','.conf','.netrc','.pem','.key','.p8','.pk8','.pkcs8'
 )
 
 <#
@@ -81,13 +82,14 @@ function Get-SecretScanFiles {
   if ($null -ne $gitFiles) { return $gitFiles }
   Write-Warning 'git tracked-file list unavailable; falling back to recursive file scan.'
   $global:LASTEXITCODE = 0
-  return @(Get-ChildItem -Path $Path -File -Recurse | ForEach-Object { $_.FullName })
+  return @(Get-ChildItem -LiteralPath $Path -File -Recurse -Force | ForEach-Object { $_.FullName })
 }
 
 function Select-SecretScanFiles {
-  <# .SYNOPSIS Filters candidate scan files. .DESCRIPTION Keeps only allowed extensions outside excluded segments. #>
-  param([string[]]$Files, [string[]]$ExcludedSegments, [string[]]$AllowedExtensions)
-  return @($Files | Where-Object { Test-Path -LiteralPath $_ } | Where-Object { -not (Test-ExcludedPath -Path $_ -ExcludedSegments $ExcludedSegments) } | Where-Object {
+  <# .SYNOPSIS Filters candidate scan files. .DESCRIPTION Keeps only allowed extensions outside excluded segments below the scan root. #>
+  param([string]$Root, [string[]]$Files, [string[]]$ExcludedSegments, [string[]]$AllowedExtensions)
+  $rootLength = $Root.TrimEnd('\', '/').Length
+  return @($Files | Where-Object { Test-Path -LiteralPath $_ } | Where-Object { -not (Test-ExcludedPath -Path $_.Substring($rootLength) -ExcludedSegments $ExcludedSegments) } | Where-Object {
       $extension = [System.IO.Path]::GetExtension($_)
       -not $extension -or $AllowedExtensions -contains $extension
     })
@@ -97,6 +99,7 @@ function Find-SecretScanMatches {
   <# .SYNOPSIS Finds configured secret patterns. .DESCRIPTION Produces metadata without echoing matched content. #>
   param([object[]]$Patterns, [string[]]$Files)
   $findings = New-Object System.Collections.Generic.List[object]
+  if (@($Files).Count -eq 0) { throw 'Secret scan found no files to check.' }
   $unreadable = @{}
   foreach ($pattern in $Patterns) {
     $readErrors = $null
@@ -133,7 +136,7 @@ function Invoke-SecretScan {
   $resolvedRoot = (Resolve-Path -LiteralPath $resolvedRoot -ErrorAction Stop).Path
   if (-not (Test-Path -LiteralPath $resolvedRoot -PathType Container)) { throw "Secret scan root is not a directory: $resolvedRoot" }
   $files = Get-SecretScanFiles -Path $resolvedRoot
-  $filtered = Select-SecretScanFiles -Files $files -ExcludedSegments $ExcludedSegments -AllowedExtensions $AllowedExtensions
+  $filtered = Select-SecretScanFiles -Root $resolvedRoot -Files $files -ExcludedSegments $ExcludedSegments -AllowedExtensions $AllowedExtensions
   return Write-SecretScanResult -Findings (Find-SecretScanMatches -Patterns $Patterns -Files $filtered) -DoNotFail:$DoNotFail
 }
 

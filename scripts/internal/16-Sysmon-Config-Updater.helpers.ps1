@@ -211,7 +211,9 @@ function Assert-SysmonStateRootSchema($State) {
   $allowedRoot = @('Version','Time','Host','Engine','Observed','Applied','Runtime')
   Assert-SysmonObjectFields $State $allowedRoot 'Sysmon updater state'
   Assert-SysmonStateVersion $State.Version
-  foreach ($field in @('Time','Host')) { Assert-SysmonBoundedString $State.$field "Sysmon updater state $field" 512 }
+  Assert-SysmonBoundedString $State.Host 'Sysmon updater state Host' 512
+  # PowerShell 7 turns the ISO time of the file into a DateTime.
+  if ($State.Time -isnot [datetime]) { Assert-SysmonBoundedString $State.Time 'Sysmon updater state Time' 512 }
 }
 function Assert-SysmonStateVersion($Version) {
   if ($Version -isnot [int] -and $Version -isnot [long]) { throw 'Sysmon updater state Version must be an integer.' }
@@ -221,8 +223,8 @@ function Assert-SysmonBoundedString($Value,[string]$Label,[int]$MaximumLength) {
   if ($Value -isnot [string] -or $Value.Length -gt $MaximumLength) { throw "$Label must be a bounded string." }
 }
 function Assert-SysmonObjectFields($Value,[string[]]$Fields,[string]$Label) {
-  if (@($Value.PSObject.Properties.Name | Where-Object { $Fields -notcontains $_ }).Count -gt 0) { throw "$Label has missing or unsupported fields." }
-  if (@($Value.PSObject.Properties.Name).Count -ne $Fields.Count) { throw "$Label has missing or unsupported fields." }
+  if (@($Value.PSObject.Properties | ForEach-Object { $_.Name } | Where-Object { $Fields -notcontains $_ }).Count -gt 0) { throw "$Label has missing or unsupported fields." }
+  if (@($Value.PSObject.Properties | ForEach-Object { $_.Name }).Count -ne $Fields.Count) { throw "$Label has missing or unsupported fields." }
 }
 function Assert-SysmonStateObjectSchemas($State) {
   $schemas = @{

@@ -1,4 +1,4 @@
-# Schedules bounded weekly updates for GitHub Actions and browser test tooling.
+# Schedules bounded weekly updates for GitHub Actions, development tools and Rust crates.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -14,6 +14,26 @@ updates:
       - github-actions
   - package-ecosystem: npm
     directory: /dev/demo
+    schedule:
+      interval: weekly
+      day: monday
+      time: "05:00"
+      timezone: Europe/Berlin
+    open-pull-requests-limit: 3
+    labels:
+      - dependencies
+  - package-ecosystem: npm
+    directory: /dev/quality/jscpd
+    schedule:
+      interval: weekly
+      day: monday
+      time: "05:00"
+      timezone: Europe/Berlin
+    open-pull-requests-limit: 3
+    labels:
+      - dependencies
+  - package-ecosystem: pip
+    directory: /dev/quality
     schedule:
       interval: weekly
       day: monday

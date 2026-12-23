@@ -68,7 +68,10 @@
     },
     "CapabilityId": {
       "description": "A bounded, non-empty capability key (for example `defender.health`).",
-      "type": "string"
+      "type": "string",
+      "maxLength": 128,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9._-]+$"
     },
     "FindingId": {
       "description": "Stable identity of an individual finding.",

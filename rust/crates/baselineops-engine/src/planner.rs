@@ -175,10 +175,15 @@ fn validate_build_inputs(
     if !(Duration::seconds(1)..=Duration::hours(24)).contains(&context.lifetime) {
         return Err(PlanningError::InvalidLifetime);
     }
+    let lifetime_end = now
+        .checked_add_signed(context.lifetime)
+        .ok_or(PlanningError::ExpiryOverflow)?;
     Ok((
         validation.topological_order.as_slice().to_vec(),
-        now.checked_add_signed(context.lifetime)
-            .ok_or(PlanningError::ExpiryOverflow)?,
+        // A plan must not stay executable after its profile has expired.
+        profile
+            .expires_at
+            .map_or(lifetime_end, |expires_at| expires_at.min(lifetime_end)),
     ))
 }
 
@@ -255,8 +260,8 @@ fn validate_derived_action(
 ///
 /// # Errors
 ///
-/// Returns an error when the reviewed envelope is stale, would extend expiry,
-/// or differs from fresh worker-derived bindings or actions.
+/// Returns an error when the reviewed envelope is stale, issued or observed in the future,
+/// would extend expiry, or differs from fresh worker-derived bindings, metadata, or actions.
 pub(crate) fn rebuild_reviewed_apply_plan(
     reviewed: &PlanV3,
     profile: &ProfileV3,
@@ -283,11 +288,13 @@ pub(crate) fn rebuild_reviewed_apply_plan(
         source: fresh.source,
         input: fresh.input,
         resources: fresh.resources,
+        // Both times stay, so that the digest an operator approved is the same in a later run.
+        // The observed values are those of the fresh plan: their digests were compared.
         observed_state: reviewed.observed_state.clone(),
         issued_at: reviewed.issued_at,
         expires_at: reviewed.expires_at,
         actions: fresh.actions,
-        metadata: reviewed.metadata.clone(),
+        metadata: fresh.metadata,
     };
     plan.validate_structure()?;
     Ok(WorkerPlan {
@@ -297,10 +304,24 @@ pub(crate) fn rebuild_reviewed_apply_plan(
 }
 
 fn validate_reviewed_authority(reviewed: &PlanV3, fresh: &PlanV3) -> Result<(), PlanningError> {
-    if reviewed.expires_at > fresh.expires_at || !same_reviewed_bindings(reviewed, fresh) {
+    // The fresh plan was observed and issued now, so later times lie in the future.
+    if reviewed.issued_at > fresh.issued_at
+        || reviewed.observed_state.captured_at > fresh.observed_state.captured_at
+        || observed_after_capture(&reviewed.observed_state)
+        || reviewed.expires_at > fresh.expires_at
+        || !same_reviewed_bindings(reviewed, fresh)
+    {
         return Err(PlanningError::ReviewedEnvelopeMismatch);
     }
     Ok(())
+}
+
+/// The observation digest leaves the times out, so they are compared on their own.
+fn observed_after_capture(state: &ObservedStateV3) -> bool {
+    state
+        .values
+        .values()
+        .any(|value| value.observed_at > state.captured_at)
 }
 
 fn same_reviewed_bindings(reviewed: &PlanV3, fresh: &PlanV3) -> bool {
@@ -314,6 +335,7 @@ fn same_reviewed_bindings(reviewed: &PlanV3, fresh: &PlanV3) -> bool {
         &reviewed.input,
         &reviewed.resources,
         reviewed.observed_state.digest,
+        &reviewed.metadata,
         &reviewed.actions,
     ) == (
         fresh.profile_id,
@@ -325,6 +347,7 @@ fn same_reviewed_bindings(reviewed: &PlanV3, fresh: &PlanV3) -> bool {
         &fresh.input,
         &fresh.resources,
         fresh.observed_state.digest,
+        &fresh.metadata,
         &fresh.actions,
     )
 }

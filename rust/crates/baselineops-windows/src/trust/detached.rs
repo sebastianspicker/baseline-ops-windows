@@ -2,7 +2,7 @@
 
 #![allow(unsafe_code)] // Windows CryptoAPI requires FFI and explicit ownership.
 
-use super::windows::signer::{canonical_x500_subject, verify_certificate_identity};
+use super::windows::signer::verify_certificate_identity;
 use crate::{PlatformError, SignerSpkiSha256};
 use std::mem::size_of;
 use windows::Win32::Security::Cryptography::{
@@ -21,20 +21,6 @@ pub(super) fn verify(
     signature_bytes: &[u8],
     expected_subject: &str,
     expected_spki_sha256: &SignerSpkiSha256,
-) -> Result<(), PlatformError> {
-    verify_identity(
-        manifest_bytes,
-        signature_bytes,
-        expected_subject,
-        Some(expected_spki_sha256),
-    )
-}
-
-fn verify_identity(
-    manifest_bytes: &[u8],
-    signature_bytes: &[u8],
-    expected_subject: &str,
-    expected_spki_sha256: Option<&SignerSpkiSha256>,
 ) -> Result<(), PlatformError> {
     let mut signer = std::ptr::null_mut::<CERT_CONTEXT>();
     let parameters = CRYPT_VERIFY_MESSAGE_PARA {
@@ -64,36 +50,8 @@ fn verify_identity(
         ))
     })?;
     let signer = SignerCertificate::new(signer)?;
-    verify_signer_identity(signer.as_ptr(), expected_subject, expected_spki_sha256)?;
+    verify_certificate_identity(signer.as_ptr(), expected_subject, expected_spki_sha256)?;
     verify_code_signing_chain(signer.as_ptr())
-}
-
-fn verify_signer_identity(
-    signer: *const CERT_CONTEXT,
-    expected_subject: &str,
-    expected_spki_sha256: Option<&SignerSpkiSha256>,
-) -> Result<(), PlatformError> {
-    match expected_spki_sha256 {
-        Some(expected_spki_sha256) => {
-            verify_certificate_identity(signer, expected_subject, expected_spki_sha256)
-        }
-        None if canonical_subject_only(signer)? != expected_subject => {
-            Err(PlatformError::TrustFailure(
-                "detached manifest signer subject does not exactly match the external policy"
-                    .into(),
-            ))
-        }
-        None => Ok(()),
-    }
-}
-
-fn canonical_subject_only(context: *const CERT_CONTEXT) -> Result<String, PlatformError> {
-    let certificate = unsafe { context.as_ref() }.ok_or_else(|| {
-        PlatformError::TrustFailure("detached signature did not return a signer certificate".into())
-    })?;
-    let info = unsafe { certificate.pCertInfo.as_ref() }
-        .ok_or_else(|| PlatformError::TrustFailure("signer certificate has no subject".into()))?;
-    canonical_x500_subject(&info.Subject)
 }
 
 fn verify_code_signing_chain(signer: *const CERT_CONTEXT) -> Result<(), PlatformError> {

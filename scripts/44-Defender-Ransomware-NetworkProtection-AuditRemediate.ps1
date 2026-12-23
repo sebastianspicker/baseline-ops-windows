@@ -9,12 +9,15 @@ Audit + optional remediation for Microsoft Defender (PowerShell 5.1):
 .DESCRIPTION
 - Pipeline outputs ONLY structured objects (one final result object).
 - Colorized, sectioned console output uses Write-UiLine only.
-- Optional JSON config; safe defaults if JSON is missing/invalid/empty.
-- Optional CSV export of the summary object.
+- Without a configuration the documented parameter defaults apply. A configuration that is missing, empty, not a JSON
+  object or holds an unknown value ends the run with FAIL before any change.
+- Remediate confirms, writes and reads back every preference on its own.
+- Optional CSV export of the summary object. Before the first change the old values are also written next to it (or
+  next to -OutputPath) as *.previous-values-<time>.json.
 
 
 .PARAMETER ConfigPath
-  Path to JSON configuration file.
+  The same file as ConfigJsonPath when that is not given. Two different files are refused.
 
 .PARAMETER OutputFormat
   Output format: Console, Json, Csv, or None.
@@ -57,7 +60,7 @@ Apply server prerequisites for Network Protection when needed.
 Disable datagram processing on Windows Server when applying prerequisites.
 
 .PARAMETER ConfigJsonPath
-Optional JSON config path for overrides.
+Optional JSON config path for overrides. Parameters given on the command line win.
 
 .PARAMETER ExportPath
 Optional explicit CSV export path. JSON ExportPath is ignored.
@@ -101,7 +104,7 @@ param(
 function Initialize-Capability44Runtime {
   param($EntryBoundParameters)
   $RunState = @{
-    ApplyNetworkProtectionServerPrereqs = $ApplyNetworkProtectionServerPrereqs
+    ApplyNetworkProtectionServerPrereqs = [bool]$ApplyNetworkProtectionServerPrereqs
     DisableDatagramProcessingOnWinServer = $DisableDatagramProcessingOnWinServer
     EnableControlledFolderAccess = $EnableControlledFolderAccess
     EnableNetworkProtection = $EnableNetworkProtection
@@ -116,6 +119,8 @@ Import-Module (Join-Path $script:LibPath Serialization.psm1) -Force
 
 
 Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot 'internal/44-Defender-Ransomware-NetworkProtection-AuditRemediate.presentation.ps1')
+. (Join-Path $PSScriptRoot 'internal/44-Defender-Ransomware-NetworkProtection-AuditRemediate.settings.ps1')
 $script:__V2Context = Initialize-V2Context -ScriptName '44-Defender-Ransomware-NetworkProtection-AuditRemediate.ps1' -BoundParameters $EntryBoundParameters `
   -Values @{ Mode = $Mode; ConfigPath = $ConfigPath; OutputFormat = $OutputFormat; OutputPath = $OutputPath; PassThru = $PassThru; Strict = $Strict; Quiet = $Quiet; NoColor = $NoColor; DeriveRemediate = $false }
 if ($script:__V2Context.Quiet) { $InformationPreference = 'SilentlyContinue'; $VerbosePreference = 'SilentlyContinue' }
@@ -143,383 +148,101 @@ if (-not $RunState.isWindowsHost) {
 }
 
 # -----------------------------
-# Helpers
+# Configuration
 # -----------------------------
-
-
-function Normalize-OptionalPath {
-  param([string]$Path)
-  if ([string]::IsNullOrWhiteSpace($Path)) { return $null }
-  return $Path.Trim()
-}
-
-function Get-OsInfo {
-  try { Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop }
-  catch { throw "Failed to query Win32_OperatingSystem via CIM: $($_.Exception.Message)" }
-}
-
-function Convert-CfaStateToToken {
-  param([Parameter(Mandatory)]$Value)
-  $tokens = @{ '0' = 'Disabled'; '1' = 'Enabled'; '2' = 'AuditMode'; '3' = 'BlockDiskModificationOnly'; '4' = 'AuditDiskModificationOnly' }
-  $text = [string]$Value
-  if ($tokens.ContainsKey($text)) { return $tokens[$text] }
-  return $text
-}
-
-function Convert-NpStateToToken {
-  param([Parameter(Mandatory)]$Value)
-  switch ([string]$Value) {
-    '0' { 'Disabled' }
-    '1' { 'Enabled' }
-    '2' { 'AuditMode' }
-    'Disabled' { 'Disabled' }
-    'Enabled'  { 'Enabled' }
-    'AuditMode' { 'AuditMode' }
-    default { [string]$Value }
-  }
-}
 
 function Get-SafeBool {
-  param(
-    [Parameter(Mandatory)][AllowNull()]$Value,
-    [Parameter(Mandatory)][bool]$Default
-  )
-  if ($null -eq $Value) { return $Default }
+  param([AllowNull()]$Value)
   if ($Value -is [bool]) { return $Value }
   switch -Regex ([string]$Value) {
-    '^(1|true|yes|y|on)$'  { $true }
-    '^(0|false|no|n|off)$' { $false }
-    default { $Default }
+    '^(1|true|yes|y|on)$' { return $true }
+    '^(0|false|no|n|off)$' { return $false }
+    default { return $null }
   }
 }
 
-function Get-SafeToken {
-  param(
-    [Parameter(Mandatory)][AllowNull()]$Value,
-    [Parameter(Mandatory)][string[]]$Allowed,
-    [Parameter(Mandatory)][string]$Default
-  )
-  if ($null -eq $Value) { return $Default }
-  $v = [string]$Value
-  if ($Allowed -contains $v) { return $v }
-  return $Default
-}
-
-function Load-ConfigFromJson {
-  param(
-    [string]$Path,
-    [System.Collections.Generic.List[object]]$FindingList
-  )
-
-  $sanitized = Sanitize-Path -Path $Path -MustExist
-  if (-not $sanitized) { return @{ Config = $null; FindingList = $FindingList } }
-
-  $read = Read-JsonFileWithStatus -Path $sanitized
-  if ($read.Meta.Status -in 'Unreadable', 'Invalid') {
-    $FindingList = Add-Finding -FindingList $FindingList -Code 'CFG-JSON-LoadFailed' -Severity 'Low' -Message (
-      "JSON config could not be loaded; using safe defaults/CLI. Path='{0}'. Error='{1}'" -f '[configured path]', $read.Meta.Error
-    ) -PassThru
+# The accepted value in its canonical spelling; throws for one that is not allowed.
+function Resolve-Capability44ConfigValue {
+  param([string]$Name, $Value)
+  $tokens = @{
+    EnableControlledFolderAccess = 'Disabled', 'Enabled', 'AuditMode', 'BlockDiskModificationOnly', 'AuditDiskModificationOnly'
+    EnableNetworkProtection      = 'Disabled', 'Enabled', 'AuditMode'
   }
-  return @{ Config = $read.Data; FindingList = $FindingList }
+  if ($Name -eq 'ExportPath') { $valid = if ($Value -is [string]) { $Value } }
+  elseif ($tokens.ContainsKey($Name)) { $valid = $tokens[$Name] | Where-Object { $_ -ieq [string]$Value } | Select-Object -First 1 }
+  else { $valid = Get-SafeBool -Value $Value }
+  if ($null -eq $valid) { throw "$Name is not valid: $Value" }
+  return $valid
 }
 
-# A partial config is a [pscustomobject] without the missing keys; reading them directly throws under StrictMode.
-function Get-Capability44ConfigValue {
-  param($Config, [string]$Name)
-  if (Has-Property -Object $Config -Name $Name) { return $Config.$Name }
-  return $null
-}
-
-
-function Write-ConsoleReportSection01 {
-  param([hashtable]$RunState)
-$RunState.findings = @($RunState.FindingList)
-
-  $cTitle = [ConsoleColor]::Cyan
-  $cInfo  = [ConsoleColor]::Gray
-  $cOk    = [ConsoleColor]::Green
-  $cWarn  = [ConsoleColor]::Yellow
-  $cBad   = [ConsoleColor]::Red
-  $cDim   = [ConsoleColor]::DarkGray
-
-  $headerLine = ("=" * 54)
-
-  Write-UiLine -Text "" -Color $cInfo
-  Write-UiLine -Text $headerLine -Color $cDim
-  Write-UiLine -Text "Defender Audit/Remediation" -Color $cTitle
-  Write-UiLine -Text $headerLine -Color $cDim
-
-  Write-UiLine -Text ("Computer : {0}" -f $RunState.Summary.ComputerName) -Color $cInfo
-  Write-UiLine -Text ("OS       : {0}" -f $RunState.Summary.OS) -Color $cInfo
-  Write-UiLine -Text ("Mode     : {0}" -f $RunState.Summary.Mode) -Color $cInfo
-  Write-UiLine -Text ("Time     : {0}" -f $RunState.Summary.Timestamp) -Color $cInfo
-
-  $findColor = if ($RunState.Summary.FindingsCount -eq 0) { $cOk } elseif ($RunState.Summary.FindingsCount -lt 3) { $cWarn } else { $cBad }
-  Write-UiLine -Text ("Findings : {0}" -f $RunState.Summary.FindingsCount) -Color $findColor
-
-  Write-UiLine -Text "" -Color $cInfo
-  Write-UiLine -Text "Desired configuration:" -Color $cTitle
-  Write-UiLine -Text ("  CFA            : {0}" -f $RunState.Summary.DesiredCFA) -Color $cInfo
-  Write-UiLine -Text ("  NP             : {0}" -f $RunState.Summary.DesiredNP) -Color $cInfo
-  Write-UiLine -Text ("  NP prereqs     : {0}" -f $RunState.Summary.ApplyNPPrereqs) -Color $cInfo
-  Write-UiLine -Text ("  Disable UDP srv: {0}" -f $(if ($RunState.Summary.IsServer) { $RunState.Summary.DisableDatagram } else { "n/a" })) -Color $cInfo
-
-  Write-UiLine -Text "" -Color $cInfo
-  Write-UiLine -Text "Before -> After:" -Color $cTitle
-
-  function Write-StateDelta {
-    param([string]$Name, [string]$From, [string]$To)
-    $color = if ($From -eq $To) { $cOk } else { $cWarn }
-    Write-UiLine -Text ("  {0,-14}: {1} -> {2}" -f $Name, $From, $To) -Color $color
+function Read-Capability44Config {
+  param([AllowNull()][AllowEmptyString()][string]$Path)
+  $values = @{}
+  $config = Read-RequiredJsonFile -Path $Path -Label 'Defender configuration'
+  if ($null -eq $config) { return $values }
+  foreach ($name in 'EnableControlledFolderAccess', 'EnableNetworkProtection', 'ApplyNetworkProtectionServerPrereqs', 'DisableDatagramProcessingOnWinServer', 'ExportPath') {
+    $value = Get-OptionalProperty -Object $config -Name $name
+    if ($null -ne $value) { $values[$name] = Resolve-Capability44ConfigValue -Name $name -Value $value }
   }
-
-  Write-StateDelta -Name 'CFA' -From $RunState.Before.ControlledFolderAccess -To $RunState.After.ControlledFolderAccess
+  return $values
 }
 
-function Write-ConsoleReportSection02 {
-  param([hashtable]$RunState)
-Write-StateDelta -Name 'NP'  -From $RunState.Before.NetworkProtection      -To $RunState.After.NetworkProtection
+function Resolve-Capability44ConfigPath {
+  param([AllowNull()][string]$Own, [AllowNull()][string]$Common)
+  if ([string]::IsNullOrWhiteSpace($Own)) { return $Common }
+  if (-not [string]::IsNullOrWhiteSpace($Common) -and $Common -ne $Own) { throw 'ConfigPath and ConfigJsonPath name different files.' }
+  return $Own
+}
 
-  if ($RunState.Summary.IsServer) {
-    Write-StateDelta -Name 'NP OnServer'  -From ([string]$RunState.Before.AllowNPOnWinServer)   -To ([string]$RunState.After.AllowNPOnWinServer)
-    Write-StateDelta -Name 'NP DownLevel' -From ([string]$RunState.Before.AllowNPDownLevel)     -To ([string]$RunState.After.AllowNPDownLevel)
-    Write-StateDelta -Name 'Datagrams'    -From ([string]$RunState.Before.AllowDatagramOnServer)-To ([string]$RunState.After.AllowDatagramOnServer)
+function Initialize-Capability44Settings {
+  param([hashtable]$RunState, [System.Collections.IDictionary]$Bound)
+  $values = @{}
+  $RunState.configPath = $null
+  try {
+    $RunState.configPath = Resolve-Capability44ConfigPath -Own $ConfigJsonPath -Common $ConfigPath
+    $values = Read-Capability44Config -Path $RunState.configPath
+  } catch {
+    $RunState.failed = $true
+    Add-Finding -FindingList $RunState.findingList -Code 'CFG-JSON-LoadFailed' -Severity 'High' `
+      -Message "The configuration cannot be used; nothing was changed. $($_.Exception.Message)"
   }
-}
-
-function Write-ConsoleReportSection03 {
-  param([hashtable]$RunState)
-if ($RunState.findings.Count -gt 0) {
-    Write-UiLine -Text "" -Color $cInfo
-    Write-UiLine -Text "Findings (top 20):" -Color $cTitle
-
-    foreach ($f in ($RunState.findings | Select-Object -First 20)) {
-      $sevColor = switch ($f.Severity) {
-        'High'   { $cBad }
-        'Medium' { $cWarn }
-        default  { $cInfo }
-      }
-      Write-UiLine -Text ("  [{0}] {1}: {2}" -f $f.Severity, $f.Code, $f.Message) -Color $sevColor
-    }
-
-    if ($RunState.findings.Count -gt 20) {
-      Write-UiLine -Text ("  (Only first 20 shown; total findings: {0})" -f $RunState.findings.Count) -Color $cDim
-    }
+  # The command line wins over the file.
+  foreach ($name in 'EnableControlledFolderAccess', 'EnableNetworkProtection', 'ApplyNetworkProtectionServerPrereqs', 'DisableDatagramProcessingOnWinServer') {
+    if (-not $Bound.ContainsKey($name) -and $values.ContainsKey($name)) { $RunState[$name] = $values[$name] }
   }
-}
-
-function Write-ConsoleReportSection04 {
-  param([hashtable]$RunState)
-if ($RunState.Summary.ExportPath) {
-    Write-UiLine -Text "" -Color $cInfo
-    Write-UiLine -Text ("CSV export : {0}" -f $RunState.Summary.ExportPath) -Color $cDim
-  }
-
-  Write-UiLine -Text "" -Color $cInfo
-}
-
-function Write-ConsoleReport {
-  param(
-    [Parameter(Mandatory)]$Summary,
-    [Parameter(Mandatory)]$Before,
-    [Parameter(Mandatory)]$After,
-    [object[]]$FindingList = @()
-  , [hashtable]$RunState)
-  $RunState.After = $After
-  $RunState.Before = $Before
-  $RunState.FindingList = $FindingList
-  $RunState.Summary = $Summary
-
-    . Write-ConsoleReportSection01 -RunState $RunState
-    . Write-ConsoleReportSection02 -RunState $RunState
-    . Write-ConsoleReportSection03 -RunState $RunState
-    . Write-ConsoleReportSection04 -RunState $RunState
+  $RunState.ExportPath = Resolve-OperatorControlledOutputPath -ExplicitPath $RunState.ExportPath `
+    -ConfiguredPath $values['ExportPath'] -SettingName 'ExportPath'
 }
 
 # -----------------------------
-# Preconditions
+# Main
 # -----------------------------
 
-function Invoke-Capability44MainPhase01 {
+# Current operating system and preferences; $false (with a finding) when either cannot be read.
+function Read-Capability44Machine {
   param([hashtable]$RunState)
-  Require-Admin
-
-  Ensure-Cmdlet -Name 'Get-MpPreference'
-  Ensure-Cmdlet -Name 'Set-MpPreference'
-
-  # -----------------------------
-  # Init + safe defaults
-  # -----------------------------
-
-  $RunState.findingList = Get-FindingsList
-
-  $ConfigJsonPath = Normalize-OptionalPath -Path $ConfigJsonPath
-  $RunState.ExportPath     = Normalize-OptionalPath -Path $RunState.ExportPath
-
-  $RunState.defaults = [pscustomobject]@{
-    EnableControlledFolderAccess          = 'Enabled'
-    EnableNetworkProtection               = 'Enabled'
-    ApplyNetworkProtectionServerPrereqs   = $false
-    DisableDatagramProcessingOnWinServer  = $true
-    ExportPath                            = $null
+  try {
+    Ensure-Cmdlet -Name 'Get-MpPreference' | Out-Null
+    Ensure-Cmdlet -Name 'Set-MpPreference' | Out-Null
+    $RunState.os = Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop
+    $RunState.isServer = ($RunState.os.ProductType -ne 1)
+    $RunState.before = Get-Capability44State -Phase 'Before'
+    return $true
+  } catch {
+    if ($Mode -eq 'Remediate') { $RunState.failed = $true }
+    Add-Finding -FindingList $RunState.findingList -Code 'DEF-ReadFailed' -Severity 'High' `
+      -Message "The operating system or the Defender preferences could not be checked: $($_.Exception.Message)"
+    return $false
   }
-
-  # -----------------------------
-  # JSON optional (CLI wins)
-  # -----------------------------
-
-  $cfgResult   = Load-ConfigFromJson -Path $ConfigJsonPath -FindingList $RunState.findingList
-  $RunState.config      = $cfgResult.Config
-  $RunState.findingList = $cfgResult.FindingList
-
-  $RunState.allowedCfa = @('Disabled','Enabled','AuditMode','BlockDiskModificationOnly','AuditDiskModificationOnly')
-  $RunState.allowedNp  = @('Disabled','Enabled','AuditMode')
 }
-function Invoke-Capability44MainPhase02 {
+
+function New-Capability44Summary {
   param([hashtable]$RunState)
-  if ($RunState.config) {
-    if (-not $script:__EntryBoundParameters.ContainsKey('EnableControlledFolderAccess')) {
-      $RunState.EnableControlledFolderAccess = Get-SafeToken -Value (Get-Capability44ConfigValue -Config $RunState.config -Name 'EnableControlledFolderAccess') -Allowed $RunState.allowedCfa -Default $RunState.defaults.EnableControlledFolderAccess
-    }
-    if (-not $script:__EntryBoundParameters.ContainsKey('EnableNetworkProtection')) {
-      $RunState.EnableNetworkProtection = Get-SafeToken -Value (Get-Capability44ConfigValue -Config $RunState.config -Name 'EnableNetworkProtection') -Allowed $RunState.allowedNp -Default $RunState.defaults.EnableNetworkProtection
-    }
-    if (-not $script:__EntryBoundParameters.ContainsKey('ApplyNetworkProtectionServerPrereqs')) {
-      $RunState.ApplyNetworkProtectionServerPrereqs = Get-SafeBool -Value (Get-Capability44ConfigValue -Config $RunState.config -Name 'ApplyNetworkProtectionServerPrereqs') -Default $RunState.defaults.ApplyNetworkProtectionServerPrereqs
-    }
-    if (-not $script:__EntryBoundParameters.ContainsKey('DisableDatagramProcessingOnWinServer')) {
-      $RunState.DisableDatagramProcessingOnWinServer = Get-SafeBool -Value (Get-Capability44ConfigValue -Config $RunState.config -Name 'DisableDatagramProcessingOnWinServer') -Default $RunState.defaults.DisableDatagramProcessingOnWinServer
-    }
-    $configuredExportPath = Normalize-OptionalPath -Path ([string](Get-Capability44ConfigValue -Config $RunState.config -Name 'ExportPath'))
-    $RunState.ExportPath = Resolve-OperatorControlledOutputPath -ExplicitPath $RunState.ExportPath `
-      -ConfiguredPath $configuredExportPath -SettingName 'ExportPath'
-  }
-}
-function Invoke-Capability44MainPhase03 {
-  param([hashtable]$RunState)
-  $os = Get-OsInfo
-  $RunState.isServer = ($os.ProductType -ne 1)
-
-  $pref = Get-MpPreference
-
-  $RunState.before = [pscustomobject]@{
-    PSTypeName             = 'Defender.State'
-    Phase                  = 'Before'
-    ControlledFolderAccess = Convert-CfaStateToToken $pref.EnableControlledFolderAccess
-    NetworkProtection      = Convert-NpStateToToken  $pref.EnableNetworkProtection
-    AllowNPOnWinServer     = $pref.AllowNetworkProtectionOnWinServer
-    AllowNPDownLevel       = $pref.AllowNetworkProtectionDownLevel
-    AllowDatagramOnServer  = $pref.AllowDatagramProcessingOnWinServer
-  }
-
-  # -----------------------------
-  # Audit findings
-  # -----------------------------
-
-  if ($RunState.EnableControlledFolderAccess -ne $RunState.before.ControlledFolderAccess) {
-    $RunState.findingList = Add-Finding -FindingList $RunState.findingList -Code 'DEF-CFA-NotDesired' -Severity 'Medium' -Message (
-      "ControlledFolderAccess is '{0}', desired '{1}'." -f $RunState.before.ControlledFolderAccess, $RunState.EnableControlledFolderAccess
-    ) -Extra @{ Current = $RunState.before.ControlledFolderAccess; Desired = $RunState.EnableControlledFolderAccess } -PassThru
-  }
-
-  if ($RunState.EnableNetworkProtection -ne $RunState.before.NetworkProtection) {
-    $RunState.findingList = Add-Finding -FindingList $RunState.findingList -Code 'DEF-NP-NotDesired' -Severity 'Medium' -Message (
-      "NetworkProtection is '{0}', desired '{1}'." -f $RunState.before.NetworkProtection, $RunState.EnableNetworkProtection
-    ) -Extra @{ Current = $RunState.before.NetworkProtection; Desired = $RunState.EnableNetworkProtection } -PassThru
-  }
-}
-function Invoke-Capability44MainPhase04 {
-  param([hashtable]$RunState)
-  if ($RunState.isServer -and $RunState.ApplyNetworkProtectionServerPrereqs) {
-    if ($pref.AllowNetworkProtectionOnWinServer -ne $true) {
-      $RunState.findingList = Add-Finding -FindingList $RunState.findingList -Code 'DEF-NP-ServerPrereq-Missing' -Severity 'High' -Message (
-        "Windows Server: AllowNetworkProtectionOnWinServer is '{0}', desired '$true'." -f $pref.AllowNetworkProtectionOnWinServer
-      ) -TypeName 'Defender.AuditFinding' -PassThru
-    }
-    if ($null -ne $pref.AllowNetworkProtectionDownLevel -and $pref.AllowNetworkProtectionDownLevel -ne $true) {
-      $RunState.findingList = Add-Finding -FindingList $RunState.findingList -Code 'DEF-NP-DownLevelPrereq-Missing' -Severity 'High' -Message (
-        "Windows Server: AllowNetworkProtectionDownLevel is '{0}', desired '$true'." -f $pref.AllowNetworkProtectionDownLevel
-      ) -TypeName 'Defender.AuditFinding' -PassThru
-    }
-  }
-}
-function Invoke-Capability44MainPhase05 {
-  param([hashtable]$RunState)
-  if ($RunState.isServer -and $RunState.DisableDatagramProcessingOnWinServer) {
-    if ($null -ne $pref.AllowDatagramProcessingOnWinServer -and $pref.AllowDatagramProcessingOnWinServer -ne $false) {
-      $RunState.findingList = Add-Finding -FindingList $RunState.findingList -Code 'DEF-NP-DatagramProcessing-NotRecommended' -Severity 'Medium' -Message (
-        "Windows Server: AllowDatagramProcessingOnWinServer is '{0}', recommended '$false'." -f $pref.AllowDatagramProcessingOnWinServer
-      ) -TypeName 'Defender.AuditFinding' -PassThru
-    }
-  }
-}
-function Invoke-Capability44MainPhase06 {
-  param([hashtable]$RunState)
-  if ($Mode -eq 'Remediate') {
-    if ($script:__EntryCmdlet.ShouldProcess($env:COMPUTERNAME, "Configure Defender: CFA + NP")) {
-
-      $setParams = @{
-        EnableControlledFolderAccess = $RunState.EnableControlledFolderAccess
-        EnableNetworkProtection      = $RunState.EnableNetworkProtection
-      }
-
-      if ($RunState.isServer -and $RunState.ApplyNetworkProtectionServerPrereqs) {
-        $setParams['AllowNetworkProtectionOnWinServer'] = $true
-        $setParams['AllowNetworkProtectionDownLevel']   = $true
-      }
-
-      if ($RunState.isServer -and $RunState.DisableDatagramProcessingOnWinServer) {
-        $setParams['AllowDatagramProcessingOnWinServer'] = $false
-      }
-
-      Set-MpPreference @setParams
-    }
-  }
-}
-function Test-Capability44FindingResolved {
-  param([string]$Code, $After, [hashtable]$RunState)
-  switch ($Code) {
-    'DEF-CFA-NotDesired' { return ($After.ControlledFolderAccess -eq $RunState.EnableControlledFolderAccess) }
-    'DEF-NP-NotDesired' { return ($After.NetworkProtection -eq $RunState.EnableNetworkProtection) }
-    'DEF-NP-ServerPrereq-Missing' { return ($After.AllowNPOnWinServer -eq $true) }
-    'DEF-NP-DownLevelPrereq-Missing' { return ($After.AllowNPDownLevel -eq $true) }
-    'DEF-NP-DatagramProcessing-NotRecommended' { return ($After.AllowDatagramOnServer -eq $false) }
-    default { return $false }
-  }
-}
-# Remediate only: a drift finding whose after-state matches the target is resolved.
-function Set-Capability44ResolvedFindings {
-  param($FindingList, $After, [hashtable]$RunState)
-  foreach ($finding in @($FindingList)) {
-    if (Test-Capability44FindingResolved -Code ([string]$finding.Code) -After $After -RunState $RunState) {
-      $finding | Add-Member -NotePropertyName Resolved -NotePropertyValue $true -Force
-    }
-  }
-}
-function Invoke-Capability44MainPhase07 {
-  param([hashtable]$RunState)
-  $prefAfter = Get-MpPreference
-
-  $RunState.after = [pscustomobject]@{
-    PSTypeName             = 'Defender.State'
-    Phase                  = 'After'
-    ControlledFolderAccess = Convert-CfaStateToToken $prefAfter.EnableControlledFolderAccess
-    NetworkProtection      = Convert-NpStateToToken  $prefAfter.EnableNetworkProtection
-    AllowNPOnWinServer     = $prefAfter.AllowNetworkProtectionOnWinServer
-    AllowNPDownLevel       = $prefAfter.AllowNetworkProtectionDownLevel
-    AllowDatagramOnServer  = $prefAfter.AllowDatagramProcessingOnWinServer
-  }
-  if ($Mode -eq 'Remediate') { Set-Capability44ResolvedFindings -FindingList $RunState.findingList -After $RunState.after -RunState $RunState }
-
-  # -----------------------------
-  # Summary + export
-  # -----------------------------
-
-  $RunState.summary = [pscustomobject]@{
+  return [pscustomobject]@{
     PSTypeName      = 'Defender.AuditSummary'
     ComputerName    = $env:COMPUTERNAME
-    OS              = $os.Caption
-    Version         = $os.Version
+    OS              = Get-OptionalProperty -Object $RunState.os -Name 'Caption'
+    Version         = Get-OptionalProperty -Object $RunState.os -Name 'Version'
     IsServer        = $RunState.isServer
     Mode            = $Mode
     Timestamp       = (Get-Date)
@@ -528,35 +251,42 @@ function Invoke-Capability44MainPhase07 {
     DesiredNP       = $RunState.EnableNetworkProtection
     ApplyNPPrereqs  = [bool]$RunState.ApplyNetworkProtectionServerPrereqs
     DisableDatagram = [bool]$RunState.DisableDatagramProcessingOnWinServer
-    ConfigJsonPath  = $(if ($ConfigJsonPath) { '[configured path]' } else { $null })
+    ConfigJsonPath  = $(if ($RunState.configPath) { '[configured path]' } else { $null })
     ExportPath      = $RunState.ExportPath
   }
-
-  if ($RunState.ExportPath) {
-    $dir = Split-Path -Path $RunState.ExportPath -Parent
-    if ($dir -and -not (Test-Path -LiteralPath $dir)) {
-      New-Item -Path $dir -ItemType Directory -Force | Out-Null
-    }
-    $RunState.summary | Export-Csv -Path $RunState.ExportPath -NoTypeInformation -Encoding UTF8
-  }
-
-  # -----------------------------
-  # Formatted console output (no pipeline output)
-  # -----------------------------
-
-  Write-ConsoleReport -Summary $RunState.summary -Before $RunState.before -After $RunState.after -FindingList $RunState.findingList -RunState $RunState
 }
+
+function Invoke-Capability44Assessment {
+  param([hashtable]$RunState)
+  # Read before the machine is queried: only an unusable configuration has failed the run so far.
+  $blocked = $RunState.failed
+  if (-not (Read-Capability44Machine -RunState $RunState)) { return }
+  $RunState.preferences = @(Get-Capability44Preference -RunState $RunState)
+  foreach ($preference in $RunState.preferences) { Add-Capability44DriftFinding -RunState $RunState -Preference $preference }
+  Add-Capability44ServerNote -RunState $RunState
+  if ($Mode -eq 'Remediate' -and -not $blocked) { Invoke-Capability44Remediation -RunState $RunState }
+  $RunState.after = Get-Capability44AfterState -RunState $RunState
+}
+
 function Invoke-Capability44Main {
   param($EntryBoundParameters, $EntryCmdlet, [hashtable]$RunState)
-  $script:__EntryBoundParameters = $EntryBoundParameters
-  $script:__EntryCmdlet = $EntryCmdlet
-  . Invoke-Capability44MainPhase01 -RunState $RunState
-  . Invoke-Capability44MainPhase02 -RunState $RunState
-  . Invoke-Capability44MainPhase03 -RunState $RunState
-  . Invoke-Capability44MainPhase04 -RunState $RunState
-  . Invoke-Capability44MainPhase05 -RunState $RunState
-  . Invoke-Capability44MainPhase06 -RunState $RunState
-  . Invoke-Capability44MainPhase07 -RunState $RunState
+  Require-Admin
+  $RunState.entry = $EntryCmdlet
+  $RunState.findingList = Get-FindingsList
+  $RunState.changes = New-Object System.Collections.Generic.List[string]
+  $RunState.previousValues = @()
+  $RunState.failed = $false
+  $RunState.os = $null
+  $RunState.isServer = $false
+  $RunState.before = $null
+  $RunState.after = $null
+  Initialize-Capability44Settings -RunState $RunState -Bound $EntryBoundParameters
+  Invoke-Capability44Assessment -RunState $RunState
+  $RunState.summary = New-Capability44Summary -RunState $RunState
+  if ($RunState.ExportPath) { Invoke-ReportExport -FindingList $RunState.findingList -Summary $RunState.summary -Export { Save-Csv -InputObject @($RunState.summary) -Path $RunState.ExportPath } }
+  if ($RunState.before -and $RunState.after -and -not $Quiet) {
+    Write-ConsoleReport -Summary $RunState.summary -Before $RunState.before -After $RunState.after -FindingList $RunState.findingList -RunState $RunState
+  }
 }
 . Invoke-Capability44Main -EntryBoundParameters $PSBoundParameters -EntryCmdlet $PSCmdlet -RunState $RunState
 
@@ -567,10 +297,10 @@ function Invoke-Capability44Main {
 # V2 output contract
 function Get-Capability44ResultToken {
   param([hashtable]$RunState)
-  return (Get-OpenFindingResultToken -Findings @($RunState.findingList) -Strict:([bool]$Strict))
+  return (Get-OpenFindingResultToken -Findings @($RunState.findingList) -Strict:([bool]$Strict) -Failed:([bool]$RunState.failed))
 }
 $resultToken = Get-Capability44ResultToken -RunState $RunState
-$v2Result = Get-V2ResultObject -ScriptName '44-Defender-Ransomware-NetworkProtection-AuditRemediate.ps1' -Mode $Mode -Result $resultToken -Findings (ConvertTo-ObjectArray -InputObject $RunState.findingList) -Summary $RunState.summary -Metadata @{ Before = $RunState.before; After = $RunState.after }
+$v2Result = Get-V2ResultObject -ScriptName '44-Defender-Ransomware-NetworkProtection-AuditRemediate.ps1' -Mode $Mode -Result $resultToken -Findings (ConvertTo-ObjectArray -InputObject $RunState.findingList) -Summary $RunState.summary -Metadata @{ Before = $RunState.before; After = $RunState.after; Changes = @($RunState.changes); PreviousValues = @($RunState.previousValues) }
 Write-ResultObject -ResultObject $v2Result -OutputFormat $OutputFormat -OutputPath $OutputPath
 if ($PassThru) { $v2Result }
 exit (Get-V2ExitCode -Result $resultToken)

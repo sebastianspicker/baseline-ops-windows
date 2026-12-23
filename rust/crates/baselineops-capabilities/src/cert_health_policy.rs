@@ -20,6 +20,8 @@ pub struct CertHealthParameters {
     pub expiry_warning_days: u16,
     /// Evaluate only certificates associated with a private key, without reading it.
     pub require_private_key: bool,
+    /// Also report certificates that have already expired.
+    pub include_expired: bool,
 }
 
 impl Default for CertHealthParameters {
@@ -27,6 +29,7 @@ impl Default for CertHealthParameters {
         Self {
             expiry_warning_days: 30,
             require_private_key: true,
+            include_expired: false,
         }
     }
 }
@@ -62,15 +65,25 @@ pub struct MachineCertificateMetadata {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub struct AutoEnrollmentPolicy {
-    /// The validated `AEPolicy` bitmask (only bits 0 through 2 are accepted).
-    pub flags: u8,
+    /// The validated `AEPolicy` bitmask: bits 0 through 2 and the disabled bit.
+    pub flags: u16,
 }
 
 impl AutoEnrollmentPolicy {
+    /// The `AEPolicy` bit that turns autoenrollment off.
+    pub const DISABLED: u16 = 0x8000;
+
+    /// Accepts only the known `AEPolicy` bits.
+    #[must_use]
+    pub fn from_registry(value: u32) -> Option<Self> {
+        let flags = u16::try_from(value).ok()?;
+        (flags & !(Self::DISABLED | 0b111) == 0).then_some(Self { flags })
+    }
+
     /// Whether the policy enables automatic enrollment.
     #[must_use]
     pub const fn auto_enrollment_enabled(self) -> bool {
-        self.flags & 0b100 != 0
+        self.flags & (Self::DISABLED | 0b100) == 0b100
     }
 }
 
@@ -130,6 +143,12 @@ fn evaluate_auto_enrollment_policy(
             Severity::High,
             "The fixed AutoEnrollment group policy does not enable automatic enrollment.",
         )),
+        Observation::Missing => findings.push(finding(
+            "CERT-AutoEnrollmentNotConfigured",
+            FindingStatus::Info,
+            Severity::Info,
+            "No AutoEnrollment group policy is configured.",
+        )),
         value => incomplete("CERT-AutoEnrollmentPolicyIncomplete", value, findings),
     }
 }
@@ -151,34 +170,46 @@ fn evaluate_machine_certificates(
     if relevant.is_empty() {
         findings.push(finding(
             "CERT-NoEligibleMachineCertificates",
-            FindingStatus::Warning,
-            Severity::Medium,
+            FindingStatus::Info,
+            Severity::Info,
             "No machine certificate matched the fixed read-only eligibility policy.",
         ));
         return;
     }
+    findings.extend(
+        relevant
+            .into_iter()
+            .filter_map(|certificate| expiry_finding(certificate, parameters, now)),
+    );
+}
+
+fn expiry_finding(
+    certificate: &MachineCertificateMetadata,
+    parameters: &CertHealthParameters,
+    now: i64,
+) -> Option<PolicyFinding> {
     let warning_window_seconds = i64::from(parameters.expiry_warning_days) * 86_400;
-    for certificate in relevant {
-        let remaining_seconds = certificate.not_after_unix_seconds.saturating_sub(now);
-        if remaining_seconds < 0 {
-            findings.push(certificate_finding(
-                "CERT-Expired",
-                FindingStatus::Fail,
-                Severity::High,
-                certificate,
-                remaining_seconds,
-            ));
-        } else if remaining_seconds <= warning_window_seconds {
-            let severity = expiry_severity(remaining_seconds);
-            findings.push(certificate_finding(
-                "CERT-Expiring",
-                FindingStatus::Warning,
-                severity,
-                certificate,
-                remaining_seconds,
-            ));
-        }
-    }
+    let remaining_seconds = certificate.not_after_unix_seconds.saturating_sub(now);
+    let (code, status, severity) = if remaining_seconds < 0 {
+        parameters.include_expired.then_some((
+            "CERT-Expired",
+            FindingStatus::Fail,
+            Severity::High,
+        ))?
+    } else {
+        (remaining_seconds <= warning_window_seconds).then_some((
+            "CERT-Expiring",
+            FindingStatus::Warning,
+            expiry_severity(remaining_seconds),
+        ))?
+    };
+    Some(certificate_finding(
+        code,
+        status,
+        severity,
+        certificate,
+        remaining_seconds,
+    ))
 }
 
 fn expiry_severity(remaining_seconds: i64) -> Severity {
@@ -294,7 +325,7 @@ mod tests {
         assert!(
             CertHealthParameters {
                 expiry_warning_days: 0,
-                require_private_key: true
+                ..CertHealthParameters::default()
             }
             .validate()
             .is_err()
@@ -304,10 +335,7 @@ mod tests {
                 1_000_000 + 7 * 86_400,
                 true,
             )])),
-            &CertHealthParameters {
-                expiry_warning_days: 30,
-                require_private_key: true,
-            },
+            &CertHealthParameters::default(),
             1_000_000,
         );
         assert_eq!(audit.findings[0].code, "CERT-Expiring");
@@ -329,13 +357,49 @@ mod tests {
     }
 
     #[test]
-    fn expired_certificates_are_not_hidden_by_warning_threshold() {
+    fn expired_certificates_are_reported_only_on_request() {
+        let audit = |include_expired| {
+            evaluate_cert_health(
+                observation(Observation::Present(vec![
+                    certificate(999_999, true),
+                    certificate(1_000_000 + 365 * 86_400, true),
+                ])),
+                &CertHealthParameters {
+                    include_expired,
+                    ..CertHealthParameters::default()
+                },
+                1_000_000,
+            )
+        };
+        assert!(audit(false).findings.is_empty());
+        let included = audit(true);
+        assert_eq!(included.findings[0].code, "CERT-Expired");
+        assert_eq!(included.findings[0].status, FindingStatus::Fail);
+    }
+
+    #[test]
+    fn unconfigured_host_with_an_empty_store_is_only_informational() {
         let audit = evaluate_cert_health(
-            observation(Observation::Present(vec![certificate(999_999, true)])),
+            CertHealthObservation {
+                auto_enrollment_policy: Observation::Missing,
+                machine_certificates: Observation::Present(vec![]),
+            },
             &CertHealthParameters::default(),
             1_000_000,
         );
-        assert_eq!(audit.findings[0].code, "CERT-Expired");
-        assert_eq!(audit.findings[0].status, FindingStatus::Fail);
+        assert!(
+            audit
+                .findings
+                .iter()
+                .all(|finding| finding.status == FindingStatus::Info)
+        );
+    }
+
+    #[test]
+    fn disabled_bit_is_reported_as_disabled() {
+        let policy = AutoEnrollmentPolicy::from_registry(0x8000).expect("disabled policy");
+        assert!(!policy.auto_enrollment_enabled());
+        assert!(AutoEnrollmentPolicy::from_registry(0x1_0000).is_none());
+        assert!(AutoEnrollmentPolicy::from_registry(0x10).is_none());
     }
 }

@@ -28,11 +28,11 @@ pub enum SmbEncryptionField {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields, rename_all = "snake_case")]
 pub struct SmbEncryptionPolicy {
-    /// Require encryption for this computer's SMB server.
+    /// Require encryption for this computer's SMB server; `false` leaves it unmanaged.
     pub server_encrypt_data: bool,
-    /// Reject server clients that cannot use encryption.
+    /// Reject server clients that cannot use encryption; opt-in, it can cut off clients.
     pub server_reject_unencrypted_access: bool,
-    /// Require encryption for this computer's outbound SMB client connections.
+    /// Require encryption for outbound SMB connections; opt-in, it can cut off targets.
     pub client_require_encryption: bool,
 }
 
@@ -40,8 +40,8 @@ impl Default for SmbEncryptionPolicy {
     fn default() -> Self {
         Self {
             server_encrypt_data: true,
-            server_reject_unencrypted_access: true,
-            client_require_encryption: true,
+            server_reject_unencrypted_access: false,
+            client_require_encryption: false,
         }
     }
 }
@@ -177,7 +177,7 @@ pub fn build_smb_encryption_plan(
     ]
     .into_iter()
     .filter_map(|(field, observed, desired)| match observed {
-        Observation::Present(actual) if *actual != desired => Some(SmbEncryptionDrift {
+        Observation::Present(actual) if desired && !*actual => Some(SmbEncryptionDrift {
             field,
             observed: *actual,
             desired,
@@ -201,6 +201,10 @@ fn evaluate(
     findings: &mut Vec<PolicyFinding>,
     plan_blockers: &mut Vec<&'static str>,
 ) {
+    // A switch that is off is not managed: nothing is judged or planned for it.
+    if !desired {
+        return;
+    }
     match observed {
         Observation::Present(actual) if *actual == desired => {}
         Observation::Present(actual) => findings.push(PolicyFinding {
@@ -234,8 +238,8 @@ fn evaluate(
 fn read_only_exclusion() -> PolicyFinding {
     PolicyFinding {
         code: "SMB-ReadOnlyFoundation",
-        status: FindingStatus::Warning,
-        severity: Severity::Low,
+        status: FindingStatus::Info,
+        severity: Severity::Info,
         message: "This is a fixed local read-only SMB configuration assessment; it does not prove SMB negotiation, per-share state, remote reachability, or legacy-script parity.".into(),
         evidence: JsonMap::from([("read_only".into(), json!(true))]),
     }
@@ -292,7 +296,11 @@ mod tests {
     fn incomplete_evidence_fails_closed_and_cannot_plan() {
         let mut observation = complete();
         observation.client_require_encryption = Observation::AccessDenied;
-        let audit = evaluate_smb_encryption(observation.clone(), &SmbEncryptionPolicy::default());
+        let policy = SmbEncryptionPolicy {
+            client_require_encryption: true,
+            ..SmbEncryptionPolicy::default()
+        };
+        let audit = evaluate_smb_encryption(observation.clone(), &policy);
         assert!(
             audit
                 .findings
@@ -300,7 +308,7 @@ mod tests {
                 .any(|finding| finding.code == "SMB-EncryptionEvidenceIncomplete")
         );
         assert!(!audit.plan_blockers.is_empty());
-        assert!(build_smb_encryption_plan(observation, &SmbEncryptionPolicy::default()).is_err());
+        assert!(build_smb_encryption_plan(observation, &policy).is_err());
     }
 
     #[test]

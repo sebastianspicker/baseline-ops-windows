@@ -6,7 +6,8 @@ Audit WDAC / App Control for Business indicators (best-effort).
 .DESCRIPTION
 - Reads Code Integrity Operational events (recent).
 - Scans for deployed policy files in common OS and EFI locations (EFI best-effort).
-- Supports optional JSON config overrides (safe defaults if missing/invalid).
+- Supports optional JSON config overrides. A config that cannot be used (missing, empty, invalid, wrong value)
+  makes the run FAIL. Scan folders are fixed local folders.
 - Optional CSV export.
 - Prints a console summary at the end.
 
@@ -38,7 +39,7 @@ Max number of events to include in export.
 
 
 .PARAMETER Mode
-  Execution mode. 'Audit' reports only; 'Remediate' applies changes.
+  Accepted for the common interface. The script has no remediation; Remediate adds a finding and audits.
 
 .PARAMETER ConfigPath
   Path to JSON configuration file.
@@ -119,7 +120,7 @@ function Initialize-Capability43Runtime {
 Import-Module (Join-Path $script:LibPath 'Output.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'Console.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'Common.psm1') -Force -DisableNameChecking
-Import-Module (Join-Path $script:LibPath 'Config.psm1') -Force
+Import-Module (Join-Path $script:LibPath 'JsonCatalog.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'Results.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'Serialization.psm1') -Force
 
@@ -144,9 +145,6 @@ if ([string]::IsNullOrWhiteSpace($ConfigPath) -and -not [string]::IsNullOrWhiteS
 # Findings
 # --------------------------
 $script:Findings = Get-FindingsList
-$Findings = $script:Findings
-$RunState.strictModeEnabled = [bool]$Strict
-$RunState.noColorEnabled = [bool]$NoColor
 
 $RunState.isWindowsHost = ($env:OS -eq 'Windows_NT')
   $script:RunState = $RunState
@@ -188,86 +186,21 @@ if (-not $RunState.isWindowsHost) {
 }
 
 if ($Mode -eq 'Remediate') {
-  Add-Finding -FindingList $script:Findings -Code 'AC-ModeDowngradeToAudit' -Severity 'Warning' -Message 'Remediate mode is not supported by this script; running in audit behavior.'
+  Add-Finding -FindingList $script:Findings -Code 'AC-ModeDowngradeToAudit' -Severity 'Medium' -Message 'Remediate mode is not supported by this script; running in audit behavior.'
 }
 
 # --------------------------
 # Main
 # --------------------------
-function Invoke-Capability43MainPhase05Step01 {
-  param([hashtable]$RunState)
-Add-Finding -FindingList $script:Findings -Code 'AC-DisabledByConfig' -Severity 'Info' -Message 'Audit disabled by config; exiting.'
-
-    $summary = [pscustomobject]@{
-      ComputerName  = $env:COMPUTERNAME
-      LikelyActive  = $null
-      FindingsCount = $script:Findings.Count
-      Timestamp     = Get-Date
-    }
-
-    $emptyIndicators = [pscustomobject]@{
-      CodeIntegrityLogName = 'Microsoft-Windows-CodeIntegrity/Operational'
-      LookbackHours        = $HoursBack
-      RunningAsAdmin       = Test-IsAdmin
-      CILogEnabled         = $null
-      RecentCIEventsCount  = 0
-      PolicyFilesCount     = 0
-      LikelyActive         = $null
-      ScannedRootsCount    = 0
-    }
-
-    $findingsAL = ConvertTo-ArrayList -InputObject $script:Findings.ToArray()
-
-    if (-not $Quiet) {
-      Write-ConsoleSummary -Summary $summary -Findings $findingsAL `
-        -CustomFields ([ordered]@{
-          RunningAsAdmin   = $emptyIndicators.RunningAsAdmin
-          'CI Log Enabled' = $emptyIndicators.CILogEnabled
-          'CI Events'      = $emptyIndicators.RecentCIEventsCount
-          'Policies Found' = $emptyIndicators.PolicyFilesCount
-          LikelyActive     = $summary.LikelyActive
-        })
-      if ($config.PreferWriteInformation) {
-        Write-Information ("AppControl audit complete. LikelyActive={0}" -f $summary.LikelyActive) -InformationAction Continue
-      }
-    }
-
-    $disabledFindings = @($script:Findings.ToArray())
-    $disabledResultToken = if ($RunState.strictModeEnabled -and $disabledFindings.Count -gt 0) { 'FAIL' } elseif ($disabledFindings.Count -gt 0) { 'WARN' } else { 'OK' }
-    $disabledResult = Get-V2ResultObject `
-      -ScriptName '43-AppControlForBusiness-Audit.ps1' `
-      -Mode 'Audit' `
-      -Result $disabledResultToken `
-      -Findings $disabledFindings `
-      -Summary $summary `
-      -Metadata @{ Indicators = $emptyIndicators; PolicyFiles = @(); RecentEvents = @() }
-
-    Write-ResultObject -ResultObject $disabledResult -OutputFormat $OutputFormat -OutputPath $OutputPath
-}
-
-function Invoke-Capability43MainPhase05Step02 {
-if ($PassThru) { $disabledResult }
-    exit (Get-V2ExitCode -Result $disabledResultToken)
-}
-
-function Invoke-Capability43MainPhase05 {
-  param([hashtable]$RunState)
-  if (-not $config.Enabled) {
-    . Invoke-Capability43MainPhase05Step01 -RunState $RunState
-. Invoke-Capability43MainPhase05Step02
-  }
-}
 . (Join-Path $PSScriptRoot 'internal/43-AppControlForBusiness-Audit.helpers.ps1')
-. Invoke-Capability43Main -RunState $RunState
+. (Join-Path $PSScriptRoot 'internal/43-AppControlForBusiness-Audit.report.ps1')
+$run = Invoke-Capability43Main
 
-$resultToken = Get-Capability43ResultToken -RunState $RunState
-$RunState.resultObject = Get-V2ResultObject `
-  -ScriptName '43-AppControlForBusiness-Audit.ps1' `
-  -Mode 'Audit' `
-  -Result $resultToken `
-  -Findings $RunState.findingsArr `
-  -Summary $RunState.summary `
-  -Metadata @{ Indicators = $RunState.indicators; PolicyFiles = @($policyFiles); RecentEvents = @($RunState.events | Select-Object -First $ExportEventsTop); Strict = $RunState.strictModeEnabled; NoColor = $RunState.noColorEnabled }
+$findings = @($script:Findings.ToArray())
+$resultToken = Get-OpenFindingResultToken -Findings $findings -Strict:$Strict -Failed:$run.Failed
+$metadata = @{ Indicators = $run.Audit.Indicators; PolicyFiles = @($run.Audit.PolicyFiles); RecentEvents = @($run.Audit.Events | Select-Object -First $ExportEventsTop); Strict = [bool]$Strict; NoColor = [bool]$NoColor }
+$RunState.resultObject = Get-V2ResultObject -ScriptName '43-AppControlForBusiness-Audit.ps1' -Mode 'Audit' -Result $resultToken `
+  -Findings $findings -Summary $run.Summary -Metadata $metadata
 
 Write-ResultObject -ResultObject $RunState.resultObject -OutputFormat $OutputFormat -OutputPath $OutputPath
 if ($PassThru) { $RunState.resultObject }

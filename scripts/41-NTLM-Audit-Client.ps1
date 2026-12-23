@@ -19,7 +19,7 @@ Optional CSV path for the summary. Findings are exported as "<base>_findings.csv
 
 .PARAMETER ConfigPath
 Optional JSON config file path supplied with $ConfigPath.
-If present, settings override defaults; if missing/invalid, defaults are used.
+If present, settings override defaults. A file that is given but cannot be used fails the run.
 
 .JSON (optional)
 Supported properties (all optional):
@@ -34,7 +34,7 @@ Supported properties (all optional):
 
 
 .PARAMETER Mode
-  Execution mode. 'Audit' reports only; 'Remediate' applies changes.
+  This script only audits. 'Remediate' changes nothing and adds a finding.
 
 .PARAMETER OutputFormat
   Output format: Console, Json, Csv, or None.
@@ -68,12 +68,8 @@ Pipeline emits:
 param(
   [ValidateRange(0,5)]
   [int]$MinimumLevel = 3,
-
   [string]$ExportPath,
-
-  [string]$ConfigPath
-
-,
+  [string]$ConfigPath,
   [ValidateSet('Audit','Remediate')][string]$Mode = 'Audit',
   [ValidateSet('Console','Json','Csv','None')][string]$OutputFormat = 'Console',
   [string]$OutputPath,
@@ -87,11 +83,10 @@ param(
 Import-Module (Join-Path $script:LibPath 'Output.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'Common.psm1') -Force -DisableNameChecking
 Import-Module (Join-Path $script:LibPath 'Console.psm1') -Force
-Import-Module (Join-Path $script:LibPath 'Registry.psm1') -Force -DisableNameChecking
 Import-Module (Join-Path $script:LibPath 'JsonCatalog.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'Results.psm1') -Force
-Import-Module (Join-Path $script:LibPath Serialization.psm1) -Force
-
+Import-Module (Join-Path $script:LibPath 'Validation.psm1') -Force
+Import-Module (Join-Path $script:LibPath 'Serialization.psm1') -Force
 
 Set-StrictMode -Version Latest
 $script:__V2Context = Initialize-V2Context -ScriptName '41-NTLM-Audit-Client.ps1' -BoundParameters $PSBoundParameters `
@@ -100,8 +95,7 @@ if ($script:__V2Context.Quiet) { $InformationPreference = 'SilentlyContinue'; $V
 $script:NoColor = [bool]$script:__V2Context.NoColor
 $ErrorActionPreference = 'Stop'
 
-$isWindowsHost = ($env:OS -eq 'Windows_NT')
-if (-not $isWindowsHost) {
+if ($env:OS -ne 'Windows_NT') {
   $summary = [pscustomobject]@{
     ComputerName = $env:COMPUTERNAME
     Timestamp    = Get-Date
@@ -145,211 +139,158 @@ function Get-DefaultConfig {
   }
 }
 
-function Merge-ConfigSection01 {
-  param([hashtable]$RunState)
-$cfg = [pscustomobject]@{
-    MinimumLevel      = $RunState.Base.MinimumLevel
-    SeverityTooLow    = $RunState.Base.SeverityTooLow
-    SeverityLmAllowed = $RunState.Base.SeverityLmAllowed
-    SeverityNtlmv1    = $RunState.Base.SeverityNtlmv1
-    EmitInfoFindings  = $RunState.Base.EmitInfoFindings
-    ConsoleMode       = $RunState.Base.ConsoleMode
-  }
-
-  if ($null -ne $RunState.Override.MinimumLevel -and $RunState.Override.MinimumLevel -is [int] -and $RunState.Override.MinimumLevel -ge 0 -and $RunState.Override.MinimumLevel -le 5) {
-    $cfg.MinimumLevel = [int]$RunState.Override.MinimumLevel
+# ConvertFrom-Json returns Int32 in Windows PowerShell and Int64 in PowerShell 7.
+function Test-NtlmSetting {
+  param([string]$Name, $Value)
+  switch -Wildcard ($Name) {
+    'MinimumLevel' { return ($Value -is [int] -or $Value -is [long]) -and $Value -in 0..5 }
+    'Severity*' { return $Value -in 'Info', 'Low', 'Medium', 'High' }
+    'EmitInfoFindings' { return $Value -is [bool] }
+    'ConsoleMode' { return $Value -in 'Pretty', 'Plain' }
   }
 }
 
-function Merge-ConfigSection02 {
-  param([hashtable]$RunState)
-foreach ($k in 'SeverityTooLow','SeverityLmAllowed','SeverityNtlmv1') {
-    if ($null -ne $RunState.Override.$k) {
-      $sv = [string]$RunState.Override.$k
-      if ($sv -in @('Info','Low','Medium','High')) { $cfg.$k = $sv }
-    }
+function Read-NtlmConfig {
+  param([string]$Path, [int]$CliMinimumLevel)
+  $config = Get-DefaultConfig -CliMinimumLevel $CliMinimumLevel
+  $user = Read-RequiredJsonFile -Path $Path
+  foreach ($name in @($config.PSObject.Properties | ForEach-Object { $_.Name })) {
+    $value = Get-OptionalProperty -Object $user -Name $name
+    if ($null -eq $value) { continue }
+    if (-not (Test-NtlmSetting -Name $name -Value $value)) { throw "Configuration file cannot be used: $name has an unusable value." }
+    $config.$name = $value
   }
-
-  if ($null -ne $RunState.Override.EmitInfoFindings) {
-    $cfg.EmitInfoFindings = [bool]$RunState.Override.EmitInfoFindings
-  }
+  return $config
 }
-
-function Merge-ConfigSection03 {
-  param([hashtable]$RunState)
-if ($null -ne $RunState.Override.ConsoleMode) {
-    $cm = [string]$RunState.Override.ConsoleMode
-    if ($cm -in @('Pretty','Plain')) { $cfg.ConsoleMode = $cm }
-  }
-
-  $cfg
-}
-
-function Merge-Config {
-  [CmdletBinding()]
-  param(
-    [Parameter(Mandatory)] [pscustomobject]$Base,
-    [Parameter(Mandatory)] [pscustomobject]$Override
-  , [hashtable]$RunState)
-  $RunState.Base = $Base
-  $RunState.Override = $Override
-
-    . Merge-ConfigSection01 -RunState $RunState
-    . Merge-ConfigSection02 -RunState $RunState
-    . Merge-ConfigSection03 -RunState $RunState
-}
-
-function Import-JsonConfigOrDefault {
-  [CmdletBinding()]
-  param(
-    [string]$Path,
-    [Parameter(Mandatory)] [pscustomobject]$DefaultConfig
-  , [hashtable]$RunState)
-
-  $read = Read-JsonFileWithStatus -Path $Path
-  if (-not $read.Meta.Loaded) { return $DefaultConfig }
-
-  try {
-    Merge-Config -Base $DefaultConfig -Override $read.Data -RunState $RunState
-  } catch {
-    $DefaultConfig
-  }
-}
-
 
 #endregion Helpers
 
-#region Config
-function Invoke-Capability41MainPhase01 {
-  param([hashtable]$RunState)
-  $defaultConfig = Get-DefaultConfig -CliMinimumLevel $MinimumLevel
-  $config        = Import-JsonConfigOrDefault -Path $ConfigPath -DefaultConfig $defaultConfig -RunState $RunState
-  $MinimumLevel  = $config.MinimumLevel
+#region Audit
 
-  # Track whether a config file was successfully loaded (without leaking internal paths).
-  $RunState.configLoaded = $false
-  if (-not [string]::IsNullOrWhiteSpace($ConfigPath) -and (Test-Path -LiteralPath $ConfigPath)) {
-    try {
-      $raw = Get-BoundedUtf8FileContent -Path $ConfigPath -MaximumBytes 1048576
-      if (-not [string]::IsNullOrWhiteSpace($raw)) {
-        $null = $raw | ConvertFrom-Json
-        $RunState.configLoaded = $true
-      }
-    } catch {
-      $RunState.configLoaded = $false
-    }
+# $null when the value is not set; throws when the registry cannot be read.
+function Get-LmCompatibilityLevel {
+  $item = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' -ErrorAction Stop
+  $value = Get-OptionalProperty -Object $item -Name 'LmCompatibilityLevel'
+  # Windows ignores a wrongly typed value.
+  if ($value -is [int]) { return $value }
+  return $null
+}
+
+function Add-LmInfoFinding {
+  param($Findings, [int]$Value)
+  if ($Value -ge 3 -and $Value -lt 5) {
+    Add-Finding -FindingList $Findings -Code 'NTLM-NTLMv2ClientOnly' -Severity 'Info' -Message `
+      ('LmCompatibilityLevel={0} ({1}). Client uses NTLMv2; depending on level, LM/NTLM may still be accepted.' -f $Value, (Convert-LmCompatibilityLevelToText -Value $Value))
+  } elseif ($Value -eq 5) {
+    Add-Finding -FindingList $Findings -Code 'NTLM-Strictest' -Severity 'Info' -Message `
+      'LmCompatibilityLevel=5 is the strictest setting (refuse LM and NTLM). Verify legacy compatibility before enforcing broadly.'
   }
-  #endregion Config
-
-  #region Audit
-  $RunState.findings = Get-FindingsList
-
-  $lsaPath = 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa'
-  $val     = Get-RegDwordOrNull -Path $lsaPath -Name 'LmCompatibilityLevel'
-  $RunState.valText = Convert-LmCompatibilityLevelToText -Value $val
-}
-function Invoke-Capability41MainPhase02Step01 {
-  param([hashtable]$RunState)
-if ($val -lt $MinimumLevel) {
-      Add-Finding -FindingList $RunState.findings -Code 'NTLM-LmCompatibilityTooLow' -Severity $config.SeverityTooLow -Message `
-        ('LmCompatibilityLevel={0} ({1}) is below MinimumLevel={2}.' -f $val, $RunState.valText, $MinimumLevel)
-    }
 }
 
-function Invoke-Capability41MainPhase02Step02 {
-  param([hashtable]$RunState)
-if ($val -le 1) {
-      Add-Finding -FindingList $RunState.findings -Code 'NTLM-LMAllowed' -Severity $config.SeverityLmAllowed -Message `
-        ('LmCompatibilityLevel={0} ({1}) allows LM/NTLM. Recommended minimum is 3 (NTLMv2 only), if compatible.' -f $val, $RunState.valText)
-    } elseif ($val -eq 2) {
-      Add-Finding -FindingList $RunState.findings -Code 'NTLM-NTLMv1ClientAuth' -Severity $config.SeverityNtlmv1 -Message `
-        'LmCompatibilityLevel=2 implies NTLMv1 for client auth (Send NTLM response only). Recommended minimum is 3 (NTLMv2), if compatible.'
-    } else {
-      if ($config.EmitInfoFindings) {
-        if ($val -ge 3 -and $val -lt 5) {
-          Add-Finding -FindingList $RunState.findings -Code 'NTLM-NTLMv2ClientOnly' -Severity 'Info' -Message `
-            ('LmCompatibilityLevel={0} ({1}). Client uses NTLMv2; depending on level, LM/NTLM may still be accepted.' -f $val, $RunState.valText)
-        } elseif ($val -eq 5) {
-          Add-Finding -FindingList $RunState.findings -Code 'NTLM-Strictest' -Severity 'Info' -Message `
-            'LmCompatibilityLevel=5 is the strictest setting (refuse LM and NTLM). Verify legacy compatibility before enforcing broadly.'
-        }
-      }
-    }
+function Test-LmCompatibilityLevel {
+  param($Findings, [int]$Value, $Config)
+  $text = Convert-LmCompatibilityLevelToText -Value $Value
+  if ($Value -lt $Config.MinimumLevel) {
+    Add-Finding -FindingList $Findings -Code 'NTLM-LmCompatibilityTooLow' -Severity $Config.SeverityTooLow -Message `
+      ('LmCompatibilityLevel={0} ({1}) is below MinimumLevel={2}.' -f $Value, $text, $Config.MinimumLevel)
+  }
+  if ($Value -le 1) {
+    Add-Finding -FindingList $Findings -Code 'NTLM-LMAllowed' -Severity $Config.SeverityLmAllowed -Message `
+      ('LmCompatibilityLevel={0} ({1}) allows LM/NTLM. Recommended minimum is 3 (NTLMv2 only), if compatible.' -f $Value, $text)
+  } elseif ($Value -eq 2) {
+    Add-Finding -FindingList $Findings -Code 'NTLM-NTLMv1ClientAuth' -Severity $Config.SeverityNtlmv1 -Message `
+      'LmCompatibilityLevel=2 implies NTLMv1 for client auth (Send NTLM response only). Recommended minimum is 3 (NTLMv2), if compatible.'
+  } elseif ($Config.EmitInfoFindings) {
+    Add-LmInfoFinding -Findings $Findings -Value $Value
+  }
 }
 
-function Invoke-Capability41MainPhase02 {
-  param([hashtable]$RunState)
-  if ($null -eq $val) {
-    Add-Finding -FindingList $RunState.findings -Code 'NTLM-LmCompatibilityNotDefined' -Severity 'Info' -Message `
+function Invoke-NtlmCheck {
+  param($Findings, $Config)
+  try {
+    $value = Get-LmCompatibilityLevel
+  } catch {
+    Add-Finding -FindingList $Findings -Code 'NTLM-QueryFailed' -Severity 'Medium' -Message ("LmCompatibilityLevel could not be checked: {0}" -f $_.Exception.Message)
+    return $null
+  }
+  if ($null -eq $value) {
+    Add-Finding -FindingList $Findings -Code 'NTLM-LmCompatibilityNotDefined' -Severity 'Info' -Message `
       'LmCompatibilityLevel is not set (policy not defined). Effective defaults may still apply; validate via GPO/RSOP if needed.'
   } else {
-    . Invoke-Capability41MainPhase02Step01 -RunState $RunState
-. Invoke-Capability41MainPhase02Step02 -RunState $RunState
+    Test-LmCompatibilityLevel -Findings $Findings -Value $value -Config $Config
   }
+  return $value
 }
-function Invoke-Capability41MainPhase03 {
-  param([hashtable]$RunState)
+
+#endregion Audit
+
+#region Output
+
+function Export-NtlmReport {
+  param([string]$ExportPath, $Summary, [object[]]$Findings)
+  Save-Csv -InputObject @($Summary) -Path $ExportPath
+  Save-Csv -InputObject $Findings -Path (($ExportPath -replace '\.[^\\/.]*$', '') + '_findings.csv')
+}
+
+function Write-NtlmSummary {
+  param($Summary, [object[]]$Findings)
+  $lvlValue = if ($null -eq $Summary.LmCompatibilityLevel) { '<not set>' } else { [string]$Summary.LmCompatibilityLevel }
+  $customFields = [ordered]@{
+    'LmLevel'    = ("{0} ({1})" -f $lvlValue, $Summary.LmCompatibilityText)
+    'MinLevel'   = [string]$Summary.MinimumLevel
+    'ConfigLoad' = [string]$Summary.ConfigLoaded
+  }
+  Write-ConsoleSummary -Summary $Summary -Findings (ConvertTo-ArrayList -InputObject $Findings) `
+    -Title 'NTLM Audit (LmCompatibilityLevel)' -CustomFields $customFields
+}
+
+#endregion Output
+
+function Invoke-NtlmAudit {
+  param([string]$ConfigPath, [int]$MinimumLevel, [string]$Mode)
+  $findings = Get-FindingsList
+  $config = $null
+  try {
+    $config = Read-NtlmConfig -Path $ConfigPath -CliMinimumLevel $MinimumLevel
+  } catch {
+    Add-Finding -FindingList $findings -Code 'NTLM-ConfigInvalid' -Severity 'High' -Message ("Nothing was checked. {0}" -f $_.Exception.Message)
+  }
+  if ($Mode -eq 'Remediate') {
+    Add-Finding -FindingList $findings -Code 'NTLM-ModeDowngradeToAudit' -Severity 'Medium' -Message 'Remediate mode is not supported by this script; running in audit behavior.'
+  }
+  $level = $null
+  $text = 'Not checked'
+  if ($config) {
+    $level = Invoke-NtlmCheck -Findings $findings -Config $config
+    $text = Convert-LmCompatibilityLevelToText -Value $level
+    $MinimumLevel = $config.MinimumLevel
+  }
   $summary = [pscustomobject]@{
     ComputerName         = $env:COMPUTERNAME
-    LmCompatibilityLevel = $val
-    LmCompatibilityText  = $RunState.valText
+    LmCompatibilityLevel = $level
+    LmCompatibilityText  = $text
     MinimumLevel         = $MinimumLevel
-    FindingsCount        = $RunState.findings.Count
+    FindingsCount        = $findings.Count
     Timestamp            = Get-Date
-    ConfigLoaded         = $RunState.configLoaded
+    # Whether a config file was loaded, without leaking internal paths.
+    ConfigLoaded         = [bool]($config -and $ConfigPath)
     ConfigPath           = $(if ([string]::IsNullOrWhiteSpace($ConfigPath)) { $null } else { '[configured path]' })
   }
-  #endregion Output objects (pipeline-safe)
-
-  #region Export
-  if ($ExportPath) {
-    [void](Ensure-DirectoryForFile -FilePath $ExportPath)
-
-    # Windows PowerShell 5.1 writes UTF-8 with BOM for -Encoding UTF8; keep for broad CSV/tool compatibility.
-    $summary | Export-Csv -Path $ExportPath -NoTypeInformation -Encoding UTF8
-
-    $RunState.base   = [IO.Path]::GetFileNameWithoutExtension($ExportPath)
-    $folder = Split-Path -Path $ExportPath -Parent
-    if (-not $folder) { $folder = (Get-Location).Path }
-
-    $RunState.findings | Export-Csv -Path (Join-Path $folder ($RunState.base + '_findings.csv')) -NoTypeInformation -Encoding UTF8
-  }
-  #endregion Export
-
-  #region Console-only output (no pipeline pollution)
-  $lvlValue = if ($null -eq $summary.LmCompatibilityLevel) { '<not set>' } else { [string]$summary.LmCompatibilityLevel }
-  $customFields = [ordered]@{
-    'LmLevel'    = ("{0} ({1})" -f $lvlValue, $summary.LmCompatibilityText)
-    'MinLevel'   = [string]$summary.MinimumLevel
-    'ConfigLoad' = [string]$summary.ConfigLoaded
-  }
-  $findingsAL = ConvertTo-ArrayList -InputObject $RunState.findings
-  Write-ConsoleSummary -Summary $summary -Findings $findingsAL `
-    -Title 'NTLM Audit (LmCompatibilityLevel)' `
-    -CustomFields $customFields
-}
-function Invoke-Capability41Main {
-  param()
-  $RunState = @{
-
-  }
-  . Invoke-Capability41MainPhase01 -RunState $RunState
-  . Invoke-Capability41MainPhase02 -RunState $RunState
-  . Invoke-Capability41MainPhase03 -RunState $RunState
-  $script:RunState = $RunState
+  [pscustomobject]@{ Findings = $findings; Summary = $summary; Failed = ($null -eq $config) }
 }
 
-. Invoke-Capability41Main
-#endregion Console-only output
+function Publish-NtlmAudit {
+  param($Audit, [string]$ExportPath, [bool]$Quiet)
+  if ($ExportPath) { Invoke-ReportExport -FindingList $Audit.Findings -Summary $Audit.Summary -Export { Export-NtlmReport -ExportPath $ExportPath -Summary $Audit.Summary -Findings $Audit.Findings } }
+  if (-not $Quiet) { Write-NtlmSummary -Summary $Audit.Summary -Findings $Audit.Findings }
+}
+
+$audit = Invoke-NtlmAudit -ConfigPath $ConfigPath -MinimumLevel $MinimumLevel -Mode $Mode
+Publish-NtlmAudit -Audit $audit -ExportPath $ExportPath -Quiet ([bool]$Quiet)
 
 # V2 output contract
-function Get-Capability41ResultToken {
-  param([hashtable]$RunState)
-  $resultToken = if ($Strict -and $RunState.findings.Count -gt 0) { 'FAIL' } elseif ($RunState.findings.Count -gt 0) { 'WARN' } else { 'OK' }
-  return $resultToken
-}
-$resultToken = Get-Capability41ResultToken -RunState $RunState
-$v2Result = Get-V2ResultObject -ScriptName '41-NTLM-Audit-Client.ps1' -Mode $Mode -Result $resultToken -Findings (ConvertTo-ObjectArray -InputObject $RunState.findings) -Summary $summary -Metadata @{}
+$resultToken = Get-OpenFindingResultToken -Findings $audit.Findings -Strict:$Strict -Failed:$audit.Failed
+$v2Result = Get-V2ResultObject -ScriptName '41-NTLM-Audit-Client.ps1' -Mode $Mode -Result $resultToken -Findings $audit.Findings -Summary $audit.Summary -Metadata @{}
 Write-ResultObject -ResultObject $v2Result -OutputFormat $OutputFormat -OutputPath $OutputPath
 if ($PassThru) { $v2Result }
 exit (Get-V2ExitCode -Result $resultToken)

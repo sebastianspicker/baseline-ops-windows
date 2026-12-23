@@ -48,15 +48,16 @@ fn execute_doh(request: CapabilityRequest<'_>) -> Result<serde_json::Value, Plat
             "DoH audit parameters must be an empty object".into(),
         ));
     }
+    let (name_servers, server_query_failed) = server_names(read_optional_strings(
+        RegistryLocation::DnsCacheParameters,
+        RegistryValueName::DohNameServers,
+    ));
     let observation = DohObservation {
         enable_auto_doh: read_optional_dword(
             RegistryLocation::DnsCacheParameters,
             RegistryValueName::EnableAutoDoh,
         )?,
-        name_servers: read_optional_strings(
-            RegistryLocation::DnsCacheParameters,
-            RegistryValueName::DohNameServers,
-        )?,
+        name_servers,
         bootstrap_addresses: read_optional_strings(
             RegistryLocation::DnsCacheParameters,
             RegistryValueName::ServerAddresses,
@@ -65,10 +66,15 @@ fn execute_doh(request: CapabilityRequest<'_>) -> Result<serde_json::Value, Plat
             RegistryLocation::DnsCacheParameters,
             RegistryValueName::BlockUntrustedDoh,
         )?,
-        server_query_failed: false,
+        server_query_failed,
     };
     serde_json::to_value(evaluate_doh(&observation))
         .map_err(|error| PlatformError::TrustFailure(error.to_string()))
+}
+
+/// An unreadable resolver list is its own finding; the other settings are still reported.
+fn server_names(read: Result<Vec<String>, PlatformError>) -> (Vec<String>, bool) {
+    read.map_or_else(|_| (Vec::new(), true), |names| (names, false))
 }
 
 fn execute_ntlm(request: CapabilityRequest<'_>) -> Result<serde_json::Value, PlatformError> {
@@ -121,6 +127,25 @@ fn failed(descriptor: &'static CapabilityDescriptor, message: &str) -> Capabilit
 mod tests {
     use super::*;
     use baselineops_capabilities::lookup;
+
+    #[test]
+    fn an_unreadable_resolver_value_becomes_the_query_failed_finding() {
+        let (name_servers, server_query_failed) =
+            server_names(Err(PlatformError::TrustFailure("fixture".into())));
+        let audit = evaluate_doh(&DohObservation {
+            enable_auto_doh: Some(1),
+            name_servers,
+            server_query_failed,
+            ..DohObservation::default()
+        });
+        let codes = audit
+            .findings
+            .iter()
+            .map(|finding| finding.code)
+            .collect::<Vec<_>>();
+        assert!(codes.contains(&"DOH-ServerQueryFailed"), "{codes:?}");
+        assert!(!codes.contains(&"DOH-NoServersConfigured"), "{codes:?}");
+    }
 
     #[test]
     fn executor_rejects_mutation_before_platform_access() {

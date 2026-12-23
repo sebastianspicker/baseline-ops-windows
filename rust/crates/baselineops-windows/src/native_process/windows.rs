@@ -319,8 +319,10 @@ impl ContainedProcess {
             ));
         }
         if unsafe { ResumeThread(self.thread.raw()) } == u32::MAX {
+            // Read the error first: the cleanup makes further calls.
+            let error = last_error("ResumeThread");
             self.terminate_and_wait()?;
-            return Err(last_error("ResumeThread"));
+            return Err(error);
         }
         self.state = ContainmentState::Running;
         Ok(())

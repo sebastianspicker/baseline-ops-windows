@@ -49,83 +49,30 @@ function Assert-CopyLocalStagingAclRules {
   }
 }
 
-function Set-CopyLocalStagingAcl {
-  [CmdletBinding(SupportsShouldProcess = $true)]
-  param([Parameter(Mandatory)][string]$Path)
-  if ([Environment]::OSVersion.Platform -ne [System.PlatformID]::Win32NT) {
-    return
-  }
-  if (-not $PSCmdlet.ShouldProcess($Path, 'Restrict trusted staging directory ACL to Administrators and SYSTEM')) {
-    throw 'Trusted staging root ACL configuration was declined.'
-  }
-  $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop
-  $acl.SetOwner((New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')))
-  $acl.SetAccessRuleProtection($true, $false)
-  $inheritance = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor
-  [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
-  $propagation = [System.Security.AccessControl.PropagationFlags]::None
-  foreach ($sid in @('S-1-5-18', 'S-1-5-32-544')) {
-    $rule = New-Object System.Security.AccessControl.FileSystemAccessRule(
-      (New-Object System.Security.Principal.SecurityIdentifier($sid)),
-      [System.Security.AccessControl.FileSystemRights]::FullControl,
-      $inheritance,
-      $propagation,
-      [System.Security.AccessControl.AccessControlType]::Allow)
-    [void]$acl.AddAccessRule($rule)
-  }
-  Set-Acl -LiteralPath $Path -AclObject $acl -ErrorAction Stop
-  Assert-CopyLocalStagingAclRules -Acl (Get-Acl -LiteralPath $Path -ErrorAction Stop)
-}
-function Assert-CopyLocalStagingPathTrust {
-  [CmdletBinding()]
-  param(
-    [Parameter(Mandatory)][string]$Path,
-    [Parameter(Mandatory)][string]$Root,
-    [Parameter(Mandatory)][string]$OutsideRootMessage,
-    [Parameter(Mandatory)][string]$ReparsePointMessage
-  )
-
-  if (-not (Test-PathUnderRoot -Path $Path -Root $Root)) {
-    throw $OutsideRootMessage
-  }
-  if (Test-PathContainsReparsePoint -Path $Path -Root $Root) {
-    throw $ReparsePointMessage
-  }
-}
-
 function Initialize-CopyLocalStagingRoot {
+  # An existing folder with a wrong owner or access list is refused, not repaired.
   [CmdletBinding()]
   [OutputType([string])]
   param()
   $root = Get-CopyLocalStagingRoot
-  $parent = Split-Path -Path $root -Parent
-  $trustedBase = Split-Path -Path $parent -Parent
-  if (-not (Test-Path -LiteralPath $trustedBase -PathType Container)) {
-    throw 'Trusted staging root base does not exist.'
-  }
-  $baseResolved = (Resolve-Path -LiteralPath $trustedBase -ErrorAction Stop).ProviderPath
-  $baseVolume = [System.IO.Path]::GetPathRoot($baseResolved)
-  if (Test-PathContainsReparsePoint -Path $baseResolved -Root $baseVolume) {
-    throw 'Trusted staging root parent contains a reparse point.'
-  }
-  if (-not (Test-Path -LiteralPath $parent)) {
-    [void][System.IO.Directory]::CreateDirectory($parent)
-  }
-  $parentResolved = (Resolve-Path -LiteralPath $parent -ErrorAction Stop).ProviderPath
-  Assert-CopyLocalStagingPathTrust -Path $parentResolved -Root $baseResolved `
-    -OutsideRootMessage 'Trusted staging root parent contains a reparse point.' `
-    -ReparsePointMessage 'Trusted staging root parent contains a reparse point.'
-  Set-CopyLocalStagingAcl -Path $parentResolved
-  if (-not (Test-Path -LiteralPath $root)) {
-    [void][System.IO.Directory]::CreateDirectory($root)
-  }
-  $resolved = (Resolve-Path -LiteralPath $root -ErrorAction Stop).ProviderPath
-  Assert-CopyLocalStagingPathTrust -Path $resolved -Root $parentResolved `
-    -OutsideRootMessage 'Trusted staging root is outside its fixed parent.' `
-    -ReparsePointMessage 'Trusted staging root contains a reparse point.'
-  Set-CopyLocalStagingAcl -Path $resolved
+  $resolved = Initialize-ProtectedDirectory -Path $root -Base (Split-Path -Path (Split-Path -Path $root -Parent) -Parent)
+  Assert-CopyLocalStagingTrust -StagingRoot $resolved
   return $resolved
 }
+
+function Assert-CopyLocalStagingTrust {
+  # Repeated before every step that uses the clone, because a changed access list is inherited by new files.
+  [CmdletBinding()]
+  param([Parameter(Mandatory)][string]$StagingRoot, [string[]]$Path = @())
+  if ([Environment]::OSVersion.Platform -ne [System.PlatformID]::Win32NT) {
+    return
+  }
+  Assert-CopyLocalStagingAclRules -Acl (Get-Acl -LiteralPath $StagingRoot -ErrorAction Stop)
+  foreach ($item in $Path) {
+    Assert-CopyLocalAclObjectTrust -Acl (Get-Acl -LiteralPath $item -ErrorAction Stop) -Path $item -BoundaryLabel 'Clone'
+  }
+}
+
 function Get-CopyLocalDestinationLockPath {
   [CmdletBinding()]
   [OutputType([string])]

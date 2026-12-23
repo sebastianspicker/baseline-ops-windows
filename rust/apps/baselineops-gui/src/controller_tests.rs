@@ -302,3 +302,86 @@ fn partial_isolation_audit_is_available_without_promoting_apply() {
         assert!(!audit_supported(lookup(id).unwrap()));
     }
 }
+
+#[test]
+fn escape_and_the_cancel_button_both_cancel() {
+    assert!(is_cancel_command(2));
+    assert!(is_cancel_command(CANCEL_BUTTON));
+    assert!(!is_cancel_command(1002));
+}
+
+#[test]
+fn result_text_uses_the_line_ends_of_an_edit_control() {
+    assert_eq!(edit_control_text("a\nb\r\nc"), "a\r\nb\r\nc");
+}
+
+#[test]
+fn status_and_result_name_the_capability_and_count_adverse_findings() {
+    let report = report_outcome(
+        "v3.defender.health",
+        CapabilityOutcome::Completed {
+            result: serde_json::json!({"findings": [
+                {"code": "A", "status": "fail", "severity": "high", "message": "off"},
+                {"code": "B", "status": "pass", "severity": "low", "message": "on"},
+            ]}),
+        },
+    );
+    for text in [&report.status, &report.result] {
+        assert!(text.contains("v3.defender.health"), "{text}");
+        assert!(text.contains("1 finding needs attention"), "{text}");
+    }
+    let unjudged = report_outcome(
+        "v3.defender.health",
+        CapabilityOutcome::Completed {
+            result: serde_json::json!({}),
+        },
+    );
+    assert_eq!(unjudged.state, AuditState::Failed);
+}
+
+#[test]
+fn the_parser_without_a_folder_is_disabled() {
+    assert!(!audit_supported(lookup("v3.support-bundle.parse").unwrap()));
+    assert!(selection_summary(catalog()[9]).contains("Disabled here"));
+}
+
+#[test]
+fn a_profile_audit_skips_dependents_of_a_failed_step_and_is_not_completed() {
+    let _guard = TEMP_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let path = profile_path("dependencies");
+    write_profile(
+        &path,
+        profile(serde_json::json!([
+            {
+                "step_id": "22222222-2222-4222-8222-222222222222",
+                "capability_id": "v3.software.inventory"
+            },
+            {
+                "step_id": "33333333-3333-4333-8333-333333333333",
+                "capability_id": "v3.software.inventory",
+                "depends_on": ["22222222-2222-4222-8222-222222222222"]
+            }
+        ])),
+    );
+    let workflow = profile::load(&path).expect("valid profile");
+    fs::remove_file(path).expect("remove profile");
+    let mut dispatched = 0;
+    let report = profile::audit_loaded(
+        &workflow,
+        &Arc::new(AtomicBool::new(false)),
+        &mut |_| {},
+        |_| {
+            dispatched += 1;
+            Err("denied".into())
+        },
+    );
+    assert_eq!(dispatched, 1);
+    assert_eq!(report.state, AuditState::Failed);
+    assert!(
+        report.status.contains("1 failed, 1 skipped"),
+        "{}",
+        report.status
+    );
+}

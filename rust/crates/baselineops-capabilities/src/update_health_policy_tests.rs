@@ -22,8 +22,8 @@ fn complete_observation() -> UpdateHealthObservation {
                 (
                     task,
                     Observation::Present(UpdateHealthTaskSnapshot {
-                        enabled: Observation::Present(false),
-                        state: Observation::Present(UpdateHealthTaskState::Disabled),
+                        enabled: Observation::Present(true),
+                        state: Observation::Present(UpdateHealthTaskState::Ready),
                     }),
                 )
             })
@@ -39,14 +39,57 @@ fn complete_observation() -> UpdateHealthObservation {
     }
 }
 
+fn codes(audit: &UpdateHealthAudit) -> Vec<&'static str> {
+    audit.findings.iter().map(|finding| finding.code).collect()
+}
+
+/// The findings after the fixed "versions are not evaluated" one.
+fn evidence_findings(observation: UpdateHealthObservation) -> Vec<PolicyFinding> {
+    let mut findings = evaluate_update_health(observation).findings;
+    assert_eq!(findings.remove(0).code, "UPDATE-VersionNotEvaluated");
+    findings
+}
+
 #[test]
-fn fixed_states_are_evidence_not_remediation_directives() {
+fn stopped_services_are_evidence_and_versions_are_not_evaluated() {
     let observation = complete_observation();
     let audit = evaluate_update_health(observation.clone());
     assert_eq!(audit.observation, observation);
-    assert!(audit.findings.is_empty());
+    assert_eq!(codes(&audit), ["UPDATE-VersionNotEvaluated"]);
     let plan = build_update_health_read_only_plan(audit.observation);
     assert_eq!(plan.mutation_count, 0);
+}
+
+#[test]
+fn a_disabled_health_service_or_update_task_is_a_finding() {
+    let mut observation = complete_observation();
+    observation.services.insert(
+        UpdateHealthService::UpdateHealth,
+        Observation::Present(ServiceObservation {
+            name: "uhssvc".into(),
+            state: ServiceState::Stopped,
+            start_mode: ServiceStartMode::Disabled,
+        }),
+    );
+    assert_eq!(
+        codes(&evaluate_update_health(observation)),
+        ["UPDATE-VersionNotEvaluated", "UPDATE-ServiceDisabled"]
+    );
+    let mut observation = complete_observation();
+    for task in observation.tasks.values_mut() {
+        *task = Observation::Present(UpdateHealthTaskSnapshot {
+            enabled: Observation::Present(false),
+            state: Observation::Present(UpdateHealthTaskState::Disabled),
+        });
+    }
+    assert_eq!(
+        codes(&evaluate_update_health(observation)),
+        [
+            "UPDATE-VersionNotEvaluated",
+            "UPDATE-TaskDisabled",
+            "UPDATE-TaskDisabled"
+        ]
+    );
 }
 
 #[test]
@@ -61,9 +104,8 @@ fn incomplete_evidence_fails_closed_and_is_preserved() {
         Observation::Truncated,
     );
     observation.update_agent = Observation::Unparsed;
-    let audit = evaluate_update_health(observation);
     assert_eq!(
-        audit.findings,
+        evidence_findings(observation),
         vec![
             expected_incomplete_finding(
                 "UPDATE-ServiceEvidenceIncomplete",
@@ -98,10 +140,8 @@ fn incomplete_task_snapshot_fields_are_ordered_and_exact() {
         }),
     );
 
-    let audit = evaluate_update_health(observation);
-
     assert_eq!(
-        audit.findings,
+        evidence_findings(observation),
         vec![
             expected_incomplete_finding(
                 "UPDATE-TaskEnabledEvidenceIncomplete",
@@ -121,8 +161,10 @@ fn incomplete_task_snapshot_fields_are_ordered_and_exact() {
 
 #[test]
 fn every_fixed_identity_is_traversed_in_order() {
-    let audit = evaluate_update_health(all_fixed_identities_incomplete_observation());
-    assert_eq!(audit.findings, expected_fixed_identity_findings());
+    assert_eq!(
+        evidence_findings(all_fixed_identities_incomplete_observation()),
+        expected_fixed_identity_findings()
+    );
 }
 
 #[test]
@@ -141,7 +183,7 @@ fn assert_missing_observations_are_incomplete() {
         Observation::Missing,
     );
     assert_eq!(
-        evaluate_update_health(missing_observation).findings,
+        evidence_findings(missing_observation),
         vec![
             expected_incomplete_finding(
                 "UPDATE-ServiceEvidenceIncomplete",
@@ -168,7 +210,7 @@ fn assert_absent_fixed_keys_are_missing() {
         .tasks
         .remove(&UpdateHealthTask::WindowsUpdateScheduledStart);
     assert_eq!(
-        evaluate_update_health(absent_fixed_key).findings,
+        evidence_findings(absent_fixed_key),
         vec![
             expected_incomplete_finding(
                 "UPDATE-FixedEvidenceMissing",

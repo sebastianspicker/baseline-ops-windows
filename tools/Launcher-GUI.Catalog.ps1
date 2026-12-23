@@ -134,21 +134,21 @@ function Test-LauncherInput {
 
 function Test-LauncherRootInput {
   if (Test-LauncherKitRoot -RootPath $txtRoot.Text.Trim()) { return $true }
-  $errorProvider.SetError($txtRoot, 'Select a valid kit root.'); $txtRoot.Focus(); return $false
+  $errorProvider.SetError($txtRoot, 'Select a valid kit root.'); [void]$txtRoot.Focus(); return $false
 }
 
 function Test-LauncherTargetInput {
   if ($tabs.SelectedTab -ne $tabScript) { return $true }
-  if ($gridScripts.SelectedRows.Count -eq 0) { $errorProvider.SetError($gridScripts, 'Select a script.'); $gridScripts.Focus(); return $false }
+  if ($gridScripts.SelectedRows.Count -eq 0) { $errorProvider.SetError($gridScripts, 'Select a script.'); [void]$gridScripts.Focus(); return $false }
   if (-not $rbRemediate.Checked -or [string]$gridScripts.SelectedRows[0].Cells['Modes'].Value -match 'Remediate') { return $true }
-  $errorProvider.SetError($gridScripts, 'The selected script does not advertise remediation support.'); $gridScripts.Focus(); return $false
+  $errorProvider.SetError($gridScripts, 'The selected script does not advertise remediation support.'); [void]$gridScripts.Focus(); return $false
 }
 
 function Test-LauncherProfileInput {
   if ($tabs.SelectedTab -ne $tabProfile) { return $true }
-  if (-not (Test-Path -LiteralPath $txtProfile.Text.Trim() -PathType Leaf)) { $errorProvider.SetError($txtProfile, 'Select an existing profile JSON file.'); $txtProfile.Focus(); return $false }
+  if (-not (Test-Path -LiteralPath $txtProfile.Text.Trim() -PathType Leaf)) { $errorProvider.SetError($txtProfile, 'Select an existing profile JSON file.'); [void]$txtProfile.Focus(); return $false }
   if ($null -ne $script:ProfileSummary) { return $true }
-  $errorProvider.SetError($txtProfile, 'Validate the selected profile before running.'); $btnValidateProfile.Focus(); return $false
+  $errorProvider.SetError($txtProfile, 'Validate the selected profile before running.'); [void]$btnValidateProfile.Focus(); return $false
 }
 
 function Test-LauncherModeInput {
@@ -157,13 +157,14 @@ function Test-LauncherModeInput {
 }
 
 function Test-LauncherArgumentsInput {
+  if ($tabs.SelectedTab -ne $tabScript) { return $true }
   try { Assert-LauncherArgumentsAllowed -ArgumentTokens @(ConvertFrom-LauncherArgumentString -Text $txtArgs.Text) | Out-Null; return $true }
-  catch { $errorProvider.SetError($txtArgs, $_.Exception.Message); $txtArgs.Focus(); return $false }
+  catch { $errorProvider.SetError($txtArgs, $_.Exception.Message); [void]$txtArgs.Focus(); return $false }
 }
 
 function Test-LauncherHashInput {
   if ([string]::IsNullOrWhiteSpace($txtExpectedHash.Text) -or $tabs.SelectedTab -ne $tabProfile) { return $true }
-  $errorProvider.SetError($txtExpectedHash, 'Expected hash applies to single-script runs. Profile hashes remain profile-owned.'); $txtExpectedHash.Focus(); return $false
+  $errorProvider.SetError($txtExpectedHash, 'The expected hash applies to a single script. Clear it on the Run script tab; a profile carries its own hashes.'); [void]$txtExpectedHash.Focus(); return $false
 }
 
 <#
@@ -178,7 +179,7 @@ function Invoke-SelectedRun {
   $mode = Get-EffectiveMode
   $operation = if ($tabs.SelectedTab -eq $tabScript) { 'run-script' } else { 'run-profile' }
   $target = Get-SelectedTarget
-  $arguments = if ($operation -eq 'run-script') { @(ConvertFrom-LauncherArgumentString -Text $txtArgs.Text) } else { @() }
+  $arguments = @(if ($operation -eq 'run-script') { ConvertFrom-LauncherArgumentString -Text $txtArgs.Text })
   $approved = Confirm-LauncherRemediation -Mode $mode -Target $target -Arguments $arguments
   if ($mode -eq 'Remediate' -and -not $approved) { return }
 
@@ -195,11 +196,26 @@ function Invoke-SelectedRun {
   }
 }
 
+<#
+.SYNOPSIS
+Shows launcher arguments the way they were split.
+.DESCRIPTION
+Puts quotes around empty values and values with spaces, so that the operator sees where one ends.
+#>
+function Format-LauncherArgumentText {
+  [CmdletBinding()]
+  param([AllowEmptyCollection()][AllowEmptyString()][string[]]$ArgumentTokens = @())
+
+  if ($ArgumentTokens.Count -eq 0) { return '(none)' }
+  return (@($ArgumentTokens | ForEach-Object { if ($_ -match '^\S+$') { $_ } else { '"{0}"' -f $_ } }) -join ' ')
+}
+
 function Confirm-LauncherRemediation {
   param([string]$Mode, [string]$Target, [string[]]$Arguments)
   if ($Mode -ne 'Remediate') { return $false }
-  $argumentText = if ($Arguments.Count) { $Arguments -join ' ' } else { '(none)' }
-  $message = "Review remediation`r`n`r`nTarget: $Target`r`nComputer: $env:COMPUTERNAME`r`nMode: Remediate`r`nArguments: $argumentText`r`nStrict: $($chkStrict.Checked)`r`nRequire valid signature: $($chkRequireSigned.Checked)`r`n`r`nRemediation may make irreversible endpoint changes. Completed changes are not rolled back if you stop the run. Run Audit first when possible.`r`n`r`nRun remediation now?"
+  $argumentText = Format-LauncherArgumentText -ArgumentTokens $Arguments
+  $hashText = if ([string]::IsNullOrWhiteSpace($txtExpectedHash.Text)) { '(none)' } else { "$($cmbHashAlgorithm.SelectedItem) $($txtExpectedHash.Text.Trim())" }
+  $message = "Review remediation`r`n`r`nToolkit: $($txtRoot.Text.Trim())`r`nTarget: $Target`r`nComputer: $env:COMPUTERNAME`r`nMode: Remediate`r`nArguments: $argumentText`r`nStrict: $($chkStrict.Checked)`r`nRequire valid signature: $($chkRequireSigned.Checked)`r`nExpected hash: $hashText`r`n`r`nRemediation may make irreversible endpoint changes. Completed changes are not rolled back if you stop the run. Run Audit first when possible.`r`n`r`nRun remediation now?"
   if ([System.Windows.Forms.MessageBox]::Show($form, $message, 'Review and run remediation', 'YesNo', 'Warning', 'Button2') -eq [System.Windows.Forms.DialogResult]::Yes) { return $true }
-  $btnRun.Focus(); return $false
+  [void]$btnRun.Focus(); return $false
 }

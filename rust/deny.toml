@@ -9,6 +9,10 @@ targets = [
 [advisories]
 version = 2
 yanked = "deny"
+ignore = [
+  # Maintenance notice only, no known vulnerability. Replace chrono or renew this entry by 2027-03-31.
+  { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained; review by 2027-03-31" },
+]
 
 [licenses]
 version = 2

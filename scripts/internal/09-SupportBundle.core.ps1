@@ -33,55 +33,6 @@ function SB_GetDefaultTrustedOutputRoot {
   )
 }
 
-function SB_NewRestrictedDirectoryAcl {
-  $administrators = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')
-  $localSystem = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')
-  $inheritance = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor
-    [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
-  $propagation = [System.Security.AccessControl.PropagationFlags]::None
-  $fullControl = [System.Security.AccessControl.FileSystemRights]::FullControl
-  $allow = [System.Security.AccessControl.AccessControlType]::Allow
-  $acl = New-Object System.Security.AccessControl.DirectorySecurity
-  $acl.SetOwner($administrators)
-  $acl.SetAccessRuleProtection($true, $false)
-  foreach ($sid in @($administrators, $localSystem)) {
-    $rule = New-Object System.Security.AccessControl.FileSystemAccessRule(
-      $sid, $fullControl, $inheritance, $propagation, $allow
-    )
-    [void]$acl.AddAccessRule($rule)
-  }
-  return [pscustomobject]@{ Acl = $acl; Administrators = $administrators; LocalSystem = $localSystem; Allow = $allow; FullControl = $fullControl }
-}
-
-function SB_AssertRestrictedDirectoryAcl {
-  param([string]$Path, $AclDefinition)
-  $verified = Get-Acl -LiteralPath $Path -ErrorAction Stop
-  if (-not $verified.AreAccessRulesProtected) {
-    throw "Trusted output ACL inheritance remains enabled: $Path"
-  }
-  $allowedSids = @($AclDefinition.Administrators.Value, $AclDefinition.LocalSystem.Value)
-  $rules = @($verified.GetAccessRules($true, $false, [System.Security.Principal.SecurityIdentifier]))
-  if ($rules.Count -ne 2) { throw "Trusted output ACL contains unexpected explicit rules: $Path" }
-  foreach ($rule in $rules) {
-    if (
-      $allowedSids -notcontains $rule.IdentityReference.Value -or
-      $rule.AccessControlType -ne $AclDefinition.Allow -or
-      ($rule.FileSystemRights -band $AclDefinition.FullControl) -ne $AclDefinition.FullControl
-    ) {
-      throw "Trusted output ACL grants unexpected access: $Path"
-    }
-  }
-}
-
-function SB_SetRestrictedDirectoryAcl {
-  [CmdletBinding()]
-  param([Parameter(Mandatory)][string]$Path)
-  if (-not (SB_IsWindowsPlatform)) { return }
-  $definition = SB_NewRestrictedDirectoryAcl
-  Set-Acl -LiteralPath $Path -AclObject $definition.Acl -ErrorAction Stop
-  SB_AssertRestrictedDirectoryAcl -Path $Path -AclDefinition $definition
-}
-
 function SB_WriteLog {
   param(
     [AllowNull()]
@@ -121,7 +72,7 @@ function SB_WriteHealthEvent {
     [string]$Level = 'Information'
   )
 
-  if (-not (Write-HealthEvent -LogName Application -Source $EventSource -Level $Level -Id $Id -Message $Msg)) {
+  if (-not (Write-HealthEvent -LogName Application -Source $EventSource -Level $Level -Id $Id -Message $Msg -PassThru)) {
     SB_WriteLog -Level $(if ($Level -eq 'Error') { 'ERROR' } elseif ($Level -eq 'Warning') { 'WARN' } else { 'INFO' }) -Message $Msg
   }
 }
@@ -129,7 +80,7 @@ function SB_WriteHealthEvent {
 function SB_SaveTextFile {
   param(
     [Parameter(Mandatory)][string]$Path,
-    [Parameter(Mandatory)][string]$Text
+    [Parameter(Mandatory)][AllowEmptyString()][string]$Text
   )
   [void](Ensure-Directory -Path (Split-Path -Parent $Path))
   $Text | Out-File -FilePath $Path -Encoding utf8
@@ -189,6 +140,8 @@ function SB_NewSummary {
     Reason      = $ReasonText
     ZipPath     = $null
     WorkDir     = $null
+    # Proof files this bundle is meant to hold; the parser reads it.
+    ExpectedProofs = @()
     Records     = @()
   }
 }
@@ -200,7 +153,7 @@ function SB_AddRecord {
   )
 
   if (-not $Summary) { return }
-  if (@($Summary.PSObject.Properties.Name) -notcontains 'Records') { return }
+  if ($null -eq $Summary.PSObject.Properties['Records']) { return }
 
   if ($Summary.Records -isnot [object[]]) {
     $Summary.Records = @($Summary.Records)
@@ -230,7 +183,7 @@ function SB_GetSummaryRecords {
     SB_WriteLog -Level 'ERROR' -Message 'Summary is null (unexpected).'
     return [pscustomobject]@{ Valid = $false; Records = @() }
   }
-  if (@($Summary.PSObject.Properties.Name) -notcontains 'Records') {
+  if ($null -eq $Summary.PSObject.Properties['Records']) {
     SB_WriteLog -Level 'ERROR' -Message ("Summary missing Records. Type={0}" -f $Summary.GetType().FullName)
     return [pscustomobject]@{ Valid = $false; Records = @() }
   }

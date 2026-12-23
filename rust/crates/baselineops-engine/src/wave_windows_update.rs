@@ -2,7 +2,8 @@
 
 use baselineops_capabilities::{
     CapabilityDescriptor, CapabilityExecutor, CapabilityOutcome, CapabilityRequest, Operation,
-    WindowsUpdateParameters, build_windows_update_plan, resolve_windows_update_desired_state,
+    WindowsUpdateParameters, build_windows_update_plan, evaluate_windows_update,
+    resolve_windows_update_desired_state,
 };
 use baselineops_windows::{PlatformError, observe_windows_update_policy};
 
@@ -45,8 +46,12 @@ fn parameters(value: &serde_json::Value) -> Result<WindowsUpdateParameters, Plat
 }
 
 fn audit(request: CapabilityRequest<'_>) -> Result<serde_json::Value, PlatformError> {
-    let _ = parameters(request.parameters)?;
-    json(observe_windows_update_policy()?)
+    let desired = resolve_windows_update_desired_state(&parameters(request.parameters)?)
+        .map_err(PlatformError::TrustFailure)?;
+    json(evaluate_windows_update(
+        observe_windows_update_policy()?,
+        &desired,
+    ))
 }
 
 fn plan(request: CapabilityRequest<'_>) -> Result<serde_json::Value, PlatformError> {

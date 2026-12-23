@@ -8,11 +8,13 @@ use baselineops_domain::{ExitCode, PlanV3};
 mod broker;
 #[cfg(any(windows, test))]
 mod control;
+mod recovery;
 #[cfg(any(windows, test))]
 mod responses;
 mod trust;
 use clap::Parser;
 use serde::Deserialize;
+use std::time::Instant;
 use uuid::Uuid;
 
 #[derive(Debug, Parser)]
@@ -42,47 +44,30 @@ struct ApprovalRequest {
 }
 
 fn main() {
+    let started = Instant::now();
     #[cfg(windows)]
     sanitize_environment();
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .with_writer(std::io::stderr)
-        .init();
-    let exit = match run(&Arguments::parse()) {
+    let exit = match run(&Arguments::parse(), started) {
         Ok(exit) => exit,
         Err(error) => {
             eprintln!("baselineops-worker: {error:#}");
-            ExitCode::Rejected
+            recovery::failure_exit(&error)
         }
     };
     std::process::exit(exit.as_i32());
 }
 
-/// Retain only a bounded diagnostic filter before tracing or worker setup reads env.
+/// The worker must not inherit loader, path, proxy, or application configuration.
 #[cfg(windows)]
 fn sanitize_environment() {
-    let rust_log = std::env::var_os("RUST_LOG").filter(|value| safe_log_filter(value));
     let keys = std::env::vars_os().map(|(key, _)| key).collect::<Vec<_>>();
     for key in keys {
-        // The worker must not inherit loader, path, proxy, or application configuration.
+        // SAFETY: called first in `main`, before any other thread exists.
         unsafe { std::env::remove_var(key) };
     }
-    if let Some(rust_log) = rust_log {
-        unsafe { std::env::set_var("RUST_LOG", rust_log) };
-    }
 }
 
-#[cfg(any(windows, test))]
-fn safe_log_filter(value: &std::ffi::OsStr) -> bool {
-    let value = value.to_string_lossy();
-    !value.is_empty()
-        && value.len() <= 256
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_graphic() || byte == b' ')
-}
-
-fn run(arguments: &Arguments) -> Result<ExitCode> {
+fn run(arguments: &Arguments, started: Instant) -> Result<ExitCode> {
     #[cfg(windows)]
     baselineops_windows::wait_for_worker_containment(std::time::Duration::from_secs(30))?;
     let signer = trust::release_signer_identity()?;
@@ -90,11 +75,11 @@ fn run(arguments: &Arguments) -> Result<ExitCode> {
     #[cfg(windows)]
     {
         let _installed_package = trust::verify_current_installed_package(&trust, &signer)?;
-        broker::run_windows(arguments, &trust, &signer)
+        broker::run_windows(arguments, started, &trust, &signer)
     }
     #[cfg(not(windows))]
     {
-        let _ = (arguments, trust);
+        let _ = (arguments, started, trust);
         bail!("protected UAC worker is only available on Windows");
     }
 }
@@ -189,12 +174,5 @@ mod tests {
         };
         assert!(validate_worker_resources(&[resource]).is_err());
         assert!(validate_worker_resources(&[]).is_ok());
-    }
-
-    #[test]
-    fn diagnostic_environment_allowlist_is_bounded() {
-        assert!(safe_log_filter(std::ffi::OsStr::new("info,worker=debug")));
-        assert!(!safe_log_filter(std::ffi::OsStr::new("")));
-        assert!(!safe_log_filter(std::ffi::OsStr::new("info\nworker=debug")));
     }
 }

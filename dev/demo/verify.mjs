@@ -74,6 +74,10 @@ try {
   await page.waitForFunction(
     () => !document.getElementById("profile").disabled,
   );
+  for (const command of await page.locator("pre").allTextContents()) {
+    if (/-OutputFormat (Json|Csv)/.test(command))
+      assert.match(command, /-OutputPath/);
+  }
   assert.equal(await page.locator("#script-list li").count(), 3);
   await assertNoOverflow(page);
   if (capture) await mkdir(screenshotDir, { recursive: true });
@@ -111,10 +115,19 @@ try {
   await captureStep(page, "02-command.png");
   for (const value of ["Console", "Csv", "None", "Json"]) {
     await page.selectOption("#output", value);
+    const command = await page.locator("#command-text").textContent();
+    assert.ok(command.includes(`-OutputFormat ${value}`));
+    // The runner refuses Json and Csv without a file.
+    assert.equal(
+      command.includes(` -OutputPath .\\result.${value.toLowerCase()}`),
+      ["Json", "Csv"].includes(value),
+    );
+    assert.equal(command.includes(" -PassThru"), value === "None");
     assert.ok(
-      (await page.locator("#command-text").textContent()).includes(
-        `-OutputFormat ${value}`,
-      ),
+      await page
+        .locator("#command-text")
+        .evaluate((node) => node.scrollWidth <= node.clientWidth),
+      "Command is wider than its box",
     );
   }
   await page.locator("#copy-command").click();

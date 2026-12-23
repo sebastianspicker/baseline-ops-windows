@@ -5,8 +5,8 @@ mod primitives;
 mod result;
 
 pub use action::{
-    ArtifactKind, ArtifactV3, PlannedActionV3, PreconditionKind, PreconditionV3, ProfileDefaultsV3,
-    ProfileStepV3, ProfileV3,
+    ArtifactKind, ArtifactV3, PlannedActionV3, PreconditionV3, ProfileDefaultsV3, ProfileStepV3,
+    ProfileV3,
 };
 pub use bindings::{
     HostIdentityV3, InputIdentityV3, ObservedStateV3, ObservedValueV3, ResourceBindingV3,

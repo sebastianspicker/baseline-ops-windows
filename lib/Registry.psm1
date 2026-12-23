@@ -48,6 +48,24 @@ function Get-RegValue {
 
 <#
 .SYNOPSIS
+  Tells a key that cannot be read from one that does not exist.
+.DESCRIPTION
+  Get-RegValue returns $null for both. $true when the key can be read or does
+  not exist; $false when Windows refuses the read.
+.PARAMETER Path
+  Registry key path.
+#>
+function Test-RegKeyReadable {
+  [CmdletBinding()]
+  [OutputType([bool])]
+  param([Parameter(Mandatory)][string]$Path)
+
+  try { $null = Get-Item -LiteralPath $Path -ErrorAction Stop; return $true }
+  catch { return ([string]$_.CategoryInfo.Category -eq 'ObjectNotFound') }
+}
+
+<#
+.SYNOPSIS
   Gets the registry value kind, returning $null if it cannot be determined.
 .PARAMETER Path
   Registry key path.
@@ -182,7 +200,7 @@ function Remove-RegValueIfExists {
     Write-Error "Failed to remove registry value '$Name' at '$Path': $($lookup.Error.Message)"
     return $false
   }
-  if ($null -eq $lookup.Properties.PSObject.Properties[$Name]) { return $false }
+  if ($null -eq $lookup.Properties -or $null -eq $lookup.Properties.PSObject.Properties[$Name]) { return $false }
   if (-not $PSCmdlet.ShouldProcess("$Path\$Name", 'Remove registry value')) { return $false }
 
   try {
@@ -251,4 +269,5 @@ Export-ModuleMember -Function `
   Set-RegString, `
   Remove-RegValueIfExists, `
   Get-RegDword, `
-  Get-RegDwordOrNull
+  Get-RegDwordOrNull, `
+  Test-RegKeyReadable

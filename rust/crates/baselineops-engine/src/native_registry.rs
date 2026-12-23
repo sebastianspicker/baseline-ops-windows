@@ -39,7 +39,21 @@ pub fn dispatch_native(
             },
         };
     };
-    adapter.execute(environment, request, Some(executor(descriptor.handler)))
+    match adapter.execute(environment, request, Some(executor(descriptor.handler))) {
+        CapabilityOutcome::Completed { result } => summarized(descriptor, result),
+        other => other,
+    }
+}
+
+/// A result too large for the domain limits must not abort the audit of the other capabilities.
+fn summarized(descriptor: &CapabilityDescriptor, result: serde_json::Value) -> CapabilityOutcome {
+    match crate::result_bounds::bounded(result) {
+        Ok(result) => CapabilityOutcome::Completed { result },
+        Err(message) => CapabilityOutcome::Failed {
+            capability_id: descriptor.id.into(),
+            message,
+        },
+    }
 }
 
 fn executor(handler: NativeHandler) -> &'static dyn CapabilityExecutor {
@@ -96,6 +110,28 @@ mod tests {
             assert_eq!(
                 has_native_handler(descriptor),
                 !matches!(descriptor.legacy_number, 9 | 11 | 12)
+            );
+        }
+    }
+
+    // Windows would read the host, so only the other targets run every executor.
+    #[cfg(not(windows))]
+    #[test]
+    fn every_executor_accepts_the_capability_it_is_registered_for() {
+        let parameters = serde_json::json!({"unexpected_field": true});
+        for descriptor in baselineops_capabilities::list() {
+            let outcome = executor(descriptor.handler).execute(
+                descriptor,
+                CapabilityRequest {
+                    operation: Operation::Audit,
+                    parameters: &parameters,
+                },
+            );
+            let text = format!("{outcome:?}");
+            assert!(
+                !text.contains("not implemented by"),
+                "{}: {text}",
+                descriptor.id
             );
         }
     }

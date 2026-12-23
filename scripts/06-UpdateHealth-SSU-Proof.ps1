@@ -15,21 +15,20 @@ The script produces:
 - A best-effort entry in the Windows Application Event Log (falls back to a text log file if Event Log write fails).
 The pipeline output remains clean: the script emits exactly one structured object at the end, suitable for piping to Export-Csv, ConvertTo-Json, or Where-Object.
 .PARAMETER CatalogPath
-Optional path to a JSON catalog file that defines policy thresholds (for example minimum UHT/SSU versions, allowed service start modes, and task folder). The legacy Proof.OutFile field is ignored.
-If CatalogPath is not specified or cannot be loaded, the script uses a built-in default catalog.
+Optional path to a JSON catalog file that defines policy thresholds (for example minimum UHT/SSU versions and allowed service start modes). The legacy Proof.OutFile field is ignored.
+TaskFolder, when given, must be \Microsoft\UpdateHealthService\.
+Without CatalogPath and ConfigPath the script uses a built-in default catalog. A given file that cannot be used
+(missing, invalid, unknown value) gives FAIL before anything is changed.
 .PARAMETER Strict
-Controls how the final status is calculated:
-- If Strict is not set: only Findings affect the final Status.
-- If Strict is set: Notes are treated as Findings for status evaluation (for example, missing config/catalog paths can raise the overall Status).
+Without Strict, open findings give WARN. With Strict they give FAIL, and the notes are listed with the findings.
+Notes are informational and never change the result.
 .PARAMETER ConfigPath
-Optional path to a JSON configuration file.
-If present and readable, the script looks for a catalog path at:
-  UpdateHealth.CatalogPath
-If ConfigPath is missing/invalid, or if it does not contain UpdateHealth.CatalogPath, the script continues with the built-in default catalog.
+Optional path to a JSON configuration file that names the catalog in UpdateHealth.CatalogPath.
+A config file that cannot be used, or lacks that entry, gives FAIL unless CatalogPath is given.
 .PARAMETER Mode
   Execution mode. 'Audit' reports only; 'Remediate' applies changes.
   In Remediate mode, the script attempts selected best-effort drift fixes:
-  set/start/stop the Update Health service and enable scheduled tasks under the configured task folder.
+  set/start/stop the Update Health service and enable the scheduled tasks under \Microsoft\UpdateHealthService\.
   No software installation is performed by this script.
 .PARAMETER OutputFormat
   Output format: Console, Json, Csv, or None.
@@ -43,17 +42,10 @@ If ConfigPath is missing/invalid, or if it does not contain UpdateHealth.Catalog
   Disable colored output.
 .OUTPUTS
 System.Management.Automation.PSCustomObject
-A single object is emitted to the pipeline with the following properties:
-- Status: 'OK' or 'WARNING'
-- CatalogSource: Indicates which catalog source was used (Default, CatalogPath, ConfigPath->CatalogPath)
-- Remediate: Boolean indicating whether remediation was enabled
-- Strict: Boolean indicating whether Strict mode was enabled
-- IsAdmin: Boolean indicating whether the script ran elevated
-- JsonPath: Path to the written JSON proof file (best-effort)
-- Findings: Array of finding objects (Time, Area, Severity, Message)
-- Actions: Array of action objects (Time, Target, Operation, Result, Message)
-- Notes: Array of note objects (same schema as Findings)
-- DurationMs: Execution time in milliseconds
+With -PassThru, one v2 result object is emitted:
+- Summary: ComputerName, Status ('OK' or 'WARNING'), Remediate, Strict, DurationMs, Timestamp
+- Findings: Code, Severity, Message and Time of every finding
+- Metadata: Actions (Time, Target, Operation, Result, Message), Notes and CatalogSource
 .NOTES
 Behavior and conventions:
 - Console output is intended for humans and is written via host output only; it is not emitted into the pipeline.
@@ -65,14 +57,14 @@ Exit behavior:
 .EXAMPLE
 PS C:\> .\06-UpdateHealth-SSU-Proof.ps1
 Runs in audit mode using default catalog behavior.
-Writes a console summary, attempts to write the JSON proof, attempts Event Log write, and returns one object to the pipeline.
+Writes a console summary, attempts to write the JSON proof, attempts Event Log write, and returns a v2 result with -PassThru.
 .EXAMPLE
 PS C:\> .\06-UpdateHealth-SSU-Proof.ps1 -CatalogPath $CatalogPath
 Runs in audit mode using the specified catalog file.
 .EXAMPLE
 PS C:\> .\06-UpdateHealth-SSU-Proof.ps1 -ConfigPath $ConfigPath
 Runs in audit mode and tries to load the catalog path from UpdateHealth.CatalogPath inside the config file.
-Falls back to the built-in catalog if the config or referenced catalog is unavailable.
+Gives FAIL if the config or the referenced catalog cannot be used.
 .EXAMPLE
 PS C:\> .\06-UpdateHealth-SSU-Proof.ps1 -Mode Remediate
 Runs in remediation mode (best-effort) and returns the actions taken in the output object.
@@ -101,13 +93,20 @@ Import-Module (Join-Path $script:LibPath 'Output.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'EventLog.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'Results.psm1') -Force
 Import-Module (Join-Path $script:LibPath 'External.psm1') -Force -DisableNameChecking
+Import-Module (Join-Path $script:LibPath 'Validation.psm1') -Force
+Import-Module (Join-Path $script:LibPath 'JsonCatalog.psm1') -Force
+Import-Module (Join-Path $script:LibPath 'Registry.psm1') -Force -DisableNameChecking
 Import-Module (Join-Path $script:LibPath Serialization.psm1) -Force
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'internal/06-UpdateHealth-SSU-Proof.helpers.ps1')
 . (Join-Path $PSScriptRoot 'internal/06-UpdateHealth-SSU-Proof.runtime.ps1')
 $script:__V2Context = Initialize-V2Context -ScriptName '06-UpdateHealth-SSU-Proof.ps1' -BoundParameters $PSBoundParameters `
   -Values @{ Mode = $Mode; ConfigPath = $ConfigPath; OutputFormat = $OutputFormat; OutputPath = $OutputPath; PassThru = $PassThru; Strict = $Strict; Quiet = $Quiet; NoColor = $NoColor; DeriveRemediate = $true }
-$Remediate = Initialize-UpdateHealthEntry -V2Context $script:__V2Context
+$Remediate = [bool]$script:__V2Context.Remediate
+if ($script:__V2Context.Quiet) { $InformationPreference = 'SilentlyContinue'; $VerbosePreference = 'SilentlyContinue' }
+$script:NoColor = [bool]$script:__V2Context.NoColor
+# Set here: a preference set inside a function is gone when the function returns.
+$ErrorActionPreference = 'Stop'
 
 $isWindowsHost = ($env:OS -eq 'Windows_NT')
 if (-not $isWindowsHost) {
@@ -119,18 +118,13 @@ if (-not $isWindowsHost) {
   exit (Get-V2ExitCode -Result $unsupportedResult)
 }
 
-$script:EventSource = 'UpdateHealth-SSU-Proof'
-$script:EventLog = 'Application'
-$script:FallbackLog = $null
 $script:Findings = Get-FindingsList
-$defaultProofPath = Get-DefaultUpdateHealthProofPath
-$defaultCatalog = Get-DefaultUpdateHealthCatalog
-$runState = New-UpdateHealthRunState -DefaultProofPath $defaultProofPath
-Invoke-UpdateHealthRun -RunState $runState -DefaultCatalog $defaultCatalog -CatalogPath $CatalogPath -ConfigPath $ConfigPath -Remediate ([bool]$Remediate) -Strict ([bool]$Strict)
+$runState = New-UpdateHealthRunState -DefaultProofPath (Get-DefaultUpdateHealthProofPath)
+Invoke-UpdateHealthRun -RunState $runState -DefaultCatalog (Get-DefaultUpdateHealthCatalog) -CatalogPath $CatalogPath -ConfigPath $ConfigPath -Remediate ([bool]$Remediate) -Strict ([bool]$Strict)
 
 # V2 output contract
 $v2Summary = New-UpdateHealthV2Summary -RunState $runState -Remediate ([bool]$Remediate) -Strict ([bool]$Strict)
-$resultToken = Get-UpdateHealthResultToken -RunState $runState
+$resultToken = Get-OpenFindingResultToken -Findings $script:Findings.ToArray() -Strict:$Strict -Failed:$runState.Failed
 $v2Result = Get-V2ResultObject -ScriptName '06-UpdateHealth-SSU-Proof.ps1' -Mode $Mode -Result $resultToken -Findings (ConvertTo-ObjectArray -InputObject $script:Findings) -Summary $v2Summary -Metadata @{ Actions = @($runState.Actions); Notes = @($runState.Notes); CatalogSource = $runState.CatalogSource }
 Write-ResultObject -ResultObject $v2Result -OutputFormat $OutputFormat -OutputPath $OutputPath
 if ($PassThru) { $v2Result }

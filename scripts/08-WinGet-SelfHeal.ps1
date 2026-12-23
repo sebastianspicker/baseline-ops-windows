@@ -5,7 +5,7 @@
 .DESCRIPTION
   This script validates a working WinGet environment and produces both:
   - A colorized console summary.
-  - A structured, automation-friendly result object for the pipeline.
+  - With -PassThru, a structured, automation-friendly result object for the pipeline.
   The script is designed for enterprise automation scenarios (scheduled tasks, MDM, build workers),
   but can also be run interactively by administrators.
   High-level workflow:
@@ -15,14 +15,17 @@
      - x64 is required (missing => Error).
      - x86 is optional (missing => Warning).
      In Remediate mode, if installer paths are available, the script attempts installation.
-  4) Validate presence of a private WinGet source when RequirePrivateSource is enabled.
+  4) Validate presence of a private WinGet source when RequirePrivateSource is enabled. With -PrivateSourceUrl
+     its address is compared too ("winget source export").
      In Remediate mode, the script can add the missing source from a validated name, URL, and type.
   5) In Remediate mode, run "winget source update" to refresh sources.
      A failure is Warning by default, or Error when -FailOnSourceUpdateError is set.
   6) Write a short audit message to the Windows Application Event Log (best-effort).
-  7) Print a final console summary and return structured results to the pipeline.
+  7) Print a final console summary.
+  Every Error or Warning check is a finding. The result is FAIL when a change or the script failed, WARN for
+  other findings, and OK otherwise.
   Output conventions:
-  - Pipeline output is always structured objects only (no formatted strings).
+  - Pipeline output (with -PassThru) is one structured object (no formatted strings).
   - Console output uses Write-UiLine / Write-Information only and is suppressed with -NoConsole.
 .PARAMETER RequirePrivateSource
   Controls whether a private WinGet source is required for an overall "OK" status.
@@ -30,8 +33,8 @@
   - $false : Private source check is marked as Skipped and does not influence overall status.
 .PARAMETER ConfigPath
   Path to an optional JSON configuration file.
-  If the file does not exist or cannot be parsed, the script continues with defaults and parameter
-  overrides and marks the Config check as Warning.
+  A file that was given but cannot be used (missing, empty, invalid JSON, wrong type) ends the run with FAIL
+  before any change.
   The JSON (if present) can provide an audit-only private source name.
   Remediation authority for installers and source endpoints is accepted only
   from explicit operator parameters.
@@ -62,9 +65,7 @@
   Suppresses all console output.
   Use this for silent automation runs where only pipeline output is desired.
 .PARAMETER PassThruRecords
-  Changes pipeline output mode:
-  - Not set (default): outputs one result object containing a Records array.
-  - Set:              outputs each record in the Records array as a separate pipeline object.
+  Has no effect; kept for compatibility. The records are in Metadata.Records of the -PassThru result.
 .PARAMETER Mode
   Execution mode. 'Audit' reports only; 'Remediate' applies changes.
   In Remediate mode, the script may install missing VC++ Redistributables and add a missing private WinGet source when configured.
@@ -81,18 +82,11 @@
 .PARAMETER NoColor
   Disable colored output.
 .OUTPUTS
-  Default output (single object):
-    PSCustomObject with:
-    - Time                 : Timestamp of the run.
-    - OverallStatus        : 'OK' or 'NOT_OK'.
-    - Remediate            : Boolean indicating whether remediation was enabled.
-    - RequirePrivateSource : Boolean indicating whether private source was required.
-    - ConfigPath           : The configured (anonymized) config path used by the run.
-    - WingetVersion        : Raw WinGet version string (when available).
-    - Records              : Array of check records.
-  With -PassThruRecords:
-    PSCustomObject (one per check) with:
-    - Time, Name, Status, Message, Data
+  None by default. With -PassThru, one v2 result object:
+    - Result   : OK, WARN or FAIL.
+    - Findings : One entry per Error or Warning check.
+    - Summary  : ComputerName, Mode, OverallOk, Timestamp, WingetVersion, WingetPath.
+    - Metadata : Records, the list of checks (Time, Name, Status, Message, Data).
 .NOTES
   Exit codes:
   - 0 = OK, 2 = WARN, 1 = FAIL.
@@ -104,10 +98,9 @@
 .EXAMPLE
   PS C:\> .\08-WinGet-SelfHeal.ps1
   Runs health checks only (no remediation) and prints a console summary.
-  Returns a single structured result object to the pipeline.
 .EXAMPLE
-  PS C:\> .\08-WinGet-SelfHeal.ps1 -NoConsole | ConvertTo-Json -Depth 6
-  Runs in "pipeline-only" mode and emits a JSON report suitable for logging.
+  PS C:\> .\08-WinGet-SelfHeal.ps1 -NoConsole -PassThru | ConvertTo-Json -Depth 6
+  Runs without console output and emits a JSON report suitable for logging.
 .EXAMPLE
   PS C:\> .\08-WinGet-SelfHeal.ps1 -Mode Remediate -PrivateSourceName $PrivateSourceName -PrivateSourceUrl $PrivateSourceUrl -DiagnoseWingetErrors
   Runs checks and attempts remediation.
@@ -115,8 +108,8 @@
   If the private source is missing, the script attempts to add it.
   Also includes additional WinGet error decoding on failures.
 .EXAMPLE
-  PS C:\> .\08-WinGet-SelfHeal.ps1 -PassThruRecords | Where-Object Status -ne 'OK'
-  Emits each record as a pipeline object and filters for non-OK results.
+  PS C:\> (.\08-WinGet-SelfHeal.ps1 -PassThru).Metadata.Records | Where-Object Status -ne 'OK'
+  Lists the checks that did not pass.
 #>
 [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'Medium')]
 param(
@@ -149,6 +142,7 @@ function Import-WinGetSelfHealServices {
   Import-Module (Join-Path $script:LibPath 'Results.psm1') -Force
   Import-Module (Join-Path $script:LibPath Serialization.psm1) -Force
   Import-Module (Join-Path $script:LibPath 'Validation.psm1') -Force
+  Import-Module (Join-Path $script:LibPath 'JsonCatalog.psm1') -Force
 }
 . Import-WinGetSelfHealServices
 function Initialize-WinGetSelfHealPresentation {
@@ -199,7 +193,7 @@ $inputs = New-WinGetSelfHealInputs -BoundParameters $PSBoundParameters -Decision
 $runState = New-WinGetSelfHealState -Inputs $inputs
 Invoke-WinGetSelfHeal -RunState $runState
 $resultToken = $runState.ResultToken
-$v2Summary = [pscustomobject]@{ ComputerName = $env:COMPUTERNAME; Mode = $Mode; OverallOk = $runState.OverallOk; Timestamp = Get-Date }
+$v2Summary = [pscustomobject]@{ ComputerName = $env:COMPUTERNAME; Mode = $Mode; OverallOk = $runState.OverallOk; Timestamp = Get-Date; WingetVersion = $runState.WingetVersionRaw; WingetPath = $runState.WingetPath }
 $v2Result = Get-V2ResultObject -ScriptName '08-WinGet-SelfHeal.ps1' -Mode $Mode -Result $resultToken -Findings (ConvertTo-ObjectArray -InputObject $script:Findings.ToArray()) -Summary $v2Summary -Metadata @{ Records = $runState.Records.ToArray() }
 Write-ResultObject -ResultObject $v2Result -OutputFormat $OutputFormat -OutputPath $OutputPath
 if ($PassThru) { $v2Result }

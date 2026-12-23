@@ -80,7 +80,7 @@ function Get-EvidenceFileItem {
   param([Parameter(Mandatory)][string]$SourcePath)
 
   if (-not (Test-Path -LiteralPath $SourcePath)) { return $null, 'missing' }
-  $item = Get-Item -LiteralPath $SourcePath -ErrorAction Stop
+  $item = Get-Item -LiteralPath $SourcePath -Force -ErrorAction Stop
   if ($item.PSIsContainer) { return $null, 'is-directory' }
   return $item, $null
 }

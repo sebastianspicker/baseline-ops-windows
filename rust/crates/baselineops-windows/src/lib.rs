@@ -35,11 +35,14 @@ mod inventory;
 pub mod ipc;
 mod laps_hygiene;
 mod local_admins;
+#[cfg(any(windows, test))]
+mod module_name_rules;
 mod native_process;
 #[cfg(windows)]
 mod native_values;
 mod network;
 mod observations;
+mod oem_text;
 mod office_browser;
 mod output;
 mod policy_registry;
@@ -64,6 +67,8 @@ mod wdag_readiness;
 mod wef;
 mod windows_update;
 mod winget;
+#[cfg(any(windows, test))]
+mod wmi_value;
 
 pub use advanced_audit::audit_advanced_policy;
 pub use amsi::audit_amsi;
@@ -205,12 +210,6 @@ pub enum PlatformError {
     /// The elevation request was dismissed by the interactive user.
     #[error("elevation was cancelled by the user")]
     ElevationCancelled,
-    /// The elevated worker did not finish inside its bounded runtime.
-    #[error("elevated worker timed out after {seconds} seconds")]
-    ElevationTimeout {
-        /// Configured timeout in whole seconds.
-        seconds: u64,
-    },
     /// An operating-system operation failed.
     #[error(transparent)]
     Io(#[from] io::Error),
@@ -223,4 +222,7 @@ impl PlatformError {
         matches!(self, Self::UnsupportedPlatform | Self::UnsupportedHost(_))
     }
 }
-pub use archive::{ArchivePolicy, extract_zip_safely};
+pub use archive::{
+    ArchiveMember, ArchivePolicy, extract_zip_safely, inspect_zip_safely,
+    is_canonical_relative_name,
+};

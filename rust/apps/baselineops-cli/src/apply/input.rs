@@ -1,7 +1,6 @@
-use anyhow::{Context, Result, bail};
-use baselineops_domain::{
-    JsonLoadLimits, PlanV3, ProfileV3, Sha256Digest, SourceKind, canonical_json_digest, load_json,
-};
+use crate::error::CliError;
+use anyhow::{Context, Result};
+use baselineops_domain::{PlanV3, Sha256Digest, SourceKind, canonical_json_digest};
 
 pub(super) fn load_profile_source(plan: &PlanV3) -> Result<String> {
     let canonical = canonical_source_path(plan)?;
@@ -15,11 +14,15 @@ pub(super) fn load_profile_source(plan: &PlanV3) -> Result<String> {
 
 fn canonical_source_path(plan: &PlanV3) -> Result<std::path::PathBuf> {
     if plan.source.kind != SourceKind::LocalFile {
-        bail!("apply accepts only a locally validated profile source");
+        return Err(CliError::rejected(
+            "apply accepts only a locally validated profile source",
+        ));
     }
     let path = std::path::PathBuf::from(&plan.source.locator);
     if !path.is_absolute() {
-        bail!("profile source must use an absolute canonical path");
+        return Err(CliError::rejected(
+            "profile source must use an absolute canonical path",
+        ));
     }
     let parent = path
         .parent()
@@ -31,12 +34,15 @@ fn canonical_source_path(plan: &PlanV3) -> Result<std::path::PathBuf> {
 
 fn validate_profile_source(plan: &PlanV3, source: &str) -> Result<()> {
     if Sha256Digest::of_bytes(source.as_bytes()) != plan.source.digest {
-        bail!("profile source digest changed since the plan was created");
+        return Err(CliError::rejected(
+            "profile source digest changed since the plan was created",
+        ));
     }
-    let profile: ProfileV3 = load_json(source.as_bytes(), JsonLoadLimits::default())?;
-    profile.validate()?;
+    let profile = crate::plan::current_profile(source.as_bytes())?;
     if canonical_json_digest(&profile)? != plan.profile_digest || profile.id != plan.profile_id {
-        bail!("profile source no longer matches the reviewed plan identity");
+        return Err(CliError::rejected(
+            "profile source no longer matches the reviewed plan identity",
+        ));
     }
     Ok(())
 }

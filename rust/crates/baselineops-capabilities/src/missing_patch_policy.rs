@@ -25,9 +25,11 @@ pub struct PatchFeed {
 pub struct PatchFeedEntry {
     /// Canonical KB identifier such as `KB5030219`.
     pub kb: String,
-    /// Human title retained as supplied, within the bounded feed.
+    /// Human title retained as supplied, within the bounded feed; may be absent.
+    #[serde(default)]
     pub title: String,
     /// Whether the entry is an urgent zero-day requirement.
+    #[serde(default)]
     pub is_zero_day: bool,
     /// Optional curator-assigned severity.
     pub severity: Option<Severity>,
@@ -57,30 +59,27 @@ pub struct MissingPatchAudit {
 ///
 /// # Errors
 ///
-/// Returns an explanation when an entry is absent, malformed, oversized, or duplicated.
+/// Returns an explanation when the feed is empty or an entry is malformed or oversized.
 pub fn validate_patch_feed(feed: PatchFeed) -> Result<PatchFeed, String> {
     if feed.entries.is_empty() || feed.entries.len() > MAX_PATCH_FEED_ENTRIES {
         return Err(format!(
             "feed entries must contain 1 through {MAX_PATCH_FEED_ENTRIES} records"
         ));
     }
-    let mut seen = BTreeSet::new();
     for entry in &feed.entries {
-        let kb = validate_patch_entry(entry)?;
-        if !seen.insert(kb) {
-            return Err("feed KB values must be unique".into());
-        }
+        validate_patch_entry(entry)?;
     }
     Ok(feed)
 }
 
-fn validate_patch_entry(entry: &PatchFeedEntry) -> Result<String, String> {
-    let kb = canonical_kb(&entry.kb)
-        .ok_or_else(|| "feed KB must be KB followed by 1 through 12 digits".to_owned())?;
-    if entry.title.trim().is_empty() || entry.title.len() > 512 {
-        return Err("feed title must contain 1 through 512 characters".into());
+fn validate_patch_entry(entry: &PatchFeedEntry) -> Result<(), String> {
+    if canonical_kb(&entry.kb).is_none() {
+        return Err("feed KB must be KB followed by 1 through 12 digits".into());
     }
-    Ok(kb)
+    if entry.title.len() > 512 {
+        return Err("feed title must not exceed 512 characters".into());
+    }
+    Ok(())
 }
 
 /// Evaluate supplied feed and installed-KB evidence without Windows I/O.
@@ -124,11 +123,16 @@ fn add_missing_patch_findings(
     installed: &BTreeSet<String>,
     findings: &mut Vec<PolicyFinding>,
 ) {
+    let mut reported = BTreeSet::new();
     for entry in feed.entries.iter().take(MAX_PATCH_FEED_ENTRIES) {
         let Some(kb) = canonical_kb(&entry.kb) else {
             continue;
         };
-        if !installed.contains(&kb) {
+        if !installed.contains(&kb) && reported.insert(kb.clone()) {
+            let entry = most_urgent(feed, &kb).unwrap_or(entry);
+            let title = Some(entry.title.trim())
+                .filter(|title| !title.is_empty())
+                .unwrap_or("n/a");
             let (code, severity) = if entry.is_zero_day {
                 ("PATCH-MissingZeroDay", Severity::Critical)
             } else if entry.severity == Some(Severity::Critical) {
@@ -140,7 +144,7 @@ fn add_missing_patch_findings(
                 code,
                 status: FindingStatus::Fail,
                 severity,
-                message: format!("Required update {kb} is not installed: {}.", entry.title),
+                message: format!("Required update {kb} is not installed: {title}."),
                 evidence: JsonMap::from([
                     ("kb".into(), json!(kb)),
                     ("is_zero_day".into(), json!(entry.is_zero_day)),
@@ -150,13 +154,22 @@ fn add_missing_patch_findings(
     }
 }
 
+/// A KB listed twice is reported once, with its most urgent entry.
+fn most_urgent<'feed>(feed: &'feed PatchFeed, kb: &str) -> Option<&'feed PatchFeedEntry> {
+    feed.entries
+        .iter()
+        .filter(|entry| canonical_kb(&entry.kb).as_deref() == Some(kb))
+        .max_by_key(|entry| (entry.is_zero_day, entry.severity))
+}
+
 /// Canonicalizes the identity only; it does not infer update applicability.
 #[must_use]
 pub fn canonical_kb(value: &str) -> Option<String> {
     let trimmed = value.trim();
-    let digits = trimmed
-        .strip_prefix("KB")
-        .or_else(|| trimmed.strip_prefix("kb"))?;
+    let (prefix, digits) = trimmed.split_at_checked(2)?;
+    if !prefix.eq_ignore_ascii_case("KB") {
+        return None;
+    }
     ((1..=12).contains(&digits.len()) && digits.bytes().all(|byte| byte.is_ascii_digit()))
         .then(|| format!("KB{digits}"))
 }
@@ -232,7 +245,7 @@ mod tests {
         assert_eq!(audit.findings[0].code, "PATCH-FeedIncomplete");
     }
     #[test]
-    fn feed_validation_rejects_duplicate_or_malformed_kbs() {
+    fn feed_validation_rejects_empty_or_malformed_feeds() {
         assert!(
             validate_patch_feed(PatchFeed {
                 entries: vec![PatchFeedEntry {
@@ -244,8 +257,22 @@ mod tests {
             })
             .is_err()
         );
-        let mut duplicate = feed();
-        duplicate.entries[1].kb = "KB5000001".into();
-        assert!(validate_patch_feed(duplicate).is_err());
+    }
+
+    #[test]
+    fn duplicate_untitled_and_mixed_case_entries_are_accepted_once() {
+        let feed: PatchFeed = serde_json::from_value(json!({"entries": [
+            {"kb": "Kb5000001", "severity": null},
+            {"kb": "KB5000001", "title": "Urgent", "is_zero_day": true, "severity": null}
+        ]}))
+        .expect("title and flag are optional");
+        let feed = validate_patch_feed(feed).expect("accepted like the script feed");
+        let audit = evaluate_missing_patches(MissingPatchObservation {
+            feed: Observation::Present(feed),
+            installed_kbs: Observation::Present(vec![]),
+        });
+        assert_eq!(audit.findings.len(), 1);
+        assert_eq!(audit.findings[0].code, "PATCH-MissingZeroDay");
+        assert!(validate_patch_feed(PatchFeed { entries: vec![] }).is_err());
     }
 }
