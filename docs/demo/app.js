@@ -34,9 +34,9 @@ const sample = {
   Metadata: { Demo: true },
 };
 const parameterNotes = {
-  Json: "Writes the v2 result as JSON to the file in -OutputPath.",
+  Json: "Writes the v2 result as JSON.",
   Console: "Prints a readable summary to the console.",
-  Csv: "Writes the CSV projection of the v2 result to the file in -OutputPath.",
+  Csv: "Writes the CSV projection of the v2 result.",
   None: "Prints no summary. -PassThru returns the v2 result object.",
 };
 const formatArguments = {
@@ -89,6 +89,9 @@ function renderCommand() {
       "Reads state. Remediation needs -Mode Remediate and confirmation.",
     ],
     [`-OutputFormat ${format}`, parameterNotes[format]],
+    ...(formatArguments[format]?.startsWith("-OutputPath")
+      ? [["-OutputPath", "The file it is written to."]]
+      : []),
     ...(whatIf
       ? [["-WhatIf", "Previews orchestration. No capability runs; exit 2."]]
       : []),
@@ -97,27 +100,20 @@ function renderCommand() {
 
 function renderStep(step) {
   const item = element("li");
-  const match = /^(\d{2})-(.+?)(\.ps1)?$/.exec(step.Script);
-  const number = element("span", "cap-number", match ? match[1] : "--");
-  number.setAttribute("aria-hidden", "true");
-  const file = element("span", "cap-file");
-  if (match) {
-    file.append(
-      element("span", "cap-prefix", `${match[1]}-`),
-      match[2],
-      element("span", "cap-ext", match[3] || ""),
+  const match = /^(\d{2})-(.+)\.ps1$/.exec(step.Script);
+  const script = element("span", "file", match ? match[2] : step.Script);
+  const notes = [];
+  if (step.Args.length)
+    notes.push(
+      `${step.Args.length} argument${step.Args.length === 1 ? "" : "s"}`,
     );
-  } else file.textContent = step.Script;
-  const notes = [
-    step.ContinueOnError ? "continues on error" : "stops the run on error",
-    step.Args.length
-      ? `${step.Args.length} argument${step.Args.length === 1 ? "" : "s"}`
-      : "no arguments",
-  ];
   if (step.DependsOn?.length) notes.push(`after ${step.DependsOn.join(", ")}`);
-  const body = element("span", "cap-body");
-  body.append(file, element("span", "cap-notes", notes.join(", ")));
-  item.append(number, body);
+  if (notes.length) script.append(element("small", "", notes.join(", ")));
+  item.append(
+    element("span", "number", match ? match[1] : "--"),
+    script,
+    element("span", "", step.ContinueOnError ? "Run continues" : "Run stops"),
+  );
   return item;
 }
 
@@ -135,12 +131,29 @@ function renderProfile() {
   ]);
   byId("profile-meta").hidden = false;
   byId("integrity-notice").hidden = Boolean(integrity.RequireSigned || hashes);
-  byId("step-count").textContent = `${profile.Steps.length} steps`;
   byId("script-list").replaceChildren(
     ...profile.Steps.map((step) => renderStep(step)),
   );
   byId("profile-json").textContent = JSON.stringify(profile, null, 2);
   renderCommand();
+  renderWindow();
+}
+
+// The title bar names the file in view; the status bar says where it stands.
+function renderWindow() {
+  const profile = selectedProfile();
+  byId("tour-title").textContent = {
+    profiles: profile ? `${profile.ProfileName}.json` : "Profile",
+    command: "PowerShell",
+    result: "result.json",
+  }[activeStep];
+  byId("step-count").textContent = {
+    profiles: profile
+      ? `${profile.Steps.length} capabilities`
+      : "No profile loaded",
+    command: "Audit",
+    result: "Fictional data",
+  }[activeStep];
 }
 
 function showStep(step, focus = false) {
@@ -152,11 +165,12 @@ function showStep(step, focus = false) {
     else button.removeAttribute("aria-current");
   }
   byId("next-step").textContent = {
-    profiles: "Prepare an audit →",
-    command: "Read a sample result →",
-    result: "Back to profiles →",
+    profiles: "Prepare the command",
+    command: "Read a sample result",
+    result: "Back to profiles",
   }[step];
-  announce("");
+  renderWindow();
+  announce(`Step ${steps.indexOf(step) + 1} of ${steps.length}`);
   if (focus) {
     const heading = byId(`${step}-title`);
     heading.tabIndex = -1;
@@ -280,12 +294,14 @@ async function loadProfiles() {
     byId("profile-description").textContent =
       "The example profiles could not be loaded.";
     byId("command-profile").textContent = "no profile";
-    const empty = element(
-      "li",
-      "empty-row",
-      "The execution order appears once the profiles load.",
+    byId("script-list").replaceChildren(
+      element(
+        "li",
+        "empty",
+        "The execution order appears once the profiles load.",
+      ),
     );
-    byId("script-list").replaceChildren(empty);
+    renderWindow();
     byId("load-error").hidden = false;
     byId("command-text").textContent =
       "Command unavailable until the example profiles load.";
@@ -293,6 +309,75 @@ async function loadProfiles() {
 }
 byId("copy-command").disabled = true;
 loadProfiles();
+
+// The bars and the index are static HTML, so both also work without this script.
+const rows = [...document.querySelectorAll("#index-rows tr")];
+const bars = [...document.querySelectorAll("#bars a")];
+
+function describeBar(bar) {
+  const [number, script, purpose, modes] = byId(bar.hash.slice(1)).cells;
+  byId("bar-name").textContent =
+    `${number.textContent} ${script.textContent.trim()}`;
+  byId("bar-purpose").textContent =
+    `${purpose.textContent} Modes: ${modes.textContent}.`;
+}
+
+// One tab stop for all bars: the last one in focus. Arrow keys move along the line.
+let tabStop = bars[0];
+for (const bar of bars) {
+  bar.tabIndex = bar === tabStop ? 0 : -1;
+  bar.addEventListener("pointerenter", () => describeBar(bar));
+  bar.addEventListener("focus", () => {
+    tabStop.tabIndex = -1;
+    tabStop = bar;
+    tabStop.tabIndex = 0;
+    describeBar(bar);
+  });
+  bar.addEventListener("click", () => {
+    byId("index-filter").value = "";
+    byId("index-modes").value = "all";
+    filterIndex();
+  });
+}
+byId("bars").addEventListener("keydown", (event) => {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const current = bars.indexOf(document.activeElement);
+  const target = {
+    ArrowLeft: current - 1,
+    ArrowRight: current + 1,
+    Home: 0,
+    End: bars.length - 1,
+  }[event.key];
+  if (!bars[target]) return;
+  event.preventDefault();
+  bars[target].focus();
+});
+
+function filterIndex() {
+  const words = byId("index-filter")
+    .value.toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean);
+  const modes = byId("index-modes").value;
+  let shown = 0;
+  for (const row of rows) {
+    const text = row.textContent.toLowerCase();
+    row.hidden =
+      (modes !== "all" && row.dataset.modes !== modes) ||
+      !words.every((word) => text.includes(word));
+    if (!row.hidden) shown += 1;
+  }
+  byId("index-empty").hidden = shown > 0;
+  byId("index-count").textContent =
+    shown === rows.length
+      ? `${rows.length} capabilities`
+      : `${shown} of ${rows.length} capabilities`;
+}
+byId("index-filter").addEventListener("input", filterIndex);
+byId("index-modes").addEventListener("change", filterIndex);
+byId("index-tools").hidden = false;
+// Browsers can restore the filter on reload.
+filterIndex();
 
 // GitHub project Pages forks link back to their own repository by default.
 if (location.hostname.endsWith(".github.io")) {

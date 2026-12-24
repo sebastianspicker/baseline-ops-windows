@@ -4868,7 +4868,7 @@
       },
       "Language": "PowerShell",
       "NormalizedContentHash": "6bc2c8bd4dedd3ac42321b9a54901261b87f3e866e28e8abf79b7ffd40226f6d",
-      "Fingerprint": "f3170c00832da1e4a3a2b62a6c1291aa22e06a5d9746f116022cf222cb77bf0c",
+      "Fingerprint": "ae7bab172a3894b58087d7a5b26fbbe58cae1938c9776d857b06841b7bff470e",
       "Rationale": "Retain: relative-path normalization used by the PSScriptAnalyzer loop exists in both the shipped release-package check (tools/verify.ps1) and development quality tooling (dev/quality); shipped tools must not import dev/ and dev/ is never shipped, so neither can depend on the other.",
       "Occurrences": [
         {
@@ -4878,8 +4878,8 @@
         },
         {
           "Path": "tools/verify.ps1",
-          "StartLine": 421,
-          "EndLine": 427
+          "StartLine": 423,
+          "EndLine": 429
         }
       ],
       "Multiplicity": 2

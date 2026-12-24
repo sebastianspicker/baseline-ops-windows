@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/lockup-dark.svg">
+  <img src="docs/brand/lockup-light.svg" alt="BaselineOps" width="400">
+</picture>
+
 # BaselineOps for Windows
 
 BaselineOps is a PowerShell toolkit for auditing Windows endpoints,

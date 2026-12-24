@@ -126,7 +126,8 @@ fi
 
 documentation_status="RUN"
 if "$pwsh_bin" -NoProfile -File "$root_dir/tools/Test-Documentation.ps1" -RootPath "$root_dir" &&
-  node "$root_dir/dev/demo-profiles.mjs" --check; then
+  node "$root_dir/dev/demo-profiles.mjs" --check &&
+  "$pwsh_bin" -NoProfile -File "$root_dir/dev/demo-capabilities.ps1" -Check; then
   documentation_status="PASS"
 else
   documentation_status="FAILED"

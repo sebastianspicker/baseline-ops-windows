@@ -13,6 +13,8 @@ const assets = new Map([
   ["/styles.css", ["styles.css", "text/css"]],
   ["/app.js", ["app.js", "text/javascript"]],
   ["/profiles.json", ["profiles.json", "application/json"]],
+  ["/mark.svg", ["mark.svg", "image/svg+xml"]],
+  ["/social.png", ["social.png", "image/png"]],
 ]);
 const server = createServer(async (request, response) => {
   const asset = assets.get(new URL(request.url, "http://localhost").pathname);
@@ -48,18 +50,84 @@ async function selectStep(page, step) {
   await page.locator(`[data-step="${step}"]`).click();
   assert.equal(await page.locator(`#${step}`).isVisible(), true);
 }
+async function assertCommandFits(page) {
+  assert.ok(
+    await page
+      .locator("#command-text")
+      .evaluate((node) => node.scrollWidth <= node.clientWidth),
+    "Command is wider than its box",
+  );
+}
+// Captures the tour window alone, close to the width of GitHub's README column.
 async function captureStep(page, name) {
   if (!capture) return;
-  await page.evaluate(() => window.scrollTo(0, 0));
-  await page.screenshot({ path: join(staging, name), fullPage: true });
+  await page.setViewportSize({ width: 960, height: 1100 });
+  const clip = await page.locator("#tour-window").evaluate((node) => {
+    const box = node.getBoundingClientRect();
+    return {
+      x: box.x + scrollX,
+      y: box.y + scrollY,
+      width: box.width,
+      height: box.height,
+    };
+  });
+  await page.screenshot({ path: join(staging, name), fullPage: true, clip });
+  await page.setViewportSize({ width: 1440, height: 1100 });
   captured.push(name);
+}
+async function assertCapabilityIndex(page) {
+  const rows = page.locator("#index-rows tr");
+  const shown = () => page.locator("#index-rows tr:visible").count();
+  const changing = page.locator('#index-rows tr[data-modes*="Remediate"]');
+  assert.equal(await rows.count(), 52);
+  assert.equal(await page.locator("#bars a").count(), 52);
+  assert.equal(
+    await page.locator("#bars .drops").count(),
+    await changing.count(),
+    "Bars below the line and index modes disagree",
+  );
+
+  await page.fill("#index-filter", "defender signature");
+  assert.equal(await shown(), 1);
+  assert.equal(
+    await page.locator("#index-count").textContent(),
+    "1 of 52 capabilities",
+  );
+  await page.selectOption("#index-modes", "Audit, Remediate");
+  assert.equal(await shown(), 0);
+  assert.equal(await page.locator("#index-empty").isVisible(), true);
+  await page.fill("#index-filter", "");
+  assert.equal(await shown(), await changing.count());
+
+  // A bar names its capability, opens its row, and clears a filter that hides it.
+  const bar = page.locator('#bars a[href="#cap-27"]');
+  await bar.hover();
+  assert.equal(
+    await page.locator("#bar-name").textContent(),
+    "27 Defender-Health-Audit",
+  );
+  await bar.click();
+  assert.equal(new URL(page.url()).hash, "#cap-27");
+  assert.equal(await page.locator("#cap-27").isVisible(), true);
+  await bar.focus();
+  await page.keyboard.press("ArrowRight");
+  assert.match(await page.locator("#bar-name").textContent(), /^28 /);
+  assert.equal(await page.locator('#bars a[tabindex="0"]').count(), 1);
+}
+async function assertColourSchemes(page) {
+  const ground = () =>
+    page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+  await page.emulateMedia({ colorScheme: "dark" });
+  const dark = await ground();
+  await page.emulateMedia({ colorScheme: "light" });
+  assert.notEqual(dark, await ground(), "The dark scheme is not applied");
 }
 
 try {
   browser = await chromium.launch({ headless: true });
   const context = await browser.newContext({
     viewport: { width: 1440, height: 1100 },
-    deviceScaleFactor: 1,
+    deviceScaleFactor: capture ? 2 : 1,
   });
   await context.grantPermissions(["clipboard-read", "clipboard-write"], {
     origin,
@@ -69,6 +137,10 @@ try {
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("console", (message) => {
     if (message.type() === "error") errors.push(message.text());
+  });
+  page.on("request", (request) => {
+    if (!/^(blob:)?http:\/\/127\.0\.0\.1:/.test(request.url()))
+      errors.push(`External request: ${request.url()}`);
   });
   await page.goto(origin);
   await page.waitForFunction(
@@ -123,12 +195,7 @@ try {
       ["Json", "Csv"].includes(value),
     );
     assert.equal(command.includes(" -PassThru"), value === "None");
-    assert.ok(
-      await page
-        .locator("#command-text")
-        .evaluate((node) => node.scrollWidth <= node.clientWidth),
-      "Command is wider than its box",
-    );
+    await assertCommandFits(page);
   }
   await page.locator("#copy-command").click();
   await page.waitForFunction(() =>
@@ -187,6 +254,14 @@ try {
       .evaluate((element) => element === document.activeElement),
     true,
   );
+  for (const file of ["mark.svg", "social.png"]) {
+    assert.equal(
+      await page.evaluate(async (name) => (await fetch(name)).status, file),
+      200,
+    );
+  }
+  await assertCapabilityIndex(page);
+  await assertColourSchemes(page);
   assert.deepEqual(errors, []);
 
   for (const width of [390, 320, 768]) {
@@ -194,6 +269,7 @@ try {
     for (const step of ["profiles", "command", "result"]) {
       await selectStep(page, step);
       await assertNoOverflow(page);
+      if (step === "command") await assertCommandFits(page);
     }
   }
   await page.setViewportSize({ width: 390, height: 844 });
@@ -236,11 +312,12 @@ try {
     await fallback.locator("noscript").textContent(),
     /Enable JavaScript/,
   );
+  assert.equal(await fallback.locator("#index-rows tr:visible").count(), 52);
   await noScript.close();
   for (const name of captured)
     await copyFile(join(staging, name), new URL(name, screenshotDir));
   console.log(
-    `PASS: profiles, command options, clipboard, sample download, filters, empty/error states, keyboard, and 320/390/768px layouts${capture ? "; screenshots captured" : ""}.`,
+    `PASS: profiles, command options, clipboard, sample download, filters, empty/error states, capability index, colour schemes, keyboard, and 320/390/768px layouts${capture ? "; screenshots captured" : ""}.`,
   );
 } finally {
   await rm(staging, { recursive: true, force: true });

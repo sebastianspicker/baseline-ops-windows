@@ -212,6 +212,8 @@ function Test-ReviewedPublicDocumentationPath {
     'docs/decisions/0001-single-runtime.md', 'docs/launcher-gui.md', 'docs/rust-v3.md',
     'docs/demo.md', 'docs/demo/index.html', 'docs/demo/styles.css',
     'docs/demo/app.js', 'docs/demo/profiles.json',
+    'docs/demo/mark.svg', 'docs/demo/social.png',
+    'docs/brand/lockup-light.svg', 'docs/brand/lockup-dark.svg',
     'docs/screenshots/01-profiles.png', 'docs/screenshots/02-command.png',
     'docs/screenshots/03-result.png'
   )

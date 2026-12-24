@@ -18,6 +18,7 @@ $script:form.AutoScaleMode = [System.Windows.Forms.AutoScaleMode]::Font
 $script:form.Font = New-Object System.Drawing.Font('Tahoma', 9)
 $script:form.BackColor = [System.Drawing.SystemColors]::Control
 $script:form.AccessibleName = 'BaselineOps for Windows operator console'
+Set-LauncherIcon -Form $script:form
 
 $script:errorProvider = New-Object System.Windows.Forms.ErrorProvider
 $script:errorProvider.ContainerControl = $script:form
@@ -145,6 +146,8 @@ $script:nameColumn.Name = 'Name'; $script:nameColumn.HeaderText = 'File'; $scrip
 $script:synopsisColumn = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
 $script:synopsisColumn.Name = 'Synopsis'; $script:synopsisColumn.HeaderText = 'Synopsis'; $script:synopsisColumn.Visible = $false
 [void]$script:gridScripts.Columns.Add($script:synopsisColumn)
+$script:gridScripts.Columns['Number'].FillWeight = 12
+$script:gridScripts.Columns['Modes'].FillWeight = 40
 Add-TableControl $script:scriptLayout $script:gridScripts 0 1 2
 $script:lblScriptState = Get-LabelControl -Text 'Refresh the kit to discover scripts.' -AccessibleName 'Script list status'
 Add-TableControl $script:scriptLayout $script:lblScriptState 0 2 2
@@ -269,36 +272,22 @@ $script:form.AcceptButton = $script:btnRun
 }
 
 function Get-LauncherClassicPalette {
-  # The browser tour's light Windows 98 tokens; system colours under high contrast.
+  # The light tokens of docs/demo/styles.css; system colours under high contrast.
   $colors = [System.Drawing.SystemColors]
   if ([System.Windows.Forms.SystemInformation]::HighContrast) {
-    return @{ Face = $colors::Control; Field = $colors::Window; TitleA = $colors::ActiveCaption; TitleB = $colors::GradientActiveCaption; TitleInk = $colors::ActiveCaptionText; CodeBack = $colors::Window; CodeInk = $colors::WindowText; Select = $colors::Highlight; SelectInk = $colors::HighlightText }
+    return @{ Face = $colors::Control; Field = $colors::Window; Grid = $colors::WindowFrame; Title = $colors::ActiveCaption; TitleInk = $colors::ActiveCaptionText; CodeBack = $colors::Window; CodeInk = $colors::WindowText; Select = $colors::Highlight; SelectInk = $colors::HighlightText }
   }
-  $tokens = @{ Face = '#D4D0C8'; Field = '#FDFDFD'; TitleA = '#000080'; TitleB = '#0F72B8'; TitleInk = '#FDFDFD'; CodeBack = '#012456'; CodeInk = '#EEEDF0'; Select = '#000080'; SelectInk = '#FDFDFD' }
+  $tokens = @{ Face = '#C0C0C0'; Field = '#FFFFFF'; Grid = '#C0C0C0'; Title = '#000080'; TitleInk = '#FFFFFF'; CodeBack = '#000000'; CodeInk = '#C0C0C0'; Select = '#000080'; SelectInk = '#FFFFFF' }
   $palette = @{}
   foreach ($name in $tokens.Keys) { $palette[$name] = [System.Drawing.ColorTranslator]::FromHtml($tokens[$name]) }
   return $palette
-}
-
-function Show-LauncherTitleBar {
-  param($Surface, $PaintEvent)
-  $bounds = $Surface.ClientRectangle
-  if ($bounds.Width -le 0 -or $bounds.Height -le 0) { return }
-  $brush = New-Object System.Drawing.Drawing2D.LinearGradientBrush($bounds, $script:Palette.TitleA, $script:Palette.TitleB, [System.Drawing.Drawing2D.LinearGradientMode]::Horizontal)
-  try {
-    # Solid navy for the first 40 percent, then the blend, as in the tour's title bars.
-    $blend = New-Object System.Drawing.Drawing2D.Blend(3)
-    $blend.Factors = [single[]]@(0, 0, 1)
-    $blend.Positions = [single[]]@(0, 0.4, 1)
-    $brush.Blend = $blend
-    $PaintEvent.Graphics.FillRectangle($brush, $bounds)
-  } finally { $brush.Dispose() }
 }
 
 function Set-LauncherGridTheme {
   param($Grid, $Palette)
   $Grid.BackgroundColor = $Palette.Field
   $Grid.BorderStyle = 'Fixed3D'
+  $Grid.GridColor = $Palette.Grid
   $Grid.EnableHeadersVisualStyles = $false
   $Grid.ColumnHeadersDefaultCellStyle.BackColor = $Palette.Face
   $Grid.ColumnHeadersDefaultCellStyle.SelectionBackColor = $Palette.Face
@@ -310,17 +299,20 @@ function Set-LauncherGridTheme {
 function Set-LauncherClassicTheme {
   $script:Palette = Get-LauncherClassicPalette
   $script:form.BackColor = $script:Palette.Face
+  # Tab pages do not take the form's colour.
+  foreach ($page in @($script:tabScript, $script:tabProfile)) { $page.BackColor = $script:Palette.Face }
   foreach ($grid in @($script:gridScripts, $script:gridProfileSteps)) { Set-LauncherGridTheme -Grid $grid -Palette $script:Palette }
   # The default action carries the bold label of a dialog's default button.
   $script:btnRun.Font = New-Object System.Drawing.Font($script:form.Font, [System.Drawing.FontStyle]::Bold)
 
-  # Results sit in a raised window frame under a navy title bar, on console blue.
+  # Results sit in a raised window frame: a navy title bar above a black console.
   $script:split.Panel2.Padding = New-Object System.Windows.Forms.Padding(3)
   $script:split.Panel2.Add_Paint({ param($surface, $paintEvent) [System.Windows.Forms.ControlPaint]::DrawBorder3D($paintEvent.Graphics, $surface.ClientRectangle, [System.Windows.Forms.Border3DStyle]::Raised) })
   $script:split.Panel2.Add_Resize({ $this.Invalidate() })
   $script:resultsActions.Padding = New-Object System.Windows.Forms.Padding(2)
-  $script:resultsActions.Add_Paint({ param($surface, $paintEvent) Show-LauncherTitleBar -Surface $surface -PaintEvent $paintEvent })
-  $script:resultsActions.Add_Resize({ $this.Invalidate() })
+  $script:resultsActions.BackColor = $script:Palette.Title
+  # Buttons take their parent's colour unless they have one of their own.
+  foreach ($button in @($script:btnClear, $script:btnSave)) { $button.BackColor = $script:Palette.Face }
   $script:lblOutput.Anchor = 'Left'
   $script:lblOutput.BackColor = [System.Drawing.Color]::Transparent
   $script:lblOutput.ForeColor = $script:Palette.TitleInk
@@ -328,7 +320,7 @@ function Set-LauncherClassicTheme {
   $script:txtOutput.BackColor = $script:Palette.CodeBack
   $script:txtOutput.ForeColor = $script:Palette.CodeInk
 
-  # A Windows 98 status bar: one sunken panel and a sizing grip.
+  # Status bar: one sunken panel and a sizing grip.
   $script:statusStrip.RenderMode = 'System'
   $script:statusStrip.BackColor = $script:Palette.Face
   $script:statusLabel.BorderSides = 'All'

@@ -1,7 +1,8 @@
 # Browser demo and screenshot tour
 
-Open the [live demo](https://sebastianspicker.github.io/baseline-ops-windows/) to inspect
-a profile, prepare an Audit command, and read a sample result. It runs from static HTML, CSS, and JavaScript files. It has no
+Open the [live demo](https://sebastianspicker.github.io/baseline-ops-windows/) to see
+all 52 capabilities, inspect a profile, prepare an Audit command, and read a
+sample result. It runs from static HTML, CSS, and JavaScript files. It has no
 backend, telemetry, external fonts, or connection to an endpoint.
 
 The three profiles match the reviewed repository examples exactly. The
@@ -9,6 +10,12 @@ Defender result uses fictional data and a fixed timestamp, with finding codes
 from the Defender health script. Its summary and metadata explain the example;
 they were not collected from a device. The demo is a walkthrough, separate from
 the Windows Forms launcher and Rust GUI.
+
+The page opens with one bar per capability. Bars that stand on the line are
+audit only; bars that drop below it can also change settings when they run with
+`-Mode Remediate`. The bars and the index further down take the modes from the
+launcher's script catalog and the descriptions from the
+[script reference](../scripts/README.md).
 
 ## Open it locally
 
@@ -63,6 +70,16 @@ node dev/demo-profiles.mjs
 node dev/demo-profiles.mjs --check
 ```
 
+After adding, renaming, or describing a capability, or changing which modes it
+supports, regenerate the bars and the index with PowerShell 7:
+
+```powershell
+pwsh -NoProfile -File ./dev/demo-capabilities.ps1
+pwsh -NoProfile -File ./dev/demo-capabilities.ps1 -Check
+```
+
+`dev/ci-local.sh` runs both checks and fails when the page is stale.
+
 Browser checks and screenshot capture require Node.js 20 or newer and the
 Playwright development package in `dev/demo`. Playwright is not shipped with
 the demo or either Windows application:
@@ -77,13 +94,18 @@ npm run screenshots
 
 The check script starts a local server and stops it when finished. It checks
 profile selection, command options, clipboard success and failure, downloads,
-severity filters, empty results, profile-loading errors, keyboard focus, and
-mobile layout.
+severity filters, empty results, profile-loading errors, the capability bars and
+index, light and dark colours, keyboard focus, and mobile layout.
 
-The screenshot command runs these checks before replacing the three desktop
-images in [`docs/screenshots/`](screenshots/01-profiles.png). It captures full
-pages at a 1440-pixel viewport width. The result view labels the data as
-fictional.
+The screenshot command runs these checks before replacing the three images in
+[`docs/screenshots/`](screenshots/01-profiles.png). It captures only the tour
+window, 896 pixels wide at double resolution, so the text stays readable in the
+README. The result view labels the data as fictional.
+
+`docs/demo/social.png` is the link preview, and `docs/demo/mark.svg` the page
+icon. Both use the same bars as the logo in `docs/brand/`.
+GitHub does not read the preview from the repository: upload it under
+**Settings → General → Social preview**.
 
 The screenshots in the [README](../README.md#screenshot-tour) come from this
 browser tour. Windows Forms screenshots and native Windows runtime validation

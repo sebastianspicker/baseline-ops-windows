@@ -367,9 +367,9 @@ public static class LauncherCatalogDiscovery
 
         Regex numbered = new Regex(@"^(?!00-)(\d{2})-(.+)\.ps1$", RegexOptions.IgnoreCase);
         Regex synopsisPattern = new Regex(@"(?is)\.SYNOPSIS\s*(?<value>.*?)(?:\r?\n\s*\.[A-Z]+|#>)");
-        // Mode comparisons in either direction, Remediate guards, and the v2
-        // context flag that derives Remediate from -Mode.
-        Regex remediationPattern = new Regex(@"(?:\$Mode\s+-i?(?:eq|ne)\s*['""]Remediate['""]|['""]Remediate['""]\s+-i?(?:eq|ne)\s*\$Mode|\bif\s*\(\s*\$\w*Remediate\b|['""]Remediate['""]\s*\{|\bDeriveRemediate\s*=\s*\$true\b)", RegexOptions.IgnoreCase);
+        // Comparisons of $Mode or a state object's .Mode in either direction,
+        // Remediate guards, and the v2 context flag that derives Remediate from -Mode.
+        Regex remediationPattern = new Regex(@"(?:\$(?:\w+\.)?Mode\s+-i?(?:eq|ne)\s*['""]Remediate['""]|['""]Remediate['""]\s+-i?(?:eq|ne)\s*\$(?:\w+\.)?Mode|\bif\s*\(\s*\$\w*Remediate\b|['""]Remediate['""]\s*\{|\bDeriveRemediate\s*=\s*\$true\b)", RegexOptions.IgnoreCase);
         Regex unsupportedRemediationPattern = new Regex(@"Remediate mode is not supported", RegexOptions.IgnoreCase);
 
         return Directory.GetFiles(scriptsPath, "*.ps1", SearchOption.TopDirectoryOnly)

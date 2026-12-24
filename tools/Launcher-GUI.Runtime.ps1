@@ -22,8 +22,8 @@ Add-Type -AssemblyName System.Drawing
 Import-Module (Join-Path $PSScriptRoot 'Launcher.Core.psm1') -Force
 
 [System.Windows.Forms.Application]::EnableVisualStyles()
-# Classic client-area rendering gives the Windows 98 bevels, tabs and fields
-# the browser tour uses; the operating system still themes the title bar.
+# Classic client-area rendering draws the bevels, tabs and fields that the browser
+# tour copies; the operating system still themes the window's own title bar.
 [System.Windows.Forms.Application]::VisualStyleState = [System.Windows.Forms.VisualStyles.VisualStyleState]::NonClientAreaEnabled
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
@@ -60,6 +60,86 @@ $script:State = 'Ready'
 $script:MaxPendingLines = 5000
 $script:MaxVisibleLines = 10000
 $script:MaxLogBytes = 25MB
+<#
+.SYNOPSIS
+Draws the BaselineOps symbol at one icon size.
+.DESCRIPTION
+Returns BGRA rows from bottom to top. The bars match docs/demo/mark.svg. A white
+outline, one grid unit wide, keeps them visible on a dark taskbar.
+#>
+function Get-LauncherIconPixel {
+  param([Parameter(Mandatory)][int]$Size)
+  $bars = @(@(0, 1, 3, 10), @(4, 1, 3, 10), @(8, 5, 3, 10), @(12, 1, 3, 10))
+  $layers = @(@{ Grow = 1; Bgra = [byte[]]@(255, 255, 255, 255) }, @{ Grow = 0; Bgra = [byte[]]@(128, 0, 0, 255) })
+  $unit = $Size / 16
+  $pixels = New-Object byte[] ($Size * $Size * 4)
+  foreach ($layer in $layers) {
+    foreach ($bar in $bars) {
+      $left = [Math]::Max(0, [int](($bar[0] - $layer.Grow) * $unit))
+      $top = [Math]::Max(0, [int](($bar[1] - $layer.Grow) * $unit))
+      $right = [Math]::Min($Size, [int](($bar[0] + $bar[2] + $layer.Grow) * $unit))
+      $bottom = [Math]::Min($Size, [int](($bar[1] + $bar[3] + $layer.Grow) * $unit))
+      for ($y = $top; $y -lt $bottom; $y++) {
+        for ($x = $left; $x -lt $right; $x++) { $layer.Bgra.CopyTo($pixels, (($Size - 1 - $y) * $Size + $x) * 4) }
+      }
+    }
+  }
+  return , $pixels
+}
+
+<#
+.SYNOPSIS
+Builds one ICO frame: bitmap header, colour rows and an empty mask.
+.DESCRIPTION
+The header's height counts the colour rows and the mask rows. 0x200001 packs its
+two 16-bit fields, 1 plane and 32 bits per pixel.
+#>
+function Get-LauncherIconFrame {
+  param([Parameter(Mandatory)][int]$Size)
+  $header = New-Object byte[] 40
+  [Buffer]::BlockCopy([int[]]@(40, $Size, ($Size * 2), 0x200001, 0, ($Size * $Size * 4), 0, 0, 0, 0), 0, $header, 0, 40)
+  $mask = New-Object byte[] ([int][Math]::Ceiling($Size / 32) * 4 * $Size)
+  return , [byte[]]($header + (Get-LauncherIconPixel -Size $Size) + $mask)
+}
+
+<#
+.SYNOPSIS
+Builds the launcher's window icon as ICO file content.
+.DESCRIPTION
+The icon is made in memory, so an elevated launcher reads no image file. A
+directory entry holds width and height in one byte each, then planes and depth.
+#>
+function Get-LauncherIconByte {
+  param([int[]]$Sizes = @(16, 20, 24, 32, 40, 48, 64))
+  $directory = New-Object System.IO.MemoryStream
+  $images = New-Object System.IO.MemoryStream
+  $directory.Write([byte[]]@(0, 0, 1, 0, $Sizes.Count, 0), 0, 6)
+  foreach ($size in $Sizes) {
+    $frame = Get-LauncherIconFrame -Size $size
+    $entry = New-Object byte[] 16
+    [Buffer]::BlockCopy([int[]]@(($size * 257), 0x200001, $frame.Length, (6 + 16 * $Sizes.Count + $images.Length)), 0, $entry, 0, 16)
+    $directory.Write($entry, 0, 16)
+    $images.Write($frame, 0, $frame.Length)
+  }
+  return , [byte[]]($directory.ToArray() + $images.ToArray())
+}
+
+<#
+.SYNOPSIS
+Gives the launcher window its icon.
+.DESCRIPTION
+The icon is decoration: when it cannot be made, the window keeps the default one.
+#>
+function Set-LauncherIcon {
+  param([Parameter(Mandatory)]$Form)
+  try {
+    $stream = New-Object System.IO.MemoryStream(, (Get-LauncherIconByte))
+    $Form.Icon = New-Object System.Drawing.Icon($stream)
+  } catch {
+    Write-Verbose ("Launcher icon was not set: {0}" -f $_.Exception.Message)
+  }
+}
+
 <#
 .SYNOPSIS
 Creates an autosized accessible label.

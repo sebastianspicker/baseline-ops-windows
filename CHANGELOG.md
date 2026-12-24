@@ -24,8 +24,17 @@ Target alpha: `v2.3.0-alpha.1`.
   Administrators-owned, non-user-writable Program Files root before any
   privileged repository code executes.
 
+- Logo, page icon and link preview. The symbol is four bars on a line, one of
+  them below it, like the `p` in the name.
+- The browser tour shows all 52 capabilities as bars and as an index that can be
+  filtered, both generated from the scripts (`dev/demo-capabilities.ps1`).
+
 ### Changed
 
+- The browser tour and the launcher share one design: neutral grey controls,
+  white reading areas, and navy for anything that can be used. In the tour, amber
+  and red appear in results only. The launcher window has an icon of its own.
+- The README screenshots show only the tour window, at a readable size.
 - **`00-Copy-Local` deploys only with `-Mode Remediate`.** Audit, the default,
   installs nothing and says so. A staging folder that already exists with
   another owner or access list is refused, no longer repaired; leftover staging
@@ -376,6 +385,9 @@ Target alpha: `v2.3.0-alpha.1`.
 - `09-SupportBundle` can run its `systeminfo`, `ipconfig /all`, `route print`,
   `netsh winhttp show proxy` and `whoami /all` reports again: the five System32
   tools are now on the executable allowlist (resolved only from System32).
+- The launcher offers Remediate for `24-Cert-AutoEnrollment-Health`, which
+  implements it. Mode detection now also recognises a comparison of a state
+  object's `.Mode`; no other script changes.
 - The launcher offers Remediate for every capability that implements it. Mode
   detection now also reads the capability's private helpers under
   `scripts\internal\` and recognises the derived-Remediate context and
