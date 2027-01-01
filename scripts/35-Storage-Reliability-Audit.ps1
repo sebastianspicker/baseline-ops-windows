@@ -130,7 +130,7 @@ function Get-DefaultConfig {
   }
 }
 
-function Get-StorageSetting {
+function Get-StorageConfigValue {
   param($Source, [string]$Name, $Default)
   $value = Get-OptionalProperty -Object $Source -Name $Name -Default $Default
   $valid = if ($Default -is [bool]) { $value -is [bool] } else { ($value -is [int] -or $value -is [long]) -and $value -ge 1 }
@@ -144,7 +144,7 @@ function Merge-StorageConfig {
     $source = Get-OptionalProperty -Object $Config -Name $section
     if ($null -ne $source -and $source -isnot [System.Management.Automation.PSCustomObject]) { throw "Configuration file cannot be used: $section must be a JSON object." }
     foreach ($name in @($Defaults.$section.PSObject.Properties | ForEach-Object { $_.Name })) {
-      $Defaults.$section.$name = Get-StorageSetting -Source $source -Name $name -Default $Defaults.$section.$name
+      $Defaults.$section.$name = Get-StorageConfigValue -Source $source -Name $name -Default $Defaults.$section.$name
     }
   }
   if ($Defaults.Thresholds.WearWarnPercentRemaining -gt 100) { throw 'Configuration file cannot be used: WearWarnPercentRemaining must be 1 to 100.' }

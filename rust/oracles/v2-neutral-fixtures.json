@@ -1129,8 +1129,8 @@
       "fixture_kind": "structural_binding",
       "proof_scope": "structure_only",
       "capability_id": "v3.storage.reliability",
-      "source_sha256": "c38815c54c75b4f8fc85f56c4b0fa131c7df5b54c0fa91178c1c7a0dba734227",
-      "source_closure_sha256": "e09e53251beb8042b42f0923f84bf537a0e5fb2cdb780f9a22b33c87ab13a7bf",
+      "source_sha256": "10d5bed6cb4441f1c6ea9e21c2217b33a13c18d4d955a87c7c873ffa3f027347",
+      "source_closure_sha256": "1ac462d5531bba3edf95c99da0146d180d5a2865009405f81cb7b061bf5fb906",
       "typed_input": {
         "mode": "Audit",
         "config_path": "fixture://v3.storage.reliability/profile-v2.json",
