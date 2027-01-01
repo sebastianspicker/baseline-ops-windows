@@ -1,5 +1,17 @@
 use super::*;
 
+/// Write a file and return it in the spelling that retained readers require.
+///
+/// On Windows `TEMP` can hold an 8.3 name such as `RUNNER~1`, which differs from
+/// the final handle path.
+fn resolved_fixture(root: &Path, name: &str, bytes: &[u8]) -> PathBuf {
+    fs::write(root.join(name), bytes).expect("write");
+    PathPolicy::new(root)
+        .expect("policy")
+        .existing_file(name)
+        .expect("resolve")
+}
+
 #[test]
 fn policy_rejects_parent_traversal() {
     let root = tempfile::tempdir().expect("root");
@@ -21,8 +33,7 @@ fn bounded_reader_rejects_oversized_input() {
 #[test]
 fn retained_reader_uses_the_same_bounded_input_contract() {
     let root = tempfile::tempdir().expect("root");
-    let path = root.path().join("profile.json");
-    fs::write(&path, br#"{"schema_version":"v3"}"#).expect("write");
+    let path = resolved_fixture(root.path(), "profile.json", br#"{"schema_version":"v3"}"#);
     assert_eq!(
         read_bounded_utf8_no_follow(&path, 1024).expect("retained read"),
         r#"{"schema_version":"v3"}"#
@@ -36,9 +47,8 @@ fn retained_reader_uses_the_same_bounded_input_contract() {
 #[test]
 fn streamed_hash_matches_exact_bytes_and_size() {
     let root = tempfile::tempdir().expect("root");
-    let path = root.path().join("resource.bin");
     let bytes = vec![0x5a; HASH_BUFFER_BYTES * 2 + 17];
-    fs::write(&path, &bytes).expect("write");
+    let path = resolved_fixture(root.path(), "resource.bin", &bytes);
     let actual = hash_bounded_file_no_follow(&path, bytes.len() as u64).expect("hash");
     assert_eq!(actual.digest, Sha256Digest::of_bytes(&bytes));
     assert_eq!(actual.size_bytes, bytes.len() as u64);
@@ -47,8 +57,7 @@ fn streamed_hash_matches_exact_bytes_and_size() {
 #[test]
 fn streamed_hash_accepts_exact_limit_and_rejects_one_more_byte() {
     let root = tempfile::tempdir().expect("root");
-    let path = root.path().join("bounded.bin");
-    fs::write(&path, b"12345").expect("write");
+    let path = resolved_fixture(root.path(), "bounded.bin", b"12345");
     assert!(hash_bounded_file_no_follow(&path, 5).is_ok());
     assert!(matches!(
         hash_bounded_file_no_follow(&path, 4),
@@ -105,6 +114,17 @@ fn retained_identity_rejects_a_final_handle_path_that_changed() {
             Path::new(r"\\?\C:\trusted\profile.json"),
         )
         .is_ok()
+    );
+}
+
+#[test]
+fn retained_identity_rejects_a_short_name_spelling_of_the_same_path() {
+    assert!(
+        validate_retained_identity(
+            Path::new(r"C:\Users\RUNNER~1\profile.json"),
+            Path::new(r"\\?\C:\Users\runneradmin\profile.json"),
+        )
+        .is_err()
     );
 }
 

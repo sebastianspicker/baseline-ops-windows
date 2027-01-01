@@ -113,6 +113,8 @@ pub fn read_bounded_utf8(path: impl AsRef<Path>, limit: u64) -> Result<String, P
 /// Callers must first establish parent containment with [`PathPolicy`]. On
 /// Windows this rejects a leaf reparse point and reads the same handle whose
 /// final identity was resolved, closing the validation/read reopen window.
+/// Pass the path that [`PathPolicy`] returned: Windows compares it as text, so
+/// another spelling of the same file, such as an 8.3 name, is refused.
 ///
 /// # Errors
 ///
@@ -137,6 +139,8 @@ pub fn read_bounded_utf8_no_follow(
 /// The byte limit is checked before opening and after every read, so a file that
 /// grows after validation cannot bypass the bound. On Windows, the leaf is opened
 /// without following a reparse point and its final handle path must match `path`.
+/// Pass the path that [`PathPolicy`] returned; an 8.3 name or a relative path is
+/// refused.
 ///
 /// # Errors
 ///
